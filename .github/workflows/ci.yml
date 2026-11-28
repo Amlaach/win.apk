@@ -1036,45 +1036,57 @@ jobs:
         run: |
           # The staged runtime with its own JRE (stage/jre, bake_jre.sh): the
           # patches are baked in, so the JRE's archive maps. The first start
-          # has no framework archive yet: it records its classes and, at its
-          # exit, starts the background dump; the next start maps the archive.
+          # has no framework archive yet: it records its classes, and its dump
+          # (10 s after its first frame) ends with it: this one exits after 30
+          # frames, so none is made and nothing of it outlives the app (cds.h).
           # AOSP's graphics, resources and views share one archive (framework-aosp-<key>.jsa).
           export WINAPK_HEADLESS=1 WINAPK_HEADLESS_EXIT_AFTER_FRAMES=30
           data="$(cygpath -w "$PWD/cdsdata")"
-          wait_jsa() { for i in $(seq 1 90); do ls cdsdata/cds/framework-$1-*.jsa > /dev/null 2>&1 && break; sleep 2; done
-                       tail -n 5 cdsdata/cds/dump.log; ls -la cdsdata/cds; ls cdsdata/cds/framework-$1-*.jsa; }
           timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" > cds1.log 2>&1 \
             || { tail -n 200 cds1.log; exit 1; }
           grep -F "AOSP graphics: on" cds1.log
           grep -F "cds: no framework archive for this Win.apk, Java runtime and graphics (aosp)" cds1.log
           grep -F "class-data sharing ON" cds1.log
-          wait_jsa aosp
+          sleep 5
+          ls -la cdsdata/cds
+          if ls cdsdata/cds/framework-aosp-*.jsa 2> /dev/null; then echo "a dump outlived the app"; exit 1; fi
+          if powershell -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.CommandLine -like '*--cds-dump*' -or \$_.CommandLine -like '*Xshare:dump*' } | % { \$_.CommandLine }" | grep .; then
+            echo "a dump outlived the app"; exit 1
+          fi
+          ls cdsdata/cds/framework-aosp-*.*.classlist  # the start's recorded classes, its process gone
+          # The usual way: the install starts the archive's dump beside its own work and waits for it at
+          # its end (cds_finish_install_dump), so the archive is there when the install is done; the
+          # recording the start above left is deleted.
+          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" --install-only > cds-i.log 2>&1 \
+            || { tail -n 200 cds-i.log; exit 1; }
+          grep -F "made from the shipped class list beside this install" cds-i.log
+          grep -F "making the framework archive in the background" cds-i.log
+          grep -F "cds: the install's dump made the archive" cds-i.log
+          tail -n 5 cdsdata/cds/dump.log; ls -la cdsdata/cds
+          ls cdsdata/cds/framework-aosp-*.jsa
+          if ls cdsdata/cds/*.classlist 2> /dev/null; then echo "leftover class lists"; exit 1; fi
           timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" > cds2.log 2>&1 \
             || { tail -n 200 cds2.log; exit 1; }
           grep -F "cds: framework archive" cds2.log | grep -F framework-aosp-
           grep -F "class-data sharing ON" cds2.log
           grep -E "frames presented" cds2.log
           if grep -F "did not map" cds2.log; then exit 1; fi
+          if grep -F "making the framework archive in the background" cds2.log; then exit 1; fi
           # The JVMs with no app (here --gms) have an app's class path and graphics: the same archive maps.
           timeout 300 ./stage/bin/winapk-runtime.exe --data "$data" --gms status > cds-gms.out 2> cds-gms.log \
             || { cat cds-gms.out; tail -n 100 cds-gms.log; exit 1; }
           grep -F "cds: framework archive" cds-gms.log | grep -F framework-aosp-
           grep -F "class-data sharing ON" cds-gms.log
-          # The usual way: the install starts the archive's dump in the background (cds_dump_at_install)
-          # and does not wait for it; the app's first start, right after, waits for that dump if it still
-          # runs, maps the archive and starts no dump beside the app (the first starts measured on windows-latest were
-          # twice the second).
-          idata="$(cygpath -w "$PWD/cdsinstall")"
-          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$idata" --install-only > cds-i.log 2>&1 \
-            || { tail -n 200 cds-i.log; exit 1; }
-          grep -F "made from the shipped class list beside this install" cds-i.log
-          grep -F "making the framework archive in the background" cds-i.log
-          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$idata" > cds-i1.log 2>&1 \
-            || { tail -n 200 cds-i1.log; exit 1; }
-          grep -F "cds:" cds-i1.log
-          grep -F "cds: framework archive" cds-i1.log | grep -F framework-aosp-
-          ls cdsinstall/cds/framework-aosp-*.jsa
-          if grep -F "making the framework archive in the background" cds-i1.log; then exit 1; fi
+          # The working files a cut-off dump leaves (a dead process's .merged.classlist and .part) go with
+          # the next dump; --cds-prepare makes the archive of a fresh folder at once.
+          pdata="$(cygpath -w "$PWD/cdsprep")"
+          mkdir -p cdsprep/cds
+          stem=$(basename cdsdata/cds/framework-aosp-*.jsa .jsa)
+          echo x > "cdsprep/cds/$stem.999999.merged.classlist"; echo x > "cdsprep/cds/$stem.999999.part"
+          ./stage/bin/winapk-runtime.exe --cds-prepare --data "$pdata"
+          ls -la cdsprep/cds
+          ls cdsprep/cds/framework-aosp-*.jsa
+          if ls cdsprep/cds/*.999999.* 2> /dev/null; then echo "leftovers stayed"; exit 1; fi
       - name: A stage without AOSP's graphics files stops with a clear error
         run: |
           # The framework has no other graphics: a file missing ends the process before its JVM, with

@@ -1439,7 +1439,6 @@ void JNICALL Cocoa_exitProcess(JNIEnv*, jclass, jint code, jstring relaunch) {
         }
     }
     aot_app_exiting();
-    cds_before_exit();  // the framework archive this start still owes
     winapk::arm64::print_stats_if_enabled();  // TerminateProcess skips atexit
     print_frame_times();                       // so does the frame-time line
     winapk::host::stub_hits_detail::print_summary();  // so does the stubs' summary

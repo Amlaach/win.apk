@@ -181,15 +181,21 @@ plain JDK, or a patch rebuilt since, keeps them and runs without CDS). The
 framework archive is dumped by `java -Xshare:dump` before any app starts, as
 Android compiles its framework at an update: by Win.apk's installer
 (`winapk-runtime --cds-prepare`, hidden, at the end of the setup), else beside
-the first app install (`--install-only` starts `winapk-runtime --cds-dump` in the
-background at below-normal priority and does not wait for it; an app start that
-finds no archive while that dump runs waits for it, 30 s at most, and maps it), from
-the class list Win.apk ships (`lib\winapk-framework.classlist`, the classes at
-least three of the ten smoke apps load). Only when neither made it does an app
-start record the classes it loads and dump in the background after its first
-frame (`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app
-(the dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
-second's (measured on windows-latest) while it was the rule. The key changes with the
+the first app install (`--install-only` starts `winapk-runtime --cds-dump` at
+below-normal priority beside its own work and waits for it at its end, 30 s at
+most, while the install window says "Getting Win.apk ready. This happens once.";
+an app start that finds no archive while that dump runs waits for it, 30 s at most,
+and maps it), from the class list Win.apk ships (`lib\winapk-framework.classlist`,
+the classes at least three of the ten smoke apps load). Only when neither made it
+does an app start record the classes it loads and dump 10 s after its first frame
+(`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app (the
+dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
+second's (measured on windows-latest) while it was the rule. No dump outlives the
+app or install that started it: it runs in a job of that process which ends it
+with the process, so closing an app or Win.apk stops it, and the next install or
+start makes it again; the working files a dump or a recording start cut off leaves
+(`<stem>.<pid>.classlist`, `.merged.classlist`, `.part`) are deleted by the next
+dump and when an archive first maps. The key changes with the
 graphics, the JRE, the jars, the shipped list and the JVM options; HotSpot itself checks the
 JRE and the jars when it maps the file and otherwise starts without it. A new
 archive is checked whole (`-XX:+VerifySharedSpaces`) on its first use and
@@ -1081,7 +1087,8 @@ the change refused from anyone but the launcher.
    install window and the library's tile show a new app's own icon and name
    while it is converted, as Android's installer does (`pending_look` in the
    launcher). When this Win.apk has no framework archive yet, its dump starts
-   here too, in the background (above), and the install does not wait for it.
+   here too (above), and the install waits for it at its end, once per Win.apk
+   version, the install window saying "Getting Win.apk ready".
 4. If the app has only arm64 libraries, a background `winapk-runtime
    --aot-translate` starts for each: `winapk-aot` writes C, clang compiles it
    into `<lib>.so.aot.dll`. Nothing waits for it.
@@ -1258,7 +1265,7 @@ default; `--data` moves it for a direct run):
 | `app_uids.properties`, `system_ce\0\`, `installer-of-record.properties`, `run\system-ready` | With Google services on: per-package uids, the accounts service's store (`accounts_ce.dat`, sealed with DPAPI), which app installed which, the broker's readiness |
 | `logs\system.log`, `logs\services\` | The system broker and the apps it starts as service hosts |
 | `aot-cache\` | Whole arm64 translations shared between apps, `<key>.aot.dll` (kept under 2 GB, least recently used first); a `*.tmp` is a write in progress, or one a killed worker left (deleted when an hour old) |
-| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `.classlist` while a first start records, and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
+| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `<stem>.<pid>.classlist` while a first start records (and a dump's `.merged.classlist` and `.part` while it runs; a cut-off one's are deleted by the next dump), and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
 | `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `applinks\<package>.properties` (App Link verdicts per domain, written only when a sign-in needed one: 7 days, an unreachable site 1 hour, dropped when the APK changes) |
 | `run\<package>.pid` | Each running app's run lock |
 | `staging\` | The install helper's staging area |

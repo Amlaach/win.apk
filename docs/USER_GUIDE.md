@@ -262,9 +262,13 @@ Win.apk keeps the Java classes every app loads (the JDK's and the Android
 framework's) ready in a file every app start maps, instead of reading and
 checking them again each time (class-data sharing): a fifth off a typical
 start, and about 30 MB less memory per running app. The installer makes that
-file once per Win.apk version, before any app starts (else Win.apk makes it in
-the background at the first app install): a few seconds of one core at low
-priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`.
+file once per Win.apk version, before any app starts: a few seconds of one core
+at low priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`. When the
+installer did not (Win.apk copied rather than installed, or the file deleted),
+the next app install makes it beside its own work and, if it is not done yet,
+waits for it at its end: the install window then says **Getting Win.apk ready.
+This happens once.** (a few seconds; at most 30). Nothing of it goes on after the
+install window, the app or Win.apk is closed: it is made again next time.
 
 The library marks a running app with a green badge on its tile and counts
 them under its title, whether it was opened from the library or from its
