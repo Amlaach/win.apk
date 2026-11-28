@@ -54,39 +54,60 @@ public final class LazyDexSource implements AutoCloseable {
             long t0 = System.nanoTime();
             List<byte[]> dexes = Main.readDexes(apkOrDex.toPath());
             if (dexes.isEmpty()) return null;
-            long t1 = System.nanoTime();
-            DexConverter.Session s = DexConverter.open(dexes.toArray(new byte[0][]));
-            long t2 = System.nanoTime();
-            System.err.println("[macapk] lazy dex: " + dexes.size() + " dex, "
-                    + s.classNames().size() + " classes available on demand"
-                    + " (read " + ((t1 - t0) / 1_000_000) + " ms, parse+index "
-                    + ((t2 - t1) / 1_000_000) + " ms)");
-            // Warm the cross-class plans off the classloading path. The
-            // InitRepointPlan scan walks every method in the session and cost
-            // a measured 22 s IN-PROCESS on TikTok (411k classes) -- paid,
-            // before this, inside the app's very first findClass. On a
-            // background daemon thread it overlaps the app's native/resource
-            // startup instead; classBytes still blocks on the plan if a class
-            // is requested before the scan finishes (Session.repointPlan is
-            // the single synchronized resolver either way).
-            Thread warm = new Thread(() -> {
-                long w0 = System.nanoTime();
-                try {
-                    s.prepare();
-                    System.err.println("[macapk] lazy dex: cross-class plans"
-                            + " ready in " + ((System.nanoTime() - w0) / 1_000_000)
-                            + " ms (background)");
-                } catch (Throwable t) {
-                    System.err.println("[macapk] lazy dex: plan warm failed: " + t);
-                }
-            }, "macapk-lazydex-warm");
-            warm.setDaemon(true);
-            warm.start();
-            return new LazyDexSource(s);
+            return open(dexes, t0);
         } catch (Throwable t) {
             System.err.println("[macapk] lazy dex unavailable: " + t);
             return null;
         }
+    }
+
+    /** The same over DEX images already in memory (a DexFile made from
+     *  ByteBuffers). Null when there are none or they do not parse. */
+    static LazyDexSource open(List<byte[]> dexes) {
+        if (dexes.isEmpty()) return null;
+        try {
+            return open(dexes, System.nanoTime());
+        } catch (Throwable t) {
+            System.err.println("[macapk] lazy dex unavailable: " + t);
+            return null;
+        }
+    }
+
+    private static LazyDexSource open(List<byte[]> dexes, long t0) {
+        long t1 = System.nanoTime();
+        DexConverter.Session s = DexConverter.open(dexes.toArray(new byte[0][]));
+        long t2 = System.nanoTime();
+        System.err.println("[macapk] lazy dex: " + dexes.size() + " dex, "
+                + s.classNames().size() + " classes available on demand"
+                + " (read " + ((t1 - t0) / 1_000_000) + " ms, parse+index "
+                + ((t2 - t1) / 1_000_000) + " ms)");
+        // Warm the cross-class plans off the classloading path. The
+        // InitRepointPlan scan walks every method in the session and cost
+        // a measured 22 s IN-PROCESS on TikTok (411k classes) -- paid,
+        // before this, inside the app's very first findClass. On a
+        // background daemon thread it overlaps the app's native/resource
+        // startup instead; classBytes still blocks on the plan if a class
+        // is requested before the scan finishes (Session.repointPlan is
+        // the single synchronized resolver either way).
+        Thread warm = new Thread(() -> {
+            long w0 = System.nanoTime();
+            try {
+                s.prepare();
+                System.err.println("[macapk] lazy dex: cross-class plans"
+                        + " ready in " + ((System.nanoTime() - w0) / 1_000_000)
+                        + " ms (background)");
+            } catch (Throwable t) {
+                System.err.println("[macapk] lazy dex: plan warm failed: " + t);
+            }
+        }, "macapk-lazydex-warm");
+        warm.setDaemon(true);
+        warm.start();
+        return new LazyDexSource(s);
+    }
+
+    /** Every class this DEX defines, as internal names ("a/b/C"). */
+    java.util.Collection<String> classNames() {
+        return session.classNames();
     }
 
     /** Class bytes for an INTERNAL name ("com/example/Foo"), or null if this

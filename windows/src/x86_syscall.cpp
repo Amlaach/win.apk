@@ -530,6 +530,25 @@ private:
     size_t instructions_ = 0;
 };
 
+// libc's system call stubs, found where the walk cannot reach them: a protector that keeps its own
+// copy of bionic's stubs and calls them through a table of function pointers (NetEase's libnesec
+// fills one at run time and calls `faccessat` through it) has no direct call or jump to them. The
+// shape is the one bionic's (and glibc's) generated stubs have, `mov eax, <number>; syscall;
+// cmp rax, -4095` (an optional `mov r10, rcx` before them changes nothing), with a Linux x86_64
+// number: ten fixed bytes and two of a number below 512, which no other code or data is.
+// Each match's `mov` is an entry for the walk, so the site it patches is one the decoder reached.
+void stub_entries(uintptr_t lo, uintptr_t hi, std::vector<uintptr_t>* out) {
+    static constexpr uint8_t kCmp[] = {0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff};  // cmp rax, -4095
+    if (hi - lo < 13) return;
+    for (uintptr_t p = lo; p + 13 <= hi; ++p) {
+        const auto* b = reinterpret_cast<const uint8_t*>(p);
+        if (b[0] != 0xb8 || b[2] > 1 || b[3] != 0 || b[4] != 0) continue;  // mov eax, imm32 < 512
+        if (b[5] != 0x0f || b[6] != 0x05) continue;                         // syscall
+        if (std::memcmp(b + 7, kCmp, sizeof kCmp) != 0) continue;
+        out->push_back(p);
+    }
+}
+
 // ---- the sites and the deferred pages ----------------------------------------------------
 
 SRWLOCK g_lock = SRWLOCK_INIT;
@@ -618,6 +637,21 @@ bool on_execute(uintptr_t rip, uintptr_t at) {
     const CodeRange run{lo, hi};
     Walk walk(&run, 1);
     walk.from(rip);
+    // The stubs on the pages opened below, which run from now on without another fault.
+    // (A stub's own path may decode into a page not yet swept: until none is left.)
+    std::set<uintptr_t> swept;
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<uintptr_t> pages = walk.pages();
+        pages.push_back(page);
+        std::vector<uintptr_t> stubs;
+        for (uintptr_t p : pages) {
+            if (p < lo || p >= hi || !swept.insert(p).second) continue;
+            stub_entries(p, std::min(p + kPage + 12, hi), &stubs);
+        }
+        for (uintptr_t p : stubs) walk.from(p);
+        more = !stubs.empty();
+    }
     patch_sites(walk.sites(), false);
     std::vector<uintptr_t> open = walk.pages();
     open.push_back(page);

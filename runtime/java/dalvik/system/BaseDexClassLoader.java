@@ -160,7 +160,19 @@ public class BaseDexClassLoader extends URLClassLoader {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-        return super.findClass(binaryName(name));
+        String bn = binaryName(name);
+        try {
+            return super.findClass(bn);
+        } catch (ClassNotFoundException notOnUrls) {
+            // ART's findClass is pathList.findClass: elements put into
+            // pathList.dexElements after the loader was made (a protector's
+            // makeInMemoryDexElements, a hot-fix's DexClassLoader elements)
+            // define their classes here.
+            if (pathList == null || !pathList.hasDexFiles()) throw notOnUrls;
+            Class<?> c = pathList.findClass(bn, null);
+            if (c == null) throw notOnUrls;
+            return c;
+        }
     }
 
     /** DexFile.loadClass(name, loader) entry point: define {@code binaryName}
