@@ -612,7 +612,9 @@ jobs:
         run: |
           # Reanimated's write of ART's Field.accessFlags: NoSuchFieldException
           # on HotSpot (caught by Reanimated), and the Field.set on a private
-          # final instance field it then does still takes effect.
+          # final instance field it then does still takes effect; an accessible
+          # static final is written, as on ART
+          # (java_base_patch/jdk/internal/reflect/ReflectionFactory.java).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           "$JAVA_HOME/bin/javac" -d build/final-field-test windows/test/java/FinalFieldReflectionTest.java
           "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
