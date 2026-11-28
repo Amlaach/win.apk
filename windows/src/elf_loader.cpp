@@ -850,7 +850,12 @@ void ElfImage::register_arm64_code() {
     uint64_t code_lo = UINT64_MAX, code_hi = 0;
     for (const Segment& s : loads_) {
         if (!(s.flags & kPfX) || s.memsz == 0) continue;
-        arm64::register_code(at<const void>(s.vaddr), s.memsz);
+        // Up to the end of its last page, which the kernel maps executable too: a self-unpacking
+        // library writes code past the segment's end there and runs it (libscsecurity.so, packed
+        // by ijiami, at the segment's memsz; the host ran it as x86_64 and crashed).
+        const uint64_t start = reinterpret_cast<uint64_t>(at<const void>(s.vaddr));
+        const uint64_t end = (start + s.memsz + 0xfff) & ~uint64_t{0xfff};
+        arm64::register_code(at<const void>(s.vaddr), end - start);
         arm64_code_.push_back(at<const void>(s.vaddr));
         if (s.filesz) text_hash = arm64::aot_hash_segment(s.vaddr, at<const uint8_t>(s.vaddr), s.filesz, text_hash);
         code_lo = std::min(code_lo, reinterpret_cast<uint64_t>(at<const void>(s.vaddr)));
