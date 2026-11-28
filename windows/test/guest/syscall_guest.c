@@ -192,6 +192,40 @@ EXPORT long syscall_stub_table(void) {
     return pid == getpid() ? 1 : -4;
 }
 
+// Code reached only through a pointer: a static function no symbol or entry point names, as a thread's
+// start routine or a callback is. Its SYSCALL is found through the library's unwind table at load, and
+// again when the page holding it is made executable once more with the SYSCALL written back, as a
+// library that unpacks or decrypts itself in place leaves it (soundcore's ijiami library: its watchdog
+// thread's raw getpid and kill entered the Windows kernel). Both functions below share a page, so that
+// running the first opens the page the second is on.
+#define POINTER_PAGE __attribute__((section(".text.syscall_pointer"), noinline, used, no_stack_protector))
+POINTER_PAGE __attribute__((aligned(4096))) static long pointer_page_first(void) { return 1; }
+POINTER_PAGE static long getpid_by_pointer(void) { return raw0(39); }
+POINTER_PAGE __attribute__((aligned(4096))) static void pointer_page_end(void) {}  // nothing else on it
+
+EXPORT long syscall_pointer_only(void) {
+    long (*volatile fn)(void) = getpid_by_pointer;
+    long (*volatile first)(void) = pointer_page_first;
+    void (*volatile end)(void) = pointer_page_end;
+    if (fn() != getpid()) return -1;  // at load
+    const unsigned long page = (unsigned long)first & ~4095UL;
+    unsigned char* code = (unsigned char*)fn;
+    if (((unsigned long)code & ~4095UL) != page || (unsigned long)end != page + 4096) return -9;
+    int at = -1;
+    for (int i = 0; i + 1 < 48; ++i) {
+        if (code[i] == 0x0f && (code[i + 1] == 0x0b || code[i + 1] == 0x05)) {
+            at = i;
+            break;
+        }
+    }
+    if (at < 0) return -8;
+    if (raw3(10, page, 4096, 3 /* RW */) != 0) return -2;
+    code[at + 1] = 0x05;                                  // the SYSCALL as the library writes it
+    if (raw3(10, page, 4096, 5 /* R|X */) != 0) return -2;
+    if (first() != 1) return -4;                          // runs the page first, from another function
+    return fn() == getpid() ? 1 : -3;                     // then the pointer's
+}
+
 // /proc/self/auxv, read by raw calls as a loader stub with no libc reads it: (type, value) pairs ending
 // in AT_NULL, AT_PAGESZ 4096, AT_RANDOM pointing at 16 readable bytes, AT_PLATFORM "x86_64", and every
 // value the one getauxval gives. One bit per check, so the test names a failure.

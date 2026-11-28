@@ -825,6 +825,14 @@ void ElfImage::patch_x86_syscalls() {
     array(init_array_, init_arraysz_);
     array(fini_array_, fini_arraysz_);
     for (uint64_t v : code_entries_) vaddr(v);
+    // Its unwind table, for the run-time scan of code it writes over itself (an unpacked library's
+    // functions reached only through pointers). Not walked now: a packed library's table may be whole
+    // while the code it lists is not unpacked yet (soundcore's ijiami library).
+    for (const Phdr& ph : phdrs_) {
+        if (ph.p_type == kPtGnuEhFrame && ph.p_memsz && in_image(ph.p_vaddr, ph.p_memsz)) {
+            x86::add_unwind_table(mem_, size_, at<const uint8_t>(ph.p_vaddr), ph.p_memsz);
+        }
+    }
     const Sym* syms = at<const Sym>(symtab_);
     for (size_t i = 1; i < nsyms_; ++i) {
         const uint8_t type = st_type(syms[i].st_info);
