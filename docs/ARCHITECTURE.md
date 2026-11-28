@@ -557,7 +557,15 @@ checked against its SHA-256.
   can call and the ANGLE loaded resolves (`host/gl/guest_gl_extensions.cpp`):
   Skia and Flutter give up on GL when a listed one's function is missing. An app's `ANativeWindow` (`host/native_window.cpp`) is
   a size and a format; a window surface on it is a pbuffer that grows with
-  the window, and `eglSwapBuffers` reads it back and presents it.
+  the window, and `eglSwapBuffers` reads it back and presents it. A Surface
+  built on a SurfaceTexture (a TextureView's: libpag's `PAGView`, a video or
+  camera preview) gets a window of its own, one per stream, of the stream's
+  default buffer size: its frames (`eglSwapBuffers`, `ANativeWindow_unlockAndPost`,
+  `AMediaCodec_releaseOutputBuffer`, the NDK camera's) are queued on that
+  SurfaceTexture, alpha kept, and the TextureView draws them in its own bounds,
+  as a BufferQueue producer's reach only its consumer. Before, every Surface was
+  the one screen window, and a small animation in a TextureView covered the
+  whole screen with its black buffer (Roborock's login screen).
 
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host

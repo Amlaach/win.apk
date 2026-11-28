@@ -30,10 +30,21 @@ struct NativeWindow {
     std::vector<uint8_t> locked;
     int32_t locked_w = 0, locked_h = 0, locked_format = 0;
     bool is_locked = false;
+    // A SurfaceTexture's window (native_window.h): the stream (global ref; null
+    // for the screen's window and once the last reference is dropped) and the
+    // references the app and its EGL surfaces hold.
+    jobject texture = nullptr;
+    int refs = 0;
 };
 
 NativeWindow g_window;
 std::mutex g_lock;
+// The SurfaceTextures' windows. One is never freed, only let go of (its
+// stream's reference dropped): an app that drops more references than it took,
+// or keeps using the pointer, then reaches a window that draws nowhere rather
+// than freed memory. A window per stream ever made, a few hundred bytes each.
+std::vector<NativeWindow*> g_textures;  // under g_lock
+JavaVM* g_vm = nullptr;
 
 // android/native_window.h's ANativeWindow_Buffer and android/rect.h's ARect.
 struct GuestBuffer {
@@ -45,14 +56,52 @@ struct GuestRect {
     int32_t left, top, right, bottom;
 };
 
-NativeWindow* ours(const void* window) {
-    return window == &g_window ? &g_window : nullptr;
+JNIEnv* host_env() {
+    if (!g_vm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) return env;
+    JavaVMAttachArgs args{JNI_VERSION_1_6, const_cast<char*>("winapk-native-window"), nullptr};
+    if (g_vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), &args) != JNI_OK) return nullptr;
+    return env;
 }
 
+NativeWindow* ours(const void* window) {
+    if (window == &g_window) return &g_window;
+    if (!window) return nullptr;
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (NativeWindow* w : g_textures) {
+        if (w == window) return w;
+    }
+    return nullptr;
+}
+
+// SurfaceTexture.macapkGetDefaultWidth/Height: the size setDefaultBufferSize
+// gave the stream (a TextureView gives its own size), 0 when never set.
+bool texture_default_size(jobject texture, int* w, int* h) {
+    JNIEnv* env = host_env();
+    if (!env || !texture) return false;
+    jclass cls = env->GetObjectClass(texture);
+    jmethodID gw = cls ? env->GetMethodID(cls, "macapkGetDefaultWidth", "()I") : nullptr;
+    jmethodID gh = cls ? env->GetMethodID(cls, "macapkGetDefaultHeight", "()I") : nullptr;
+    bool ok = false;
+    if (gw && gh) {
+        *w = env->CallIntMethod(texture, gw);
+        *h = env->CallIntMethod(texture, gh);
+        ok = !env->ExceptionCheck();
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+    return ok;
+}
+
+// g_lock held.
 void size_of(const NativeWindow& win, int* w, int* h) {
     if (win.buf_w > 0 && win.buf_h > 0) {
         *w = win.buf_w;
         *h = win.buf_h;
+    } else if (&win != &g_window) {
+        // A stream's window has the stream's default buffer size; BufferQueueCore's is 1x1.
+        if (!texture_default_size(win.texture, w, h) || *w <= 0 || *h <= 0) *w = *h = 1;
     } else if (!content_pixel_size(w, h)) {
         // Before the first render tick: upstream's default phone size.
         *w = 720;
@@ -62,10 +111,53 @@ void size_of(const NativeWindow& win, int* w, int* h) {
 
 int bytes_per_pixel(int32_t format) { return format == kRgb565 ? 2 : format == kRgb888 ? 3 : 4; }
 
+// The SurfaceTexture a Surface was built on (Surface.macapkGetSurfaceTexture), as a local ref; null
+// for a SurfaceView's Surface and any other.
+jobject texture_of(JNIEnv* env, jobject surface) {
+    jclass cls = env->GetObjectClass(surface);
+    jmethodID get = cls ? env->GetMethodID(cls, "macapkGetSurfaceTexture", "()Landroid/graphics/SurfaceTexture;")
+                        : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    jobject texture = get ? env->CallObjectMethod(surface, get) : nullptr;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        texture = nullptr;
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    return texture;
+}
+
+// The window of a SurfaceTexture's Surface: the stream's own, made at its first Surface.
+void* texture_window(JNIEnv* env, jobject surface, jobject texture) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (NativeWindow* w : g_textures) {
+        if (w->texture && env->IsSameObject(w->texture, texture)) {
+            ++w->refs;
+            return w;
+        }
+    }
+    auto* w = new NativeWindow;
+    w->texture = env->NewGlobalRef(texture);
+    w->surface = env->NewGlobalRef(surface);
+    w->refs = 1;
+    g_textures.push_back(w);
+    if (g_textures.size() == 1) {
+        std::fprintf(stderr, "[win.apk] native window: a SurfaceTexture's Surface gets a window of its own (its "
+                             "frames go to the stream, not the screen)\n");
+    }
+    return w;
+}
+
 // ---- the guest's ANativeWindow_* ---------------------------------------------
 
 void* from_surface(JNIEnv* env, jobject surface) {
     if (!env || !surface) return nullptr;
+    if (!g_vm) env->GetJavaVM(&g_vm);
+    if (jobject texture = texture_of(env, surface)) {
+        void* w = texture_window(env, surface, texture);
+        env->DeleteLocalRef(texture);
+        return w;
+    }
     {
         std::lock_guard<std::mutex> hold(g_lock);
         if (g_window.surface) env->DeleteGlobalRef(g_window.surface);
@@ -81,6 +173,77 @@ void* from_surface(JNIEnv* env, jobject surface) {
     return &g_window;
 }
 
+void acquire(const void* window) {
+    NativeWindow* w = ours(window);
+    if (!w || w == &g_window) return;
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (w->texture) ++w->refs;
+}
+
+// The last reference lets the stream go; the window stays, drawing nowhere.
+void release(const void* window) {
+    NativeWindow* w = ours(window);
+    if (!w || w == &g_window) return;
+    jobject texture = nullptr, surface = nullptr;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (!w->texture || --w->refs > 0) return;
+        texture = w->texture;
+        surface = w->surface;
+        w->texture = w->surface = nullptr;
+    }
+    if (JNIEnv* env = host_env()) {
+        env->DeleteGlobalRef(texture);
+        if (surface) env->DeleteGlobalRef(surface);
+    }
+}
+
+// Straight (non-premultiplied) alpha, as a SurfaceTexture's frames hold it.
+uint32_t unpremultiply(uint32_t p) {
+    const uint32_t a = p >> 24;
+    if (a == 0xff) return p;
+    if (a == 0) return 0;
+    const uint32_t r = (((p >> 16) & 0xff) * 255 + a / 2) / a, g = (((p >> 8) & 0xff) * 255 + a / 2) / a,
+                   b = ((p & 0xff) * 255 + a / 2) / a;
+    return a << 24 | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+}
+
+// SurfaceTexture.macapkQueueProducerFrame: the BufferQueue's queueBuffer. The rows are top-down, so
+// the frame's transform is GLConsumer's flip, as a GL consumer's getTransformMatrix reports it
+// (GLConsumerUtils.cpp's mtxFlipV; MacApkGlWindow queues the same).
+void texture_frame(NativeWindow* win, const uint32_t* argb, int w, int h) {
+    JNIEnv* env = host_env();
+    if (!env || !argb || w <= 0 || h <= 0) return;
+    jobject texture = nullptr;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (win->texture) texture = env->NewLocalRef(win->texture);
+    }
+    if (!texture) return;
+    const size_t n = static_cast<size_t>(w) * h;
+    jintArray pixels = env->NewIntArray(static_cast<jsize>(n));
+    jfloatArray transform = env->NewFloatArray(16);
+    jclass cls = env->GetObjectClass(texture);
+    jmethodID queue =
+        cls ? env->GetMethodID(cls, "macapkQueueProducerFrame", "([IIII[FLjava/util/function/Consumer;Z)V") : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (pixels && transform && queue) {
+        if (jint* dst = static_cast<jint*>(env->GetPrimitiveArrayCritical(pixels, nullptr))) {
+            for (size_t i = 0; i < n; ++i) dst[i] = static_cast<jint>(unpremultiply(argb[i]));
+            env->ReleasePrimitiveArrayCritical(pixels, dst, 0);
+        }
+        static const jfloat kFlipV[16] = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+        env->SetFloatArrayRegion(transform, 0, 16, kFlipV);
+        env->CallVoidMethod(texture, queue, pixels, static_cast<jint>(w), static_cast<jint>(h), static_cast<jint>(w),
+                            transform, nullptr, JNI_TRUE);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+    if (transform) env->DeleteLocalRef(transform);
+    if (pixels) env->DeleteLocalRef(pixels);
+    env->DeleteLocalRef(texture);
+}
+
 WINAPK_GUEST_ABI void* ANativeWindow_fromSurface(JNIEnv* guest_env, jobject surface) {
     return from_surface(winapk::host_env_of(guest_env), surface);
 }
@@ -92,8 +255,8 @@ WINAPK_GUEST_ABI jobject ANativeWindow_toSurface(JNIEnv* guest_env, void* window
     return env && w && w->surface ? env->NewLocalRef(w->surface) : nullptr;
 }
 
-WINAPK_GUEST_ABI void ANativeWindow_acquire(void*) {}
-WINAPK_GUEST_ABI void ANativeWindow_release(void*) {}
+WINAPK_GUEST_ABI void ANativeWindow_acquire(void* window) { acquire(window); }
+WINAPK_GUEST_ABI void ANativeWindow_release(void* window) { release(window); }
 
 WINAPK_GUEST_ABI int32_t ANativeWindow_getWidth(void* window) {
     NativeWindow* win = ours(window);
@@ -178,12 +341,21 @@ WINAPK_GUEST_ABI int32_t ANativeWindow_unlockAndPost(void* window) {
                     argb[i] = 0xff000000u | (src[i * 3] << 16) | (src[i * 3 + 1] << 8) | src[i * 3 + 2];
                 }
                 break;
-            default:  // RGBA_8888, RGBX_8888: bytes R, G, B, A
+            default: {  // RGBA_8888, RGBX_8888: bytes R, G, B, A
+                // A stream keeps RGBA_8888's alpha (a TextureView over other views); the screen's
+                // layer is opaque.
+                const bool alpha = win != &g_window && win->locked_format == kRgba8888;
                 for (size_t i = 0; i < n; ++i) {
-                    argb[i] = 0xff000000u | (src[i * 4] << 16) | (src[i * 4 + 1] << 8) | src[i * 4 + 2];
+                    const uint32_t a = alpha ? static_cast<uint32_t>(src[i * 4 + 3]) << 24 : 0xff000000u;
+                    argb[i] = a | (src[i * 4] << 16) | (src[i * 4 + 1] << 8) | src[i * 4 + 2];
                 }
                 break;
+            }
         }
+    }
+    if (win != &g_window) {
+        texture_frame(win, argb.data(), w, h);
+        return 0;
     }
     guest_frame_present(argb.data(), w, h);
     return 0;
@@ -222,6 +394,21 @@ bool native_window_buffer_size(const void* window, int* w, int* h) {
 }
 
 const void* native_window_handle() { return &g_window; }
+
+bool native_window_is_texture(const void* window) {
+    NativeWindow* w = ours(window);
+    return w && w != &g_window;
+}
+
+bool native_window_is_ours(const void* window) { return ours(window) != nullptr; }
+
+void native_window_texture_frame(const void* window, const uint32_t* argb, int w, int h) {
+    NativeWindow* win = ours(window);
+    if (win && win != &g_window) texture_frame(win, argb, w, h);
+}
+
+void native_window_acquire(const void* window) { acquire(window); }
+void native_window_release(const void* window) { release(window); }
 
 bool native_window_has_geometry() {
     std::lock_guard<std::mutex> hold(g_lock);

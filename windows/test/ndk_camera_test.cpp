@@ -53,6 +53,9 @@ void* host_callable(void* fn) { return fn; }
 }  // namespace arm64
 namespace host {
 const void* native_window_handle() { return &g_window; }
+bool native_window_is_ours(const void* window) { return window == &g_window; }
+bool native_window_is_texture(const void*) { return false; }
+void native_window_texture_frame(const void*, const uint32_t*, int, int) {}
 void guest_frame_present(const uint32_t* argb, int w, int h) {
     // Red over blue, as the camera sends it.
     const uint32_t top = argb[static_cast<size_t>(w) * 4 + 4], bottom = argb[static_cast<size_t>(w) * (h - 4) + 4];
