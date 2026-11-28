@@ -3,6 +3,8 @@
 
 #include "guest_libs.h"
 
+#include "winapk/art_stand_in.h"
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -499,9 +501,45 @@ void* resolve_system(const char* name) {
     return winapk::jnigraphics_resolve(name);
 }
 
+// com.macapk.loader.NativeLinker.isClassLoadingHooked() and loadClassHook(ByteBuffer, int): art_stand_in.h.
+jboolean JNICALL class_loading_hooked(JNIEnv*, jclass) {
+    return winapk::art_class_loading_hooked() ? JNI_TRUE : JNI_FALSE;
+}
+
+jboolean JNICALL load_class_hook(JNIEnv* env, jclass, jobject buffer, jint index) {
+    if (!buffer || index < 0) return JNI_FALSE;
+    auto* begin = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
+    const jlong size = env->GetDirectBufferCapacity(buffer);
+    if (!begin || size <= 0) return JNI_FALSE;
+    return winapk::art_load_class(begin, static_cast<size_t>(size), static_cast<uint32_t>(index)) ? JNI_TRUE
+                                                                                                    : JNI_FALSE;
+}
+
+// com.macapk.loader.NativeLinker.isReadable(ByteBuffer): every page of a direct buffer committed and readable.
+jboolean JNICALL is_readable(JNIEnv* env, jclass, jobject buffer) {
+    if (!buffer) return JNI_FALSE;
+    auto at = reinterpret_cast<uintptr_t>(env->GetDirectBufferAddress(buffer));
+    const jlong size = env->GetDirectBufferCapacity(buffer);
+    if (!at || size < 0) return JNI_FALSE;
+    const uintptr_t end = at + static_cast<uintptr_t>(size);
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) || m.State != MEM_COMMIT) return JNI_FALSE;
+        const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                               PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!(m.Protect & readable) || (m.Protect & PAGE_GUARD)) return JNI_FALSE;
+        at = reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize;
+    }
+    return JNI_TRUE;
+}
+
 const winapk::host::HostMethod kLinkerMethods[] = {
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "nativeLinkOnly", "(Ljava/lang/String;)Ljava/lang/String;",
                        link_only),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "isClassLoadingHooked", "()Z", class_loading_hooked),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "loadClassHook", "(Ljava/nio/ByteBuffer;I)Z",
+                       load_class_hook),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "isReadable", "(Ljava/nio/ByteBuffer;)Z", is_readable),
 };
 
 // com.macapk.loader.CriticalNatives.isCritical, for jni_bind: whether ART

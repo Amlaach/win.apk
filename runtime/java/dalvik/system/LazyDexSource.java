@@ -110,6 +110,11 @@ public final class LazyDexSource implements AutoCloseable {
         return session.classNames();
     }
 
+    /** Class {@code internalName}'s code changed in the image: read it again. */
+    void reread(String internalName) {
+        session.reread(internalName);
+    }
+
     /** Class bytes for an INTERNAL name ("com/example/Foo"), or null if this
      *  DEX has no such class or that one class failed to translate. */
     public byte[] classBytes(String internalName) {

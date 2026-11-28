@@ -281,6 +281,11 @@ handing them over. `DexFile` has ART's `mCookie` (a `long[]` naming the
 `DexFile`), `getClassNameList(cookie)` and `defineClassNative`, which native
 code reaches by name. `windows/test/java/InMemoryDexElementsTest.java`.
 
+A `DexFile` made from buffers also copies them when it is made, as ART's
+`openInMemoryDexFiles` does. A buffer that is gone or holds another DEX by the
+first class (unmapped, or no longer readable) is read
+from that copy; when the app hooked ART's `LoadClass` (below), every buffer is.
+
 A protector's DEX may carry broken debug info: ijiami's in-memory DEX for
 soundcore points the `debug_info_off` of every method in 1,233 classes of one
 file past its end (`0x4000000` minus a running count). ART never reads debug
@@ -327,13 +332,74 @@ does this:
 
 With both fixes above, Dreamehome draws its splash screen.
 
+## ijiami (`libexec.so`, `libexecmain.so`): method extraction through ART's `LoadClass`
+
+soundcore 5.0.39 (`com.oceanwing.soundcore`, issue #181). The manifest's
+application is `s.h.e.l.l.S`; ijiami's x86_64 loaders `libexec.so` and
+`libexecmain.so` (from the APK's assets; the app's own libraries are
+arm64-only) decrypt 23 DEX images and hand them to
+`DexPathList.makeInMemoryDexElements`, then put the elements into the app
+loader's `pathList.dexElements`. Traced in Win.apk (November 2026):
+
+1. In 297,410 of the 474,561 methods (63%) the code is a stub
+   (`return-void`, `const/4 v0, 0; return-object v0`, `return v0`) followed by
+   zeros up to the method's real length, and the code item's
+   `debug_info_off` is a marker, `0x4000000 - k`: `k` indexes ijiami's table
+   of the extracted code (the converter treats an offset past the DEX as no
+   debug info).
+2. Before the hand-over it looks for `libart.so` in `/proc/self/maps` (by raw
+   `SYSCALL`s), reads the file's symbol table and, on Android 10 and later,
+   inline-hooks `art::ClassLinker::LoadClass(Thread*, const DexFile&, const
+   dex::ClassDef&, Handle<mirror::Class>)` with a `jmp rel32` over its first
+   bytes (if that fails: `LoadMethod` in its Android 10 to 16 forms).
+3. Its handler, before it runs the original, reads the class's class data
+   from `DexFile::begin_` and the `ClassDef`, and for each method whose
+   `debug_info_off` is a marker writes the real instructions over the stub,
+   in place, and the real `debug_info_off`.
+4. It counts what it restores: once one of three decoy methods has been
+   restored, it stops restoring after a set number of further methods (and still
+   returns success). An
+   unpacker that loads every class finds stubs; an app that loads only what
+   it runs never meets a decoy.
+
+Win.apk is that hook site without ART (`include/winapk/art_stand_in.h`):
+
+- A `libart.so` stand-in: an x86_64 ELF written by the runtime, with section
+  headers and a `.dynsym` that exports `LoadClass` (a relocatable prologue
+  and an empty body). Once ijiami's library is loaded, the first read of
+  `/proc/self/maps` loads it as a platform library at
+  `/apex/com.android.art/lib64/libart.so`: the maps, `dl_iterate_phdr`,
+  `dladdr` and `r_debug` name it there and the file at that path is the same
+  bytes, but `dlopen("libart.so")` and `RTLD_DEFAULT` do not find it, as an
+  app's linker namespace does not on Android.
+- When it has been hooked, each in-memory DEX is read from the copy made at
+  the hand-over (ART's own copy), and before a class is converted the hooked
+  function is called for it with ART's argument layout: an `art::DexFile`
+  whose `begin_`, `size_`, data section, `header_` and table pointers are the
+  copy's, the `dex::ClassDef` in the copy, a `Handle` naming a null class.
+  The class's code items are then read back from the copy
+  (`dalvik.system.DexFile`). Once per class and only for a class that is
+  loaded, as ART does, which also keeps clear of the decoys.
+- Only for ijiami's loaders, by their names. NetEase's `libnesec` hooks the
+  stand-in's `LoadClass` too, but restores the code after the original has
+  run, through ART's `mirror::Class`, which the stand-in does not have; with
+  no `libart.so` it writes the code into the buffers it handed over, which
+  works (above).
+
+With this, #270 (its raw `SYSCALL`s), the converter's out-of-range
+`debug_info_off` and the converted jars by the data dir's host name,
+soundcore draws its first screen, the "Terms of Use and Privacy Policy"
+dialog (about 35 s to the first frame on the test machine).
+
 ## What cannot work
 
 Protectors that hand the decrypted code to ART's internals instead of its
 public classes, with no other way: they look up `libart.so` (in
 `/proc/self/maps` and on disk) and call its functions, fill in an `ArtMethod`,
 or replace a `DexFile`'s cookie with native `DexFile` pointers. NetEase's
-tries `libart.so` and goes on without it (above).
+tries `libart.so` and goes on without it (above); ijiami's hook on
+`LoadClass` reads no more of ART than a `DexFile` and a `ClassDef`, which the
+stand-in gives it (above).
 None of these exist on HotSpot. Such an app stops right after its protector's
 library loads, with a `ClassNotFoundException` for its own classes
 (`docs/APPS.md`, "Known issues"). Nothing in Win.apk can stand in for ART's

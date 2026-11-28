@@ -50,6 +50,7 @@ add_library(winapk_loader STATIC
   src/bionic/guest_heap.cpp
   src/abi_thunk.cpp
   src/linker.cpp
+  src/art_stand_in.cpp
   src/arm64/arm64_cpu.cpp
   src/arm64/arm64_simd.cpp
   src/arm64/arm64_guest.cpp
@@ -123,6 +124,11 @@ target_link_libraries(winapk-thunk-test PRIVATE winapk_loader)
 
 add_executable(winapk-linker-test test/linker_test.cpp)
 target_link_libraries(winapk-linker-test PRIVATE winapk_loader)
+
+# The libart.so stand-in for protectors that hook ART's class loading
+# (include/winapk/art_stand_in.h): no guest library needed.
+add_executable(winapk-art-stand-in-test test/art_stand_in_test.cpp)
+target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)

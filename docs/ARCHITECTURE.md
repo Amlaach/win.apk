@@ -410,6 +410,14 @@ the libraries beside it that it needs, because the ELF loader maps files; it
 then gets a stub like any ELF the app loads by path, and the JVM binds it to
 the loader whose class called `System.loadLibrary`.
 
+A protector that restores the code it extracted from an app's DEX from a
+hook on ART's class loading (ijiami) gets a hook site:
+`include/winapk/art_stand_in.h` writes a small x86_64 `libart.so` that the
+guest linker loads as a platform library (named in `/proc/self/maps` at
+`/apex/com.android.art/lib64/libart.so`, not found by `dlopen`), and
+`dalvik.system.DexFile` calls its hooked `ClassLinker::LoadClass` for each
+class of an in-memory DEX before converting it (`docs/research/packers.md`).
+
 ### ARM64 code: translation, JIT, interpreter
 
 Three engines run arm64 code, behind one CPU state (`src/arm64/`):

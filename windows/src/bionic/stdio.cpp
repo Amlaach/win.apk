@@ -11,6 +11,8 @@
 // elements stand for the same three streams.
 
 #include "bionic_internal.h"
+
+#include "winapk/art_stand_in.h"
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
@@ -219,6 +221,9 @@ void map_app_code() {
 // The guest libraries' lines (GuestLinker::proc_maps) and the APKs', in address order, as the kernel lists them.
 std::string proc_maps_text() {
     GuestLinker* linker = GuestLinker::process();
+    // libart.so is in every app process's maps, and protectors look for it here: the stand-in,
+    // for one that restores its code through ART's class loading (art_stand_in.h).
+    if (linker && art_stand_in_wanted(*linker)) art_stand_in_load(linker);
     std::string libs = linker ? linker->proc_maps() : std::string();
     std::vector<std::pair<uint64_t, std::string>> lines;
     for (size_t at = 0; at < libs.size();) {
