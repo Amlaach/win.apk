@@ -84,6 +84,11 @@ void set_stack_request(size_t bytes);
 // host thread's own stack.
 bool current_guest_stack(uint64_t* lo, uint64_t* hi);
 
+// The return address (x30) the calling thread's arm64 guest code had when it
+// last called a host function: who called the shim function that asks. 0
+// when no arm64 code ran on the thread.
+uint64_t guest_return_address();
+
 // `host_fn` takes a va_list as argument number `index` (0-based); calls from
 // guest code get it converted from AAPCS64 to System V.
 void register_va_list_function(const void* host_fn, unsigned index);

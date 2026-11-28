@@ -47,6 +47,7 @@ add_library(winapk_loader STATIC
   src/bionic/zlib.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
+  src/bionic/guest_heap.cpp
   src/abi_thunk.cpp
   src/linker.cpp
   src/arm64/arm64_cpu.cpp

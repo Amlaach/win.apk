@@ -373,6 +373,35 @@ static void test_malloc_usable_size(void) {
     free(q);
 }
 
+// select with sets sized by nfds, as libtnet (AliExpress) allocates them: the
+// shim reads and writes only the longs nfds covers, and a timeout empties them.
+struct guest_timeval { long tv_sec, tv_usec; };
+int select(int, void*, void*, void*, struct guest_timeval*);
+static void test_select_short_sets(void) {
+    int p[2];
+    if (pipe(p) != 0 || p[0] >= 64) {
+        check("select: a pipe below fd 64", 0, 0);
+        return;
+    }
+    unsigned long* set = malloc(16 * sizeof(unsigned long));
+    for (int i = 1; i < 16; ++i) set[i] = 0xa5a5a5a5a5a5a5a5UL;
+    set[0] = 1UL << p[0];
+    struct guest_timeval tv = {0, 10000};
+    check("select: an empty pipe times out", select(p[0] + 1, set, 0, 0, &tv) == 0, 0);
+    check("select: a timeout empties the set", set[0] == 0, 0);
+    write(p[1], "x", 1);
+    set[0] = 1UL << p[0];
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    check("select: the pipe is readable", select(p[0] + 1, set, 0, 0, &tv) == 1 && set[0] == 1UL << p[0], 0);
+    int untouched = 1;
+    for (int i = 1; i < 16; ++i) untouched &= set[i] == 0xa5a5a5a5a5a5a5a5UL;
+    check("select: nothing written past the longs nfds covers", untouched, 0);
+    free(set);
+    close(p[0]);
+    close(p[1]);
+}
+
 static void test_event_fds(void) {
     int p[2];
     char b[16] = {0};
@@ -2567,6 +2596,7 @@ EXPORT int bionic_test(const char* dir) {
     test_locale_and_syscall();
     test_malloc_usable_size();
     test_event_fds();
+    test_select_short_sets();
     test_sockets();
     test_network();
     test_looper();
