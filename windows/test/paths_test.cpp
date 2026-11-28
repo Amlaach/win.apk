@@ -416,12 +416,77 @@ void process_files() {
         const size_t line = maps.rfind('\n', at) == std::string::npos ? 0 : maps.rfind('\n', at) + 1;
         const uint64_t start = std::strtoull(maps.c_str() + line, nullptr, 16);
         const char* mem = reinterpret_cast<const char*>(static_cast<uintptr_t>(start));
-        if (!start || std::string(mem, header.size()) != header) fail("the memory a maps line names holds the header", path);
+        const std::string bytes = winapk::process_image_file(path);
+        if (!start || std::memcmp(mem, bytes.data(), winapk::kProgramDebugValueOffset) != 0) {
+            fail("the memory a maps line names holds the file's bytes", path);
+        }
         if (maps.compare(maps.find(' ', line) + 1, 4, "r--p") != 0) fail("read-only", maps.substr(line, at - line));
     }
     for (const char* path : {winapk::kAppProcessPath, winapk::kRuntimeLinkerPath, winapk::kSystemLinkerPath}) {
         const std::wstring file = winapk::android_host_path(path);
-        if (read_all(file) != header) fail("the file is the header", path);
+        const std::string bytes = read_all(file);
+        if (bytes != winapk::process_image_file(path) || bytes.compare(0, 7, header, 0, 7) != 0 || bytes[18] != 62) {
+            fail("the file is the image", path);
+        }
+    }
+    // The program as the linker loaded it: PT_DYNAMIC's DT_DEBUG, at the address its maps line names,
+    // holds r_debug (r_version 1); r_brk is rtld_db_dlactivity, a `ret` in the linker's r-x mapping;
+    // r_map lists the program, then the linker. DexProtector's loader keys its code by r_brk's first byte.
+    {
+        const std::string program = winapk::program_image();
+        uint64_t phoff = 0, dyn_vaddr = 0, dyn_tag = 0;
+        uint16_t phnum = 0;
+        std::memcpy(&phoff, &program[32], 8);
+        std::memcpy(&phnum, &program[56], 2);
+        for (uint16_t i = 0; i < phnum; ++i) {
+            uint32_t type = 0;
+            std::memcpy(&type, &program[phoff + i * 56], 4);
+            if (type == 2) std::memcpy(&dyn_vaddr, &program[phoff + i * 56 + 16], 8);
+        }
+        std::memcpy(&dyn_tag, &program[dyn_vaddr], 8);
+        if (phnum != 3 || dyn_vaddr != winapk::kProgramDynamicOffset || dyn_tag != 21) {
+            fail("the program has PT_DYNAMIC with DT_DEBUG", std::to_string(phnum));
+        }
+        const size_t at = maps.find(std::string(" ") + winapk::kAppProcessPath + "\n");
+        const size_t line = at == std::string::npos ? 0 : maps.rfind('\n', at) + 1;
+        const uintptr_t base = at == std::string::npos ? 0 : std::strtoull(maps.c_str() + line, nullptr, 16);
+        uint64_t debug = 0;
+        if (base) std::memcpy(&debug, reinterpret_cast<const char*>(base + dyn_vaddr + 8), 8);
+        const auto* r = reinterpret_cast<const winapk::RDebug*>(static_cast<uintptr_t>(debug));
+        if (!r || r->r_version != 1 || !r->r_brk || *reinterpret_cast<const uint8_t*>(r->r_brk) != 0xc3) {
+            fail("DT_DEBUG holds r_debug, whose r_brk is a ret", std::to_string(debug));
+        } else {
+            if (maps.find("r-xp 00001000 ") == std::string::npos || r->r_ldbase + 0x1000 != r->r_brk) {
+                fail("r_brk is in the linker's r-x mapping", maps);
+            }
+            const winapk::LinkMap* m = r->r_map;
+            if (!m || std::strcmp(m->l_name, winapk::kAppProcessPath) != 0 || m->l_addr != base ||
+                m->l_ld != base + dyn_vaddr || !m->l_next ||
+                std::strcmp(m->l_next->l_name, winapk::kRuntimeLinkerPath) != 0 || m->l_next->l_prev != m) {
+                fail("r_map lists the program, then the linker", "");
+            }
+            reinterpret_cast<void (*)()>(static_cast<uintptr_t>(r->r_brk))();  // a debugger's hook: returns
+        }
+        // readlink and lstat of /proc/self/exe answer the program's path.
+        using Readlink = int64_t(WINAPK_GUEST_ABI*)(const char*, char*, size_t);
+        const auto readlink = reinterpret_cast<Readlink>(winapk::mini_bionic_resolve("readlink"));
+        char target[256] = {};
+        const int64_t n = readlink ? readlink("/proc/self/exe", target, sizeof target) : -1;
+        if (n < 0 || std::string(target, static_cast<size_t>(n)) != winapk::kAppProcessPath) {
+            fail("readlink(/proc/self/exe) is app_process64", target);
+        }
+    }
+    // /proc/self/exe opens what the link points to, app_process64: DexProtector's boot library picks
+    // its main library by the e_machine it reads there.
+    const std::string own_exe = "/proc/" + std::to_string(GetCurrentProcessId()) + "/exe";
+    for (const char* path : {"/proc/self/exe", "/proc/thread-self/exe", own_exe.c_str()}) {
+        if (winapk::android_host_path(path) != winapk::android_host_path(winapk::kAppProcessPath) ||
+            read_all(winapk::android_host_path(path)) != winapk::program_image()) {
+            fail("/proc/self/exe opens app_process64", path);
+        }
+    }
+    if (winapk::android_host_path("/proc/1/exe") == winapk::android_host_path(winapk::kAppProcessPath)) {
+        fail("another process's exe is not ours", "/proc/1/exe");
     }
     if (GetFileAttributesW(winapk::android_host_path("/system/bin/linker").c_str()) != INVALID_FILE_ATTRIBUTES) {
         fail("no 32-bit linker", "/system/bin/linker exists");

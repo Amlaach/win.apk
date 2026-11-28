@@ -26,7 +26,8 @@ see something a phone would not show, that is listed below as a difference.
 | The library decrypts its own `.text`, `.dynstr` and symbols in its constructors, with `mprotect` | Plain `mprotect` | Works: `dlsym` reads the symbol tables as the constructors left them (`windows/PORTING.md`, "linker"); a stack-guard load in decrypted code is patched as it faults (`fs_tls_patch.h`) |
 | Raw system calls (`syscall` on x86_64, `svc #0` on arm64) instead of libc: `openat`/`read` of `/proc`, `mmap`/`mprotect`/`munmap`, `memfd_create`, `getpid` | The kernel answers | Works. **arm64**: answered by the bridge (`arm64_abi.cpp`). **x86_64**: each `SYSCALL` found is made `UD2` and answered by a handler (below) |
 | `/proc/self/auxv`, `getauxval` | The kernel's auxiliary vector | Works: `/proc/self/auxv` holds the vector `getauxval` answers from, with the caller's CPU (below) |
-| `/proc/self/maps`, `/system/bin/linker64`, `/system/bin/app_process64` | The process's mappings and files | Works: synthesized (`include/winapk/process_image.h`, `GuestLinker::proc_maps`), the guest libraries by their `/data/app/...` paths |
+| `/proc/self/maps`, `/proc/self/exe`, `/system/bin/linker64`, `/system/bin/app_process64` | The process's mappings and files; `/proc/self/exe` links to `app_process64` | Works: synthesized (`include/winapk/process_image.h`, `GuestLinker::proc_maps`), the guest libraries by their `/data/app/...` paths; `readlink` of `/proc/self/exe` is `/system/bin/app_process64` and opening it opens that file |
+| The program's `DT_DEBUG`: the linker's `r_debug` (`r_map`, `r_brk`) | The linker writes `&_r_debug` into `app_process64`'s dynamic section | Works: `app_process64`'s image has `PT_DYNAMIC` with `DT_DEBUG`, `r_debug` lists the program, the linker and every guest library, `r_brk` is a `ret` in `linker64`'s mapping (below, DexProtector) |
 | `ptrace(PTRACE_TRACEME)`, `/proc/self/status` `TracerPid` | Refused / 0 on a device with no debugger | Works as on a device |
 | The decrypted DEX goes to the runtime | ART: `DexFile`, `InMemoryDexClassLoader`, or ART's internal structures (`ArtMethod`, `DexFile` cookies, `libart.so` symbols found through `/proc/self/maps` and the file on disk) | **Public APIs work**: `DexClassLoader`, `PathClassLoader`, `InMemoryDexClassLoader`, `DexFile.loadDex`, `BaseDexClassLoader.addDexPath` convert the DEX to class files and load it. **ART's internals do not exist**: Win.apk runs Java on HotSpot, so there is no `libart.so`, no `ArtMethod` and no DEX cookie to fill in |
 
@@ -144,9 +145,11 @@ and group ids, `AT_SECURE` 0, `AT_RANDOM` (16 random bytes, made once),
 How it differs from a device:
 
 - `AT_PHDR`, `AT_BASE` and `AT_ENTRY` name the `app_process64` and `linker64`
-  images that `/proc/self/maps` lists, which are an ELF header with no program
-  headers (`include/winapk/process_image.h`): `AT_PHNUM` is 0, `AT_PHDR` the
-  byte after the header, and `AT_ENTRY` the image's base, where no code is.
+  images that `/proc/self/maps` lists (`include/winapk/process_image.h`):
+  `app_process64`'s has three program headers (`PT_PHDR`, one `PT_LOAD`,
+  `PT_DYNAMIC`) and `AT_PHNUM` is 3, but no code: `AT_ENTRY` is the image's
+  base. `linker64`'s is its ELF header and one page of code,
+  `rtld_db_dlactivity`.
 - There is no `AT_SYSINFO_EHDR`: Win.apk has no vDSO, and libc's clock
   functions are the shim's.
 - No `AT_MINSIGSTKSZ` or `AT_HWCAP3`.
@@ -155,6 +158,46 @@ Tested by `winapk-syscall-test` (x86_64: the file read by raw calls, `AT_NULL`
 last, `AT_PAGESZ`, `AT_RANDOM`'s 16 bytes, `AT_PLATFORM`, every value the same
 as `getauxval`'s) and `winapk-arm64-test` (arm64: the CPU entries, the file by
 raw `openat` and by `fopen`, the values `getauxval` gives).
+
+## DexProtector (`libdpboot.so`, `libdexprotector.so`)
+
+Seen in HebDate (`com.lionscribe.hebdate` 8.40). The stub `Application`
+(`o.ProtectedbWt`) loads `libdpboot.so`, whose strings are encrypted (a small
+XOR keystream). Its native method, called from `attachBaseContext`:
+
+1. opens `/proc/self/exe` and reads its ELF header's `e_machine` (`0x1f42` in
+   its log when the open fails);
+2. logs `I/Fingerprint: [<build dates> <e_machine>:<e_machine> <sdk>
+   <ro.build.fingerprint> blocked]`. The word `blocked` is part of the format
+   string, there on every device: it is no verdict;
+3. unless `/proc/self/cmdline` holds the protector's own process suffix,
+   calls `System.loadLibrary` with `"dexprotector"` when `e_machine` is
+   `EM_X86_64` (62), else `"dexprotector_h"` (the build for a translated
+   process, which the app does not ship).
+
+`libdexprotector.so` (soname `liblinker.so`) is a loader: an encrypted image in
+a writable segment, unpacked with raw system calls. To make its key it calls
+`readlinkat("/proc/self/exe")`, opens the target, reads its program headers
+for `PT_LOAD` and `PT_DYNAMIC`, finds the file's line in `/proc/self/maps`,
+walks the dynamic section in memory to `DT_DEBUG`, checks `r_version == 1`,
+and takes the first byte of `r_brk` (`rtld_db_dlactivity`, `0xc3` on a device;
+`0xcc` under a debugger's breakpoint) into the key.
+
+What Win.apk gives for these, as a phone does (`include/winapk/process_image.h`):
+`/proc/self/exe` reads as `/system/bin/app_process64` by `readlink` and by
+`open`; that image has program headers and `DT_DEBUG`, which in memory holds the
+linker's `r_debug` (`GuestLinker`: `r_map` the program, the linker and every
+guest library in load order, kept as libraries load and unload); `r_brk` is a
+`ret` on `linker64`'s second page, mapped `r-xp`. Before, the first step read
+no file and asked for `dexprotector_h`; then the loader found a Windows
+executable behind the link and read through a null `r_debug`.
+
+With these, `libdexprotector.so`'s `JNI_OnLoad` succeeds and the app's
+decrypted code runs. Its payload then asks JNI for
+`java.lang.reflect.Executable.artMethod` (`J`), ART's pointer to its internal
+`ArtMethod`: on HotSpot there is no such field (`NoSuchFieldError`, rethrown by
+the stub as `MessageGuardException_<base64 of the field name and the
+fingerprint line>`). That is ART's memory layout, below.
 
 ## UPX-packed libraries
 

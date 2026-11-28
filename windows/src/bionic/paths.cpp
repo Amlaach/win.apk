@@ -341,22 +341,47 @@ void refresh_own_maps(const std::wstring& file) {
 }
 
 // The process's program and linker (process_image.h), there for any reader
-// whatever opened them, as on a device. Written once: the header never changes.
-void ensure_process_image(const std::wstring& file) {
-    const std::array<uint8_t, 64> header = process_image_header();
+// whatever opened them, as on a device. Written once, and again when an older
+// build's (the bare header) is there: their bytes never change otherwise.
+void ensure_process_image(const char* path, const std::wstring& file) {
+    const std::string bytes = process_image_file(path);
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeHigh == 0 &&
-        a.nFileSizeLow == header.size()) {
+        a.nFileSizeLow == bytes.size()) {
         return;
     }
-    write_whole(file, std::string(header.begin(), header.end()));
+    write_whole(file, bytes);
 }
 
 std::wstring mapped_path(const char* p);
 
+// /proc/self/exe (/proc/thread-self/exe, /proc/<this pid>/exe): the link to the
+// process's program. Opening a link opens what it points to, and in an app's
+// process that is app_process64 (process_image.h). DexProtector's boot library
+// (HebDate's libdpboot.so) reads the ELF header there and loads its main library
+// by e_machine: "dexprotector" for EM_X86_64, else "dexprotector_h" (the build for
+// a translated process), which no app ships. readlink answers the same file
+// (stdio.cpp g_readlink).
+bool is_own_exe_link(const char* p) {
+    if (!p || std::strncmp(p, "/proc/", 6) != 0) return false;
+    const char* rest = p + 6;
+    const std::string self = std::to_string(GetCurrentProcessId());
+    if (std::strncmp(rest, "self/", 5) == 0) {
+        rest += 5;
+    } else if (std::strncmp(rest, "thread-self/", 12) == 0) {
+        rest += 12;
+    } else if (std::strncmp(rest, self.c_str(), self.size()) == 0 && rest[self.size()] == '/') {
+        rest += self.size() + 1;
+    } else {
+        return false;
+    }
+    return std::strcmp(rest, "exe") == 0;
+}
+
 }  // namespace
 
 std::wstring host_path(const char* p) {
+    if (is_own_exe_link(p)) p = kAppProcessPath;
     std::wstring host = mapped_path(p);
     if (p && std::strncmp(p, "/proc/", 6) == 0) {
         size_t len = std::strlen(p);
@@ -369,7 +394,7 @@ std::wstring host_path(const char* p) {
             if (pid == "self" || pid == "thread-self" || pid == self) refresh_own_maps(host);
         }
     } else if (is_process_image_path(p) && !host.empty() && host[0] != L'/') {
-        ensure_process_image(host);
+        ensure_process_image(p, host);
     }
     if (p && (std::strncmp(p, "/proc/", 6) == 0 || std::strncmp(p, "/sys/", 5) == 0)) refresh_cpu_file(p, host);
     return host;

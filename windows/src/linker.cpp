@@ -40,11 +40,15 @@ struct GuestLibrary {
     bool nodelete = false;      // RTLD_NODELETE: sticks, as in bionic
     int ref_count = 0;          // dlopen handles out, plus thread_local destructors pending
     bool init_started = false;  // guards constructor recursion on cycles
+    LinkMap debug_map{};        // its entry in r_debug.r_map (process_image.h)
 };
 
 namespace {
 
 GuestLinker* g_process_linker = nullptr;
+
+void debug_map_add(GuestLibrary* lib);
+void debug_map_remove(GuestLibrary* lib);
 
 // The libraries an app can link against without shipping them: the NDK's
 // stable APIs plus the rest of /system/etc/public.libraries.txt. Same list as
@@ -194,6 +198,7 @@ GuestLinker::~GuestLinker() {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     tls_set_dso_hooks(nullptr, nullptr);
     for (auto it = init_order_.rbegin(); it != init_order_.rend(); ++it) (*it)->image.reset();
+    for (const auto& l : libs_) debug_map_remove(l.get());
     libs_.clear();
     if (g_process_linker == this) g_process_linker = nullptr;
 }
@@ -482,7 +487,10 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     if (flags & kRtldGlobal) root->global = true;
     if (flags & kRtldNoDelete) root->nodelete = true;
     root->ref_count = 1;  // the dependencies are held by root's DT_NEEDED alone
-    for (auto& l : fresh) libs_.push_back(std::move(l));
+    for (auto& l : fresh) {
+        debug_map_add(l.get());
+        libs_.push_back(std::move(l));
+    }
     run_constructors(root);
     return root;
 }
@@ -547,6 +555,7 @@ void GuestLinker::unload(GuestLibrary* root, const std::unordered_set<GuestLibra
         std::fprintf(stderr, "[win.apk] dlclose: unloaded %s\n", l->name.c_str());
     }
     init_order_.erase(std::remove_if(init_order_.begin(), init_order_.end(), in_gone), init_order_.end());
+    for (GuestLibrary* l : gone) debug_map_remove(l);
     // Dropping the GuestLibrary unmaps the image and frees its TLS on every
     // thread (ElfImage's destructor).
     libs_.erase(std::remove_if(libs_.begin(), libs_.end(),
@@ -679,28 +688,80 @@ std::vector<GuestLinker::PhdrView> GuestLinker::phdr_views() const {
 namespace {
 
 // The process's program and linker as /proc/self/maps names them
-// (process_image.h): a read-only page each, holding the ELF header their
-// files hold, made once, so a reader of the address finds what the file has.
+// (process_image.h): the bytes their files hold, made once, so a reader of the
+// address finds what the file has. The program's DT_DEBUG holds r_debug's
+// address, as the linker writes it at start; the linker's second page is
+// rtld_db_dlactivity, r_debug.r_brk.
 struct ProcessImage {
     const char* path;
     uintptr_t at;
 };
 
+RDebug g_r_debug{};
+LinkMap g_program_map{}, g_linker_map{};  // r_map's first two, as bionic lists them
+
 const std::array<ProcessImage, 2>& process_images() {
     static const std::array<ProcessImage, 2> images = [] {
         std::array<ProcessImage, 2> out{{{kAppProcessPath, 0}, {kRuntimeLinkerPath, 0}}};
-        for (ProcessImage& image : out) {
-            void* p = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-            if (!p) continue;
-            const std::array<uint8_t, 64> header = process_image_header();
-            std::memcpy(p, header.data(), header.size());
-            DWORD old;
+        DWORD old;
+        if (void* p = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+            const std::string bytes = program_image();
+            std::memcpy(p, bytes.data(), bytes.size());
+            const uint64_t debug = reinterpret_cast<uint64_t>(&g_r_debug);
+            std::memcpy(static_cast<char*>(p) + kProgramDebugValueOffset, &debug, sizeof debug);
             VirtualProtect(p, 0x1000, PAGE_READONLY, &old);
-            image.at = reinterpret_cast<uintptr_t>(p);
+            out[0].at = reinterpret_cast<uintptr_t>(p);
         }
+        if (void* p = VirtualAlloc(nullptr, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+            const std::string bytes = linker_image();
+            std::memcpy(p, bytes.data(), bytes.size());
+            VirtualProtect(p, 0x1000, PAGE_READONLY, &old);
+            VirtualProtect(static_cast<char*>(p) + kLinkerDebugHookOffset, 0x1000, PAGE_EXECUTE_READ, &old);
+            FlushInstructionCache(GetCurrentProcess(), static_cast<char*>(p) + kLinkerDebugHookOffset, 1);
+            out[1].at = reinterpret_cast<uintptr_t>(p);
+        }
+        g_program_map = {out[0].at, kAppProcessPath, out[0].at ? out[0].at + kProgramDynamicOffset : 0, nullptr,
+                         nullptr};
+        g_linker_map = {out[1].at, kRuntimeLinkerPath, 0, nullptr, &g_program_map};
+        g_program_map.l_next = &g_linker_map;
+        g_r_debug.r_map = &g_program_map;
+        g_r_debug.r_brk = out[1].at ? out[1].at + kLinkerDebugHookOffset : 0;
+        g_r_debug.r_state = 0;  // RT_CONSISTENT
+        g_r_debug.r_ldbase = out[1].at;
+        g_r_debug.r_version = 1;
         return out;
     }();
     return images;
+}
+
+// r_map as bionic keeps it (insert_link_map_into_debug_map, remove_link_map_from_debug_map):
+// a library joins at the end once loaded and leaves as it is unloaded, r_state RT_ADD or
+// RT_DELETE while the list changes. The caller holds the linker's lock.
+void debug_map_add(GuestLibrary* lib) {
+    process_images();
+    const ElfImage* img = lib->image.get();
+    if (!img) return;
+    LinkMap* map = &lib->debug_map;
+    *map = {img->load_bias(), lib->file.c_str(), 0, nullptr, nullptr};
+    for (const elf::Phdr& ph : img->phdrs()) {
+        if (ph.p_type == elf::kPtDynamic) map->l_ld = img->load_bias() + ph.p_vaddr;
+    }
+    LinkMap* tail = &g_linker_map;
+    while (tail->l_next) tail = tail->l_next;
+    g_r_debug.r_state = 1;  // RT_ADD
+    map->l_prev = tail;
+    tail->l_next = map;
+    g_r_debug.r_state = 0;
+}
+
+void debug_map_remove(GuestLibrary* lib) {
+    LinkMap* map = &lib->debug_map;
+    if (!map->l_prev) return;  // never added
+    g_r_debug.r_state = 2;  // RT_DELETE
+    map->l_prev->l_next = map->l_next;
+    if (map->l_next) map->l_next->l_prev = map->l_prev;
+    map->l_prev = map->l_next = nullptr;
+    g_r_debug.r_state = 0;
 }
 
 // One line as fs/proc/task_mmu.c show_map_vma prints it: the path at column 73,
@@ -738,6 +799,11 @@ std::string GuestLinker::proc_maps() const {
     std::string out;
     for (const ProcessImage& image : process_images()) {
         if (image.at) append_maps_line(&out, image.at, image.at + 0x1000, 4, 0, image.path);
+        // The linker's code: rtld_db_dlactivity, r_debug.r_brk.
+        if (image.at && image.path == kRuntimeLinkerPath) {
+            append_maps_line(&out, image.at + kLinkerDebugHookOffset, image.at + kLinkerDebugHookOffset + 0x1000,
+                             4 | 1, kLinkerDebugHookOffset, image.path);
+        }
     }
     std::lock_guard<std::recursive_mutex> hold(lock_);
     for (const auto& l : libs_) {
@@ -784,9 +850,9 @@ std::string make_auxv(bool arm64) {
         {kAtHwcap, arm64 ? arm64::kHwcap : static_cast<uint32_t>(cpu[3])},
         {kAtPagesz, 4096},
         {kAtClktck, 100},
-        {kAtPhdr, program ? program + 64 : 0},  // the program header table follows the ELF header: none here
+        {kAtPhdr, program ? program + kProgramPhdrOffset : 0},  // the program header table follows the ELF header
         {kAtPhent, 56},
-        {kAtPhnum, 0},
+        {kAtPhnum, program ? uint64_t{kProgramPhnum} : 0},
         {kAtBase, linker},
         {kAtFlags, 0},
         {kAtEntry, program},

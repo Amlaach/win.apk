@@ -14,6 +14,7 @@
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/process_image.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1304,7 +1305,10 @@ WINAPK_GUEST_ABI int64_t g_fpathconf(int, int name) { return g_pathconf(nullptr,
 // (Flutter) resolves it at start: lstat64, S_ISLNK, readlink. With lstat
 // failing (no such file) the engine's error path copied a -1 byte count off
 // its stack and died (LocalSend). So lstat shows it as a link, readlink
-// answers the runtime's own executable, /proc/self/fd/<n> the descriptor's
+// answers what it is in an app's process, /system/bin/app_process64, a file
+// opening the link opens too (paths.cpp, process_image.h: DexProtector's loader
+// opens the target and reads its program headers; given the runtime's own
+// Windows path it found no ELF there), /proc/self/fd/<n> the descriptor's
 // file, and a path that is a Windows symbolic link or junction its target;
 // anything else is not a link (EINVAL), as on Linux.
 bool is_proc_self_exe(const char* path) {
@@ -1337,13 +1341,10 @@ std::wstring final_path_of_handle(HANDLE h) {
     // four characters gone a file on a share read back as "UNC\server\...", a relative path.
     return plain_path(std::wstring(buf, n));
 }
-// The link target as a host path, or empty with errno set.
+// The link target as a host path (/proc/self/exe's as the Android path it is), or empty
+// with errno set.
 std::wstring link_target(const char* path) {
-    if (is_proc_self_exe(path)) {
-        wchar_t exe[MAX_PATH];
-        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        return n ? std::wstring(exe, n) : std::wstring();
-    }
+    if (is_proc_self_exe(path)) return std::wstring(kAppProcessPath, kAppProcessPath + std::strlen(kAppProcessPath));
     if (const int fd = proc_self_fd(path); fd >= 0) {
         HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
         if (h == INVALID_HANDLE_VALUE) {
