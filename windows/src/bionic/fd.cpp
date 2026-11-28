@@ -735,15 +735,26 @@ WINAPK_GUEST_ABI int g_fd_isset_chk(int fd, const GuestFdSet* set, size_t set_si
     check_fd_set("FD_ISSET", fd, set_size);
     return is_set(set, fd) ? 1 : 0;
 }
+// Linux reads and writes only the first nfds bits of each set, in whole longs
+// (the kernel's FDS_BYTES), and writes them back whether or not anything is
+// ready: on a timeout the sets come back empty. Code that sizes a set by its
+// nfds has no room for the rest: AliExpress's libtnet allocates 8 bytes for
+// its 64, and the 128-byte fd_set written back over them corrupted the heap
+// (0xC0000374, its runs ending at random points with no line in the log).
 WINAPK_GUEST_ABI int g_select(int nfds, GuestFdSet* rd, GuestFdSet* wr, GuestFdSet* ex, GuestTimeval* tv) {
     if (nfds < 0 || nfds > 1024) {
         *guest_errno() = kEINVAL;
         return -1;
     }
-    const GuestFdSet in_rd = rd ? *rd : GuestFdSet{}, in_wr = wr ? *wr : GuestFdSet{}, in_ex = ex ? *ex : GuestFdSet{};
+    const size_t bytes = (static_cast<size_t>(nfds) + 63) / 64 * sizeof(uint64_t);
+    GuestFdSet in_rd{}, in_wr{}, in_ex{};
+    if (rd) std::memcpy(&in_rd, rd, bytes);
+    if (wr) std::memcpy(&in_wr, wr, bytes);
+    if (ex) std::memcpy(&in_ex, ex, bytes);
     const int ms = tv ? static_cast<int>(tv->tv_sec * 1000 + tv->tv_usec / 1000) : -1;
-    return wait_ready(ms, [&](WaitPlan* plan) {
-        GuestFdSet out_rd{}, out_wr{}, out_ex{};
+    GuestFdSet out_rd{}, out_wr{}, out_ex{};
+    const int ready = wait_ready(ms, [&](WaitPlan* plan) {
+        out_rd = out_wr = out_ex = GuestFdSet{};
         int n = 0;
         for (int fd = 0; fd < nfds; ++fd) {
             short want = 0;
@@ -759,13 +770,13 @@ WINAPK_GUEST_ABI int g_select(int nfds, GuestFdSet* rd, GuestFdSet* wr, GuestFdS
             // Hung up, in a set that does not report it: nothing to sleep on.
             if (r && n == before) plan->spin = true;
         }
-        if (n > 0) {
-            if (rd) *rd = out_rd;
-            if (wr) *wr = out_wr;
-            if (ex) *ex = out_ex;
-        }
         return n;
     });
+    if (ready < 0) return ready;  // interrupted: the sets stay as they were, as on Linux
+    if (rd) std::memcpy(rd, &out_rd, bytes);
+    if (wr) std::memcpy(wr, &out_wr, bytes);
+    if (ex) std::memcpy(ex, &out_ex, bytes);
+    return ready;
 }
 WINAPK_GUEST_ABI int g_pselect(int nfds, GuestFdSet* rd, GuestFdSet* wr, GuestFdSet* ex, const GuestTimespec* ts,
                                const void*) {

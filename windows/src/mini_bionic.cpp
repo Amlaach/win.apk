@@ -28,8 +28,22 @@ namespace {
 // ---- memory ---------------------------------------------------------------
 // Bionic and the UCRT both return 16-byte aligned blocks on x86_64, which is
 // what guest code compiled for Android assumes.
-WINAPK_GUEST_ABI void* g_malloc(size_t n) { return std::malloc(n); }
-WINAPK_GUEST_ABI void* g_calloc(size_t n, size_t sz) { return std::calloc(n, sz); }
+// WINAPK_GUEST_HEAP=guard puts every guest block on pages of its own
+// (bionic/guest_heap.cpp), to find a guest that corrupts the heap.
+#define WINAPK_CALLER() bionic::guest_caller(__builtin_return_address(0))
+WINAPK_GUEST_ABI void* g_malloc(size_t n) {
+    if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, 16, WINAPK_CALLER());
+    return std::malloc(n);
+}
+WINAPK_GUEST_ABI void* g_calloc(size_t n, size_t sz) {
+    if (bionic::guard_heap_on()) {
+        if (sz && n > SIZE_MAX / sz) return nullptr;
+        void* p = bionic::guard_heap_alloc(n * sz, 16, WINAPK_CALLER());
+        if (p) std::memset(p, 0, n * sz);
+        return p;
+    }
+    return std::calloc(n, sz);
+}
 
 // Over-aligned blocks (posix_memalign / memalign / aligned_alloc above 16).
 // The guest frees them with plain free(), so each is carved out of a larger
@@ -44,6 +58,7 @@ std::unordered_map<void*, AlignedBlock> g_aligned;
 std::atomic<size_t> g_aligned_count{0};
 
 void* aligned_block(size_t align, size_t n) {
+    if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, align, bionic::guest_caller(nullptr));
     if (align <= 16) return std::malloc(n ? n : 1);
     void* base = std::malloc(n + align);
     if (!base) return nullptr;
@@ -72,6 +87,7 @@ bool take_aligned(void* p, AlignedBlock* out) {
 // a plain block; an over-aligned one holds what it was asked for.
 WINAPK_GUEST_ABI size_t g_malloc_usable_size(const void* p) {
     if (!p) return 0;
+    if (bionic::guard_heap_owns(p)) return bionic::guard_heap_size(p);
     if (g_aligned_count.load(std::memory_order_relaxed) != 0) {
         std::lock_guard<std::mutex> hold(g_aligned_lock);
         auto it = g_aligned.find(const_cast<void*>(p));
@@ -81,6 +97,7 @@ WINAPK_GUEST_ABI size_t g_malloc_usable_size(const void* p) {
 }
 
 WINAPK_GUEST_ABI void* g_realloc(void* p, size_t n) {
+    if (bionic::guard_heap_on()) return bionic::guard_heap_realloc(p, n, WINAPK_CALLER());
     AlignedBlock b;
     if (p && take_aligned(p, &b)) {
         void* q = std::malloc(n ? n : 1);
@@ -91,6 +108,10 @@ WINAPK_GUEST_ABI void* g_realloc(void* p, size_t n) {
     return std::realloc(p, n);
 }
 WINAPK_GUEST_ABI void g_free(void* p) {
+    if (p && bionic::guard_heap_owns(p)) {
+        bionic::guard_heap_free(p, WINAPK_CALLER());
+        return;
+    }
     AlignedBlock b;
     if (p && take_aligned(p, &b)) {
         std::free(b.base);
@@ -237,12 +258,16 @@ WINAPK_GUEST_ABI void g_cxa_guard_abort(uint64_t*) { g_guard_lock.unlock(); }
 // with them. No C++ exception can cross into the guest, so a failed
 // allocation stops the program as an unhandled std::bad_alloc would.
 WINAPK_GUEST_ABI void* g_operator_new(size_t n) {
+    if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, 16, WINAPK_CALLER());
     if (void* p = std::malloc(n ? n : 1)) return p;
     std::fprintf(stderr, "[win.apk] guest operator new(%zu): out of memory\n", n);
     std::fflush(stderr);
     std::abort();
 }
-WINAPK_GUEST_ABI void* g_operator_new_nothrow(size_t n, const void*) { return std::malloc(n ? n : 1); }
+WINAPK_GUEST_ABI void* g_operator_new_nothrow(size_t n, const void*) {
+    if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, 16, WINAPK_CALLER());
+    return std::malloc(n ? n : 1);
+}
 WINAPK_GUEST_ABI void* g_operator_new_aligned(size_t n, size_t align) {
     if (void* p = aligned_block(align, n ? n : 1)) return p;
     std::fprintf(stderr, "[win.apk] guest operator new(%zu, align %zu): out of memory\n", n, align);

@@ -2161,7 +2161,9 @@ WINAPK_GUEST_ABI int64_t g_getdelim(char** line, size_t* cap, int delim, void* f
         if (c == EOF) break;
         if (!*line || n + 2 > *cap) {
             const size_t grow = *cap ? *cap * 2 : 128;
-            char* p = static_cast<char*>(std::realloc(*line, grow));
+            char* p = static_cast<char*>(
+                guard_heap_on() ? guard_heap_realloc(*line, grow, 0)
+                                : std::realloc(*line, grow));
             if (!p) {
                 *guest_errno() = kENOMEM;
                 return -1;
