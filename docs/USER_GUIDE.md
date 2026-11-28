@@ -98,6 +98,11 @@ Installs run one at a time, in a small install window:
 - When it is done: **Open** starts the app, **Close** closes the window, and
   **Show in library** opens the library with the app selected. With several
   apps each one has its own **Open**.
+- An app opened while it is being installed or updated (its shortcut, its
+  tile) shows its starting window at once and opens when the install is done,
+  as the version just installed. A phone's launcher shows such an app's icon
+  greyed out with the install's progress and does not open it until the
+  install is done.
 - When it fails: one sentence on why, **Report a problem** under it (see
   [Reporting a problem](troubleshooting.md#reporting-a-problem)), **Show log** (the install
   log, in the window) and **Copy details** (the reason, Win.apk's version and
