@@ -158,9 +158,14 @@ public final class DexCode {
         return tries;
     }
 
-    /** True when this method carries a debug_info_item. */
+    /** True when this method carries a debug_info_item: a nonzero offset inside
+     *  the DEX. A protector may leave one that points past the file (ijiami's
+     *  in-memory DEX for soundcore: 0x4000000 minus a running count, in 1,233
+     *  classes of one file); ART does not read debug info to load or run a
+     *  class, so that method has none here, as it shows none in a stack trace
+     *  on a device. */
     public boolean hasDebugInfo() {
-        return debugInfoOff != 0;
+        return debugInfoOff != 0 && Integer.compareUnsigned(debugInfoOff, dex.bytes().length) < 0;
     }
 
     /** File offset of the debug_info_item, or 0. */
@@ -540,7 +545,19 @@ public final class DexCode {
         synchronized (this) {
             d = debug;
             if (d == null) {
-                d = debugInfoOff == 0 ? DebugInfo.EMPTY : parseDebugInfo();
+                d = DebugInfo.EMPTY;
+                if (hasDebugInfo()) {
+                    try {
+                        d = parseDebugInfo();
+                    } catch (RuntimeException unreadable) {
+                        // A debug_info_item that runs off the end of the DEX or
+                        // does not decode. Debug info only names lines and
+                        // locals; ART never reads it to load or run a class, so
+                        // a method whose item is broken still runs there, and a
+                        // class must not be lost here over it.
+                        d = DebugInfo.EMPTY;
+                    }
+                }
                 debug = d;
             }
             return d;

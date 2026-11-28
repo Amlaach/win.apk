@@ -256,6 +256,13 @@ handing them over. `DexFile` has ART's `mCookie` (a `long[]` naming the
 `DexFile`), `getClassNameList(cookie)` and `defineClassNative`, which native
 code reaches by name. `windows/test/java/InMemoryDexElementsTest.java`.
 
+A protector's DEX may carry broken debug info: ijiami's in-memory DEX for
+soundcore points the `debug_info_off` of every method in 1,233 classes of one
+file past its end (`0x4000000` minus a running count). ART never reads debug
+info to load or run a class, so the converter treats such a method as having
+none (no line numbers) instead of losing its class
+(`windows/test/java/com/macapk/dex/BadDebugInfoTest.java`).
+
 Not yet: the elements of a new `DexClassLoader`, or of
 `DexPathList.makeDexElements`/`makePathElements`, moved into the app's
 `PathClassLoader` (a hot-fix framework's way): those elements name a path but

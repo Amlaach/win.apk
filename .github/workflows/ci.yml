@@ -734,6 +734,15 @@ jobs:
           "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
             -cp "$cp;$(cygpath -w build/unresolved-catch-test)" UnresolvedCatchTypeTest 2>&1 | tee unresolved-catch-test.log
           grep -q "ALL PASSED" unresolved-catch-test.log
+      - name: Run the DEX converter's broken debug info test
+        run: |
+          # A method whose debug_info_off points past the DEX (a protector's in-memory DEX) converts.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bad-debug-info-test windows/test/java/com/macapk/dex/BadDebugInfoTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bad-debug-info-test)" com.macapk.dex.BadDebugInfoTest \
+            2>&1 | tee bad-debug-info-test.log
+          grep -q "ALL PASSED" bad-debug-info-test.log
       - name: Run the service discovery test
         run: |
           # NsdManager over a stand-in for Windows' DNS-SD, on a plain JVM: found and lost services,
