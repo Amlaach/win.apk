@@ -217,6 +217,15 @@ public class ContextWrapper extends Context {
         return baseContext != null ? baseContext.createCredentialProtectedStorageContext()
                                    : super.createCredentialProtectedStorageContext();
     }
+    /** AOSP ContextWrapper: the base context's split Context (ContextImpl's, which gives an
+     *  isolated-splits app's feature split its own class loader). Chrome's SplitChromeApplication
+     *  calls it as super.createContextForSplit; inheriting Context's `this` gave it the base's
+     *  loader, which no longer holds the split's classes. */
+    @Override public Context createContextForSplit(String splitName)
+            throws android.content.pm.PackageManager.NameNotFoundException {
+        return baseContext != null ? baseContext.createContextForSplit(splitName)
+                                   : super.createContextForSplit(splitName);
+    }
 
     // ---- AOSP ContextWrapper: starts, services and binds are the base context's (ContextImpl's,
     // which go to the activity manager). With no base yet, Context's own (the application's).
