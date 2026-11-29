@@ -63,6 +63,7 @@ HostMethods native_radios_methods();    // native_radios.cpp
 HostMethods native_wifi_connect_methods(); // native_wifi_connect.cpp (HostWifiConnection: joining a network for an app)
 HostMethods native_bluetooth_methods(); // native_bluetooth.cpp
 HostMethods native_bluetooth_classic_methods(); // native_bluetooth_classic.cpp (HostBluetoothClassic)
+HostMethods native_nfc_methods();      // native_nfc.cpp (HostNfc: PC/SC contactless readers)
 HostMethods native_location_methods();  // native_location.cpp
 HostMethods native_activity_methods();  // native_activity.cpp
 HostMethods native_signin_methods();    // native_signin.cpp

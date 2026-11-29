@@ -400,7 +400,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
                               host/native_wifi_connect.cpp
-                              host/native_bluetooth_classic.cpp host/native_location.cpp host/machine_load.cpp
+                              host/native_bluetooth_classic.cpp host/native_nfc.cpp host/native_location.cpp host/machine_load.cpp
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
                               host/binder_win.cpp host/native_data_protection.cpp host/native_user_verification.cpp
@@ -409,7 +409,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/runtime.rc)
   target_link_libraries(winapk-runtime PRIVATE winapk_jni winapk_sqlite webpdecoder winapk_stb_vorbis windowscodecs
                         ole32 oleaut32 mf mfplat mfreadwrite mfuuid shlwapi advapi32 shell32 uuid wlanapi iphlpapi
-                        bthprops winmm bcrypt psapi winhttp crypt32 comdlg32 winspool)
+                        bthprops winscard winmm bcrypt psapi winhttp crypt32 comdlg32 winspool)
   target_include_directories(winapk-runtime PRIVATE ${WINAPK_WEBP_DIR}/src)
   # WebView2 (host/webview2_host.h): the SDK's header to build against, from
   # scripts/fetch_webview2.sh; its WebView2Loader.dll is staged next to the

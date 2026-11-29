@@ -754,6 +754,20 @@ push connection, which takes `WINAPK_PROXY` ([Command line](#command-line)).
 Web pages inside apps (WebView, the Google sign-in window) follow Windows'
 proxy through Edge's WebView2.
 
+### NFC: reading a card
+
+A phone reads a bank or transit card (Rav-Kav, for example) by holding it to
+the phone. On the PC, plug in a USB contactless card reader (an "NFC reader"
+such as the ACR122U); Windows installs its driver by itself. While it is
+plugged in, apps see an NFC phone: lay the card on the reader when the app
+asks you to tap it, and leave it there until the app is done. With no reader,
+apps say the device has no NFC, as on a phone without it. A reader Win.apk
+does not recognise as contactless can be named with `WINAPK_NFC_READERS`
+([Command line](#command-line)). That also works for a contact reader (the
+card goes into a slot), but only for cards whose chip offers the app the same
+way through its contacts: a Rav-Kav card does not (it answers its transit
+commands only through its antenna), so Rav-Kav needs a contactless reader.
+
 ## Shared storage
 
 On a phone, apps share folders such as Download and Pictures. Here those
@@ -927,6 +941,7 @@ Environment variables the launcher and the runtime read:
 | `WINAPK_PHONE_SIZE=412x915` | The phone size in dp. The launcher sets it from the App window size setting; a direct run of `winapk-runtime` takes it from here |
 | `WINAPK_AOT_CLANG=<path to clang.exe>` | The compiler for ARM translation |
 | `WINAPK_PROXY=socks5://host:port` | A SOCKS proxy for the push (Firebase Cloud Messaging) connection |
+| `WINAPK_NFC_READERS=name;name` | Card readers to use as NFC besides the contactless ones Win.apk knows, contact readers too: part of each reader's name as Windows lists it |
 | `WINAPK_HEADLESS=1` | Run without a window, for tests |
 | `WINAPK_HEADLESS_FRAME=frame.bmp` | Save the last frame the app drew |
 | `WINAPK_HEADLESS_EXIT_AFTER_FRAMES=30` | Exit that many frames after the first |

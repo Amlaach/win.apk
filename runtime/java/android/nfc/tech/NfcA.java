@@ -1,22 +1,9 @@
-// android.nfc.tech.NfcA -- the NfcA tag technology.
+// android.nfc.tech.NfcA -- an ISO 14443-3A card.
 //
-// A Mac has NO NFC radio, so no Tag is ever dispatched: android.nfc.NfcAdapter
-// .getDefaultAdapter() returns null (the AOSP answer for a device without NFC),
-// which means nothing can ever hand an app a Tag to pass to get(). get()
-// therefore returns null -- which is ALSO exactly what AOSP returns when the
-// tag does not support the technology, so a caller already has to handle it.
-//
-// The constructor is package-private, as on AOSP, so an app cannot fabricate
-// an instance and then be told a card responded. The instance methods below
-// are consequently unreachable; the I/O ones declare and throw IOException,
-// the honest "this technology is not connected" failure AOSP raises in the
-// same state.
-//
-// The class exists so an app that NAMES the type links. That is not
-// hypothetical: `implements`/field/cast references are resolved at class
-// definition time, so a missing tech class aborts whatever component loaded
-// it, long before any NFC code would have run.
-//
+// On Win.apk the card is in a contactless reader on the PC (PC/SC). ATQA and
+// SAK are what android.nfc.NfcService read off the ATR (a reader does not
+// pass them on); a raw frame (transceive) would need the reader's own escape
+// commands, so it answers IOException -- IsoDep carries APDUs.
 // Mirrors packages/modules/Nfc framework/java/android/nfc/tech/NfcA.java.
 package android.nfc.tech;
 
@@ -24,42 +11,36 @@ import android.nfc.Tag;
 
 import java.io.IOException;
 
-public final class NfcA implements TagTechnology {
+public final class NfcA extends BasicTagTechnology {
 
-    NfcA() {}
+    static final String NAME = "android.nfc.tech.NfcA";
 
-    /** Null: no Tag can exist here, and null is AOSP's own "this tag does not
-     *  support NfcA" answer. */
-    public static NfcA get(Tag tag) { return null; }
+    private final short mSak;
+    private final byte[] mAtqa;
 
-    @Override public Tag getTag() { return null; }
-
-    @Override public boolean isConnected() { return false; }
-
-    @Override public void connect() throws IOException {
-        throw new IOException("no NFC hardware on this device");
+    NfcA(Tag tag) {
+        super(tag);
+        android.os.Bundle extras = tag.macapkTechExtras(NAME);
+        mSak = extras.getShort("sak");
+        byte[] atqa = extras.getByteArray("atqa");
+        mAtqa = atqa != null ? atqa : new byte[0];
     }
 
-    @Override public void close() throws IOException {}
+    /** The tag as NfcA; null when it does not support it (AOSP). */
+    public static NfcA get(Tag tag) {
+        if (tag == null || !tag.macapkHasTech(NAME)) return null;
+        return new NfcA(tag);
+    }
 
     public byte[] transceive(byte[] data) throws IOException {
-        throw new IOException("no NFC hardware on this device");
+        return transceive(data, true);
     }
 
-    /** AOSP reports the radio's per-technology limit. There is no radio, so
-     *  zero: an app sizing a command against this cannot conclude that a
-     *  larger APDU would have worked. */
-    public int getMaxTransceiveLength() { return 0; }
-    /** AOSP stores the value on the radio. There is none, so the setter is
-     *  inert and the getter reports 0 rather than echoing a value that was
-     *  never applied. */
-    public void setTimeout(int timeout) {}
+    public void setTimeout(int timeout) { mTag.macapkSetTimeout(timeout); }
 
-    public int getTimeout() { return 0; }
+    public int getTimeout() { return mTag.macapkGetTimeout(); }
 
-    /** AOSP: the tag's ATQA/SENS_RES. No tag, so no response bytes. */
-    public byte[] getAtqa() { return new byte[0]; }
+    public byte[] getAtqa() { return mAtqa; }
 
-    /** AOSP: the tag's SAK/SEL_RES. */
-    public short getSak() { return 0; }
+    public short getSak() { return mSak; }
 }

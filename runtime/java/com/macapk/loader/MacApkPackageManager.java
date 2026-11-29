@@ -3984,6 +3984,10 @@ public final class MacApkPackageManager extends PackageManager {
         // sees bluetooth_le goes looking for devices, and must find them.
         if (HostRadios.bluetoothRadio() != null) f.add("android.hardware.bluetooth");
         if (HostBluetooth.leAvailable()) f.add("android.hardware.bluetooth_le");
+        // FEATURE_NFC: while a contactless card reader is plugged into the PC
+        // (android.nfc.NfcService over PC/SC), which is when NfcAdapter.getDefaultAdapter() is
+        // non-null; hasSystemFeature asks again, for a reader plugged in later.
+        if (android.nfc.NfcAdapter.macapkHasNfc()) f.add("android.hardware.nfc");
         // FEATURE_LOCATION and its network form: when the host's location is
         // bridged (LocationBridge), which is when LocationManager's providers
         // can deliver. Not .gps: a PC rarely has a GPS receiver, and Windows
@@ -4030,6 +4034,7 @@ public final class MacApkPackageManager extends PackageManager {
         boolean has = version <= 0 && SYSTEM_FEATURES.contains(name);
         // AOSP declares these from the device's camera HAL; here, only when a
         // webcam really autofocuses / has a torch (CameraBridge asks the driver).
+        if (version <= 0 && "android.hardware.nfc".equals(name)) has = android.nfc.NfcAdapter.macapkHasNfc();
         if (version <= 0 && FEATURE_CAMERA_AUTOFOCUS_NAME.equals(name)) {
             has = CameraBridge.anyCameraHasAutofocus();
         }
