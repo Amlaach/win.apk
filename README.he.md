@@ -70,7 +70,7 @@ Windows Subsystem for Android) מפעילים מערכת אנדרואיד שלמ
 | אפליקציות Java ו-Kotlin | אפליקציות עם קוד arm64 בלבד: איטיות עד שהתרגום מוכן | אפליקציות עם קוד ARM של 32 ביט בלבד (`armeabi-v7a`) |
 | קוד מקורי x86_64 | ‏`MediaCodec`: וידאו H.264 עם שמע AAC/MP3; ‏Vulkan (חדש, לא נוסה עדיין עם משחקים) | |
 | ‏OpenGL ES 1.1 עד 3.2 על Direct3D 11, משחקי `NativeActivity` | ‏Bluetooth: התקנים מצומדים, RFCOMM, סריקת LE ולקוח GATT | |
-| שמע (AudioTrack, SoundPool, פלט AAudio, ‏OpenSL ES), מיקרופון | ‏Wi-Fi: מידע; התחברות ל-Wi-Fi של מכשיר (נקודת הגדרה), כל המחשב מחובר אליו בזמן הזה | |
+| שמע (AudioTrack, SoundPool, פלט AAudio), מיקרופון | ‏OpenSL ES: בלי אפקטים ו-MIDI, לא נוסה עדיין עם משחקים; ‏Wi-Fi: מידע; התחברות ל-Wi-Fi של מכשיר (נקודת הגדרה), כל המחשב מחובר אליו בזמן הזה | |
 | וידאו (`MediaPlayer`, `VideoView`) על Media Foundation | התראות: בלי בחירת תשובות מוכנות ובלי תמונות; ממשק המדיה של ה-NDK: בלי DRM ובלי משטח קלט למקודד | חיישנים אמיתיים (לא מדווח אף חיישן) |
 | ‏WebView ו-Custom Tabs על WebView2 | שירותי Google Play וחנות Play המקוריים (ניסיוני) | רכישות מתוך אפליקציה, Play Integrity, המפה של Maps SDK |
 | מצלמה, מיקום, לוח, בחירת קבצים, בקרי Xbox | קלט: אצבע אחת, בלי מגע מרובה | |
