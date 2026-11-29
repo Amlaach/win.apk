@@ -383,6 +383,18 @@ EXPORT int arm64_raw_syscalls(void) {
     return bits;
 }
 
+// ---- code past what is code already -------------------------------------------------
+// A self-unpacking library makes executable a range that starts in its own code and goes past it, and
+// decompresses code there (ijiami's libijm-emulator.so). Two pages mapped read/write; the first made
+// executable alone, then both: the second is code too. Returns the second page, for the host to ask.
+EXPORT void* arm64_exec_past_code(void) {
+    char* p = (char*)svc6(222, 0, 8192, 3, 0x22, -1, 0);
+    if (!p || (unsigned long)p >= (unsigned long)-4096L) return 0;
+    if (svc6(226, (long)p, 4096, 5, 0, 0, 0) != 0) return 0;
+    if (svc6(226, (long)p, 8192, 5, 0, 0, 0) != 0) return 0;
+    return p + 4096;
+}
+
 // ---- host code is not the guest's -------------------------------------------------
 // On Android a library that hooks libc mprotects libc's text writable and executable. Here libc is the
 // host's x86_64 code (arm64_abi.cpp, host_code.h), which the bridge must neither run as arm64 nor let be

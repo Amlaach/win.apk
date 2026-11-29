@@ -277,6 +277,15 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
               auxv == 127, std::to_string(auxv));
     }
 
+    // mprotect PROT_EXEC over a range that starts in code already and goes past it: the rest is code
+    // too (arm64_abi.cpp, track_exec). Before, a range whose first page was code was left as it was.
+    {
+        const void* f = fn("arm64_exec_past_code");
+        const void* second = f ? reinterpret_cast<const void*>(winapk::arm64::call(f, nullptr, 0)) : nullptr;
+        check("mprotect(PROT_EXEC) past what is code already: the pages after it are code too",
+              second && winapk::arm64::is_guest_code(second));
+    }
+
     // Host code is not the guest's (arm64_abi.cpp, host_code.h): mprotect and MAP_FIXED over a host function's
     // page are EACCES (PROT_READ | PROT_EXEC, what it is, succeeds), by import and by SVC; the function is never
     // guest code and still runs; a page of the exe's .rdata may become executable and back.
