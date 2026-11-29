@@ -258,6 +258,10 @@ public final class Tasks {
         }
         Intent i = new Intent(launch);
         i.setComponent(new ComponentName(ai.packageName, ai.name));
+        // The home screen's start (Launcher3's ItemInfo.getIntent, `am start` too) is in a task of its
+        // own: FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED. Apps read it: Chrome's
+        // first run starts its activity again with NEW_TASK when the intent has none, and finishes.
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         start(ai, i, owner.info.packageName, null, null, -1);
     }
 
@@ -280,6 +284,9 @@ public final class Tasks {
         }
         Intent i = new Intent(intent);
         i.setComponent(new ComponentName(ai.packageName, ai.name));
+        // It comes from another task (another app's, the host's): on a device it lands in the app's
+        // task only with FLAG_ACTIVITY_NEW_TASK, which a start from outside an activity must carry.
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         inBackground = false;
         start(ai, i, sender, null, null, -1);
     }
