@@ -1821,8 +1821,20 @@ void do_notify(Connection& c, const Command& cmd) {
 // Windows negotiates the MTU itself; requestMtu answers with what it got.
 void do_mtu(Connection& c) {
     int mtu = 23;
-    if (c.connected && !c.services.empty()) {
-        IGattDeviceService3* s3 = query<IGattDeviceService3>(c.services[0].service, kIidService3);
+    if (c.connected) {
+        // Any of the device's services leads to its GATT session: the discovered ones, or before
+        // discoverServices the list the connecting query returned (an app may ask for the MTU first).
+        IGattDeviceService* first = nullptr;
+        if (!c.services.empty()) {
+            first = c.services[0].service;
+            if (first) first->AddRef();
+        } else if (c.service_list) {
+            UINT32 n = 0;
+            if (FAILED(c.service_list->get_Size(&n)) || n == 0 || FAILED(c.service_list->GetAt(0, &first))) {
+                first = nullptr;
+            }
+        }
+        IGattDeviceService3* s3 = first ? query<IGattDeviceService3>(first, kIidService3) : nullptr;
         IGattSession* session = nullptr;
         UINT16 pdu = 0;
         if (s3 && SUCCEEDED(s3->get_Session(&session)) && session && SUCCEEDED(session->get_MaxPduSize(&pdu)) && pdu) {
@@ -1830,6 +1842,7 @@ void do_mtu(Connection& c) {
         }
         release(session);
         release(s3);
+        release(first);
     }
     push_event(c, Event{kEvMtu, c.connected ? kGattSuccess : kGattError, mtu, 0, {}, {}});
 }

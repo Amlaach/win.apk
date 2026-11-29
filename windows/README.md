@@ -4345,6 +4345,14 @@ every such change is listed here:
   `setInvalidatedByBiometricEnrollment` (Android's default) is made and the flag kept for `KeyInfo`, instead of
   refused, which refused nearly every biometric key; no enrollment change invalidates it (the Hello PIN, needed
   to enroll, passes the prompt anyway).
+- `runtime/java/android/bluetooth/BluetoothGatt.java`: one callback per read, notification and descriptor read,
+  the API 33 one, as Android 13+ calls it (its default in `BluetoothGattCallback` reaches the deprecated one): an
+  app that overrides only `onCharacteristicRead(gatt, c, status)` or `onCharacteristicChanged(gatt, c)` used to get
+  each event twice, and one that overrides only the new `onDescriptorRead` got none.
+  `BluetoothGattCharacteristic.java`: `getIntValue`, `getFloatValue`, `getStringValue` and the `setValue`
+  overloads by format type are AOSP 14's (they returned null or did nothing); `GattCharacteristicTest`.
+  `windows/host/native_bluetooth.cpp`: `requestMtu` before `discoverServices` answers the session's MTU;
+  `native_radios.cpp`: with two Bluetooth adapters, the one that is on is the device's.
 
 ## License
 

@@ -1,9 +1,10 @@
 // android.bluetooth.BluetoothGattCharacteristic
 //
-// A GATT characteristic value holder. Mac.apk never connects, so these are
-// never read off a radio, but apps construct them (e.g. when writing) and
-// reference the PROPERTY_*/PERMISSION_*/WRITE_TYPE_* constants, so the value
-// type must resolve faithfully. Mirrors
+// A GATT characteristic and its value: what BluetoothGatt reads and is notified
+// of from a device (HostBluetooth, Windows' GATT client), and what an app writes.
+// The value's accessors (getIntValue, getFloatValue, getStringValue and the
+// setValue overloads by format type) are AOSP 14's: little-endian, SFLOAT and
+// FLOAT as IEEE 11073. Mirrors
 // frameworks/base/core/java/android/bluetooth/BluetoothGattCharacteristic.java.
 package android.bluetooth;
 
@@ -109,13 +110,131 @@ public class BluetoothGattCharacteristic implements android.os.Parcelable {
         mValue = value == null ? null : value.getBytes();
         return true;
     }
-    public boolean setValue(int value, int formatType, int offset) { return true; }
-    public boolean setValue(int mantissa, int exponent, int formatType, int offset) {
+    // The value by format type, as AOSP 14 reads and writes it (its exceptions too: a null value
+    // is a NullPointerException there, as here).
+    public boolean setValue(int value, int formatType, int offset) {
+        int len = offset + getTypeLen(formatType);
+        if (mValue == null) mValue = new byte[len];
+        if (len > mValue.length) return false;
+        switch (formatType) {
+            case FORMAT_SINT8:
+                value = intToSignedBits(value, 8);
+                // fall through
+            case FORMAT_UINT8:
+                mValue[offset] = (byte) (value & 0xFF);
+                break;
+            case FORMAT_SINT16:
+                value = intToSignedBits(value, 16);
+                // fall through
+            case FORMAT_UINT16:
+                mValue[offset++] = (byte) (value & 0xFF);
+                mValue[offset] = (byte) ((value >> 8) & 0xFF);
+                break;
+            case FORMAT_SINT32:
+                value = intToSignedBits(value, 32);
+                // fall through
+            case FORMAT_UINT32:
+                mValue[offset++] = (byte) (value & 0xFF);
+                mValue[offset++] = (byte) ((value >> 8) & 0xFF);
+                mValue[offset++] = (byte) ((value >> 16) & 0xFF);
+                mValue[offset] = (byte) ((value >> 24) & 0xFF);
+                break;
+            default:
+                return false;
+        }
         return true;
     }
-    public Integer getIntValue(int formatType, int offset) { return null; }
-    public Float getFloatValue(int formatType, int offset) { return null; }
-    public String getStringValue(int offset) { return null; }
+    public boolean setValue(int mantissa, int exponent, int formatType, int offset) {
+        int len = offset + getTypeLen(formatType);
+        if (mValue == null) mValue = new byte[len];
+        if (len > mValue.length) return false;
+        switch (formatType) {
+            case FORMAT_SFLOAT:
+                mantissa = intToSignedBits(mantissa, 12);
+                exponent = intToSignedBits(exponent, 4);
+                mValue[offset++] = (byte) (mantissa & 0xFF);
+                mValue[offset] = (byte) ((mantissa >> 8) & 0x0F);
+                mValue[offset] += (byte) ((exponent & 0x0F) << 4);
+                break;
+            case FORMAT_FLOAT:
+                mantissa = intToSignedBits(mantissa, 24);
+                exponent = intToSignedBits(exponent, 8);
+                mValue[offset++] = (byte) (mantissa & 0xFF);
+                mValue[offset++] = (byte) ((mantissa >> 8) & 0xFF);
+                mValue[offset++] = (byte) ((mantissa >> 16) & 0xFF);
+                mValue[offset] += (byte) (exponent & 0xFF);
+                break;
+            default:
+                return false;
+        }
+        return true;
+    }
+    public Integer getIntValue(int formatType, int offset) {
+        if ((offset + getTypeLen(formatType)) > mValue.length) return null;
+        switch (formatType) {
+            case FORMAT_UINT8:
+                return unsignedByteToInt(mValue[offset]);
+            case FORMAT_UINT16:
+                return unsignedBytesToInt(mValue[offset], mValue[offset + 1]);
+            case FORMAT_UINT32:
+                return unsignedBytesToInt(mValue[offset], mValue[offset + 1], mValue[offset + 2], mValue[offset + 3]);
+            case FORMAT_SINT8:
+                return unsignedToSigned(unsignedByteToInt(mValue[offset]), 8);
+            case FORMAT_SINT16:
+                return unsignedToSigned(unsignedBytesToInt(mValue[offset], mValue[offset + 1]), 16);
+            case FORMAT_SINT32:
+                return unsignedToSigned(unsignedBytesToInt(mValue[offset], mValue[offset + 1], mValue[offset + 2],
+                        mValue[offset + 3]), 32);
+        }
+        return null;
+    }
+    public Float getFloatValue(int formatType, int offset) {
+        if ((offset + getTypeLen(formatType)) > mValue.length) return null;
+        switch (formatType) {
+            case FORMAT_SFLOAT:
+                return bytesToFloat(mValue[offset], mValue[offset + 1]);
+            case FORMAT_FLOAT:
+                return bytesToFloat(mValue[offset], mValue[offset + 1], mValue[offset + 2], mValue[offset + 3]);
+        }
+        return null;
+    }
+    public String getStringValue(int offset) {
+        if (mValue == null || offset > mValue.length) return null;
+        byte[] strBytes = new byte[mValue.length - offset];
+        for (int i = 0; i != (mValue.length - offset); ++i) strBytes[i] = mValue[offset + i];
+        // Android's default charset, whatever the host's.
+        return new String(strBytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private int getTypeLen(int formatType) { return formatType & 0xF; }
+    private int unsignedByteToInt(byte b) { return b & 0xFF; }
+    private int unsignedBytesToInt(byte b0, byte b1) {
+        return (unsignedByteToInt(b0) + (unsignedByteToInt(b1) << 8));
+    }
+    private int unsignedBytesToInt(byte b0, byte b1, byte b2, byte b3) {
+        return (unsignedByteToInt(b0) + (unsignedByteToInt(b1) << 8))
+                + (unsignedByteToInt(b2) << 16) + (unsignedByteToInt(b3) << 24);
+    }
+    private float bytesToFloat(byte b0, byte b1) {
+        int mantissa = unsignedToSigned(unsignedByteToInt(b0) + ((unsignedByteToInt(b1) & 0x0F) << 8), 12);
+        int exponent = unsignedToSigned(unsignedByteToInt(b1) >> 4, 4);
+        return (float) (mantissa * Math.pow(10, exponent));
+    }
+    private float bytesToFloat(byte b0, byte b1, byte b2, byte b3) {
+        int mantissa = unsignedToSigned(unsignedByteToInt(b0) + (unsignedByteToInt(b1) << 8)
+                + (unsignedByteToInt(b2) << 16), 24);
+        return (float) (mantissa * Math.pow(10, b3));
+    }
+    private int unsignedToSigned(int unsigned, int size) {
+        if ((unsigned & (1 << size - 1)) != 0) {
+            unsigned = -1 * ((1 << size - 1) - (unsigned & ((1 << size - 1) - 1)));
+        }
+        return unsigned;
+    }
+    private int intToSignedBits(int i, int size) {
+        if (i < 0) i = (1 << size - 1) + (i & ((1 << size - 1) - 1));
+        return i;
+    }
 
     // PARCELABLE on AOSP. A GATT-server app passes characteristics across
     // process boundaries, so the type has to be marshallable for those
