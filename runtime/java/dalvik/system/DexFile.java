@@ -236,14 +236,18 @@ public final class DexFile {
         }
     }
 
-    /** AOSP: enumerate the class names contained in this DEX "in the usual
-     *  internal form (like java/lang/String)" -- i.e. SLASH-separated, not
-     *  dotted. (The prior impl returned dotted names; androidx MultiDex's
-     *  installSecondaryDexes feeds each entry back to loadClass, which does its
-     *  own dot->slash, so dotted happened to work, but the published contract
-     *  is slash form and callers that pass entries() output to
-     *  loadClassBinaryName directly need it.) We read the converted jar's
-     *  .class entries, which are already slash-separated zip paths. */
+    /** AOSP: enumerate the class names contained in this DEX, as binary names
+     *  with dots ("com.example.Foo"). The Javadoc says "the usual internal form
+     *  (like java/lang/String)", but ART's native behind it,
+     *  DexFile_getClassNameList (art/runtime/native/dalvik_system_DexFile.cc),
+     *  returns each class_def's descriptor through DescriptorToDot, and what
+     *  apps do with the names relies on that: ARouter's ClassUtils keeps the
+     *  entries that start with "com.alibaba.android.arouter.routes" and
+     *  Class.forName's them, so with slashes it found no route and every
+     *  ARouter page an app builds was null (soundcore's home tabs: an empty
+     *  page). androidx MultiDex and loadClass take either form. We read the
+     *  converted jar's .class entries (slash-separated zip paths) and turn
+     *  them into dotted names. */
     public Enumeration<String> entries() {
         if (convertedJarUrl == null) return Collections.emptyEnumeration();
         List<String> names = new ArrayList<>();
@@ -258,9 +262,8 @@ public final class DexFile {
             while (e.hasMoreElements()) {
                 String n = e.nextElement().getName();
                 if (n.endsWith(".class")) {
-                    // strip ".class"; the zip path is already slash-separated,
-                    // which IS the internal form AOSP's entries() returns.
-                    names.add(n.substring(0, n.length() - 6));
+                    // strip ".class"; ART gives the binary name with dots.
+                    names.add(n.substring(0, n.length() - 6).replace('/', '.'));
                 }
             }
         } catch (IOException ignore) {

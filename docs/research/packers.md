@@ -225,6 +225,10 @@ before is not found yet.
 `BaseDexClassLoader.addDexPath` convert the DEX to class files on the spot
 (`runtime/java/dalvik/system/MacApkDexConverter.java`) and load them, so a
 protector that decrypts the app's DEX and gives it to one of these works.
+`DexFile.entries()` names the classes as ART does, with dots
+(`com.alibaba.android.arouter.routes.ARouter$$Root$$app`): ARouter's route
+scan opens the app's APK with `new DexFile(sourceDir)`, keeps the names under
+its `routes` package and `Class.forName`s them (`windows/test/java/DexFileEntriesTest.java`).
 
 Not yet: code added by changing a loader's `pathList.dexElements` by
 reflection (an older protector's or a hot-fix framework's way: the elements of
