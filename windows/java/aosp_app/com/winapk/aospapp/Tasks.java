@@ -82,6 +82,9 @@ public final class Tasks {
         boolean ownsBox;
         /** The configuration the activity last got (ActivityRecord's last reported one). */
         Configuration reported;
+        /** The size buckets of the app's resources the activity reported when it launched
+         *  (ActivityRecord.mSizeConfigurations, from ActivityThread.reportSizeConfigurations), or null. */
+        android.window.SizeConfigurationBuckets sizeConfigurations;
         /** ActivityRecord.mHaveState: true until it is launched, then again once it stops with its
          *  saved state, false from its resume on. A record without it does not survive the process
          *  (handleAppDied). */
@@ -480,6 +483,11 @@ public final class Tasks {
     private int ensureConfiguration(ClientTransaction tx, Record r, boolean andResume) {
         Configuration last = r.reported != null ? r.reported : config;
         int changes = last.diff(config) & ~CONFIG_WINDOW_CONFIGURATION;
+        // ActivityRecord.getConfigurationChanges: a change of size that crosses none of the size
+        // buckets the app's resources name (-wNdp, -hNdp, -swNdp, the screen size classes) is not a
+        // reason to relaunch, so a window resized or maximized does not restart an activity whose
+        // configChanges leaves out smallestScreenSize (Dreamehome's FlutterActivity: sw346 -> sw347).
+        changes = android.window.SizeConfigurationBuckets.filterDiff(changes, last, config, r.sizeConfigurations);
         r.reported = new Configuration(config);
         if (changes == 0) return 0;
         if ((changes & ~Compat.getRealConfigChanged(r.info)) != 0) {
