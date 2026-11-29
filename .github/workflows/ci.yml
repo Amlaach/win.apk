@@ -633,6 +633,23 @@ jobs:
           "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
             -cp "$(cygpath -w build/final-field-test)" FinalFieldReflectionTest | tee final-field-test.log
           grep -q "ALL PASSED" final-field-test.log
+          # The overlay is the JDK's ReflectionFactory with one marked block: outside
+          # "Win.apk begin/end" (and with its "// JDK:" line put back) it must be this
+          # JDK's own file, or a JDK update would be rolled back without a word.
+          overlay=windows/java/java_base_patch/jdk/internal/reflect/ReflectionFactory.java
+          if [[ -f "$JAVA_HOME/lib/src.zip" ]]; then
+            mkdir -p build/jdk-src
+            ( cd build/jdk-src && "$JAVA_HOME/bin/jar" xf "$(cygpath -w "$JAVA_HOME/lib/src.zip")" \
+                java.base/jdk/internal/reflect/ReflectionFactory.java )
+            awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
+                 skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
+              "$overlay" > build/ReflectionFactory.unpatched.java
+            tr -d '\r' < build/jdk-src/java.base/jdk/internal/reflect/ReflectionFactory.java \
+              | diff -u - build/ReflectionFactory.unpatched.java \
+              || { echo "::error file=$overlay::the overlay no longer matches this JDK's ReflectionFactory; redo the change on its file"; exit 1; }
+          else
+            echo "::warning::no lib/src.zip in $JAVA_HOME: the ReflectionFactory overlay was not compared with the JDK's"
+          fi
       - name: Reflection over the framework's classes
         run: |
           # An app's getMethod or getDeclaredField on a framework class (an analytics SDK's on

@@ -32,6 +32,11 @@
 // setting PackageInfo.CREATOR to its own Creator) died in its static initializer.
 // Win.apk's java_base_patch/jdk/internal/reflect/ReflectionFactory.java gives such a
 // field a writable accessor, as ART; without setAccessible it still throws, as on ART.
+// Also pinned: a class not yet initialized is initialized before the write (so its
+// <clinit> does not undo it), code that reads the field directly afterwards sees the
+// new value, a record's final is written as on ART (where a record is a plain class),
+// and a value of the wrong type is an IllegalArgumentException. Not pinned, because
+// HotSpot does not promise it: code the JIT compiled with the old value folded in.
 //
 //   javac -d out windows/test/java/FinalFieldReflectionTest.java
 //   java --patch-module java.base=<runtime>/lib/java_base_patch -cp out FinalFieldReflectionTest
@@ -59,6 +64,18 @@ public final class FinalFieldReflectionTest {
         public static final Object CREATOR = "framework's";
         public static final int VERSION = 1;
     }
+
+    // Not touched before its field is set: Field.set must run <clinit> first.
+    static final class Lazy {
+        static final Object VALUE = make();
+        static Object make() { return "clinit's"; }
+    }
+
+    record Point(Object x) { }
+
+    // Each read once, after the write, so the interpreter runs it (no folded old value).
+    static Object readCreator() { return Info.CREATOR; }
+    static Object readLazy() { return Lazy.VALUE; }
 
     public static void main(String[] args) throws Exception {
         Sub obj = new Sub();
@@ -95,6 +112,26 @@ public final class FinalFieldReflectionTest {
         version.setAccessible(true);
         version.setInt(null, 2);
         check(version.getInt(null) == 2, "Field.setInt on an accessible static final int takes effect");
+        check("app's".equals(readCreator()), "a direct read of the static final after the write sees it");
+        boolean wrongType = false;
+        try {
+            version.set(null, "two");
+        } catch (IllegalArgumentException e) {
+            wrongType = true;
+        }
+        check(wrongType && version.getInt(null) == 2,
+                "a value of the wrong type for an accessible static final: IllegalArgumentException");
+
+        Field lazy = Lazy.class.getDeclaredField("VALUE");
+        lazy.setAccessible(true);
+        lazy.set(null, "app's");
+        check("app's".equals(readLazy()), "a static final of a class not yet initialized: <clinit> runs, then the write");
+
+        Point p = new Point("framework's");
+        Field x = Point.class.getDeclaredField("x");
+        x.setAccessible(true);
+        x.set(p, "app's");
+        check("app's".equals(p.x()), "Field.set on an accessible record final takes effect, as ART");
 
         if (failures != 0) {
             System.out.println(failures + " FAILED");

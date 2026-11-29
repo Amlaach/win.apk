@@ -3074,7 +3074,11 @@ every such change is listed here:
   app's Application setting `PackageInfo.CREATOR`) died in its static
   initializer. Without `setAccessible` it still throws, as on ART. Unlike ART,
   code the JIT compiled before the write may keep the old value (HotSpot folds
-  static finals); reflection reads the new one. `test/java/FinalFieldReflectionTest.java`.
+  static finals); reflection reads the new one. Only reflection: a `MethodHandle`
+  or `VarHandle` setter is still refused. The change is the one block between
+  `Win.apk begin`/`Win.apk end`; CI's final field step checks that the rest is
+  the running JDK's own file (`lib/src.zip`), so a JDK update that changes it
+  fails there. `test/java/FinalFieldReflectionTest.java`.
 - `runtime/java/android/security/MacApkConscryptTls.java` (new): the SSLContexts
   of the `Conscrypt` and `GmsCore_OpenSSL` providers hand out the JDK's
   sockets wrapped to also answer Conscrypt's methods (`setAlpnProtocols`,

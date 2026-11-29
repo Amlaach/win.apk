@@ -1,3 +1,16 @@
+// Win.apk begin
+// Win.apk java.base overlay (--patch-module java.base, built by
+// windows/scripts/build_java.sh next to runtime/java_base_patch, baked into the
+// JRE by bake_jre.sh). This REPLACES the JDK's jdk.internal.reflect.ReflectionFactory
+// (OpenJDK 21u, the same from jdk-21+35 to jdk-21.0.13+9; GPLv2 with the Classpath
+// exception, licence header below) with one change, in newFieldAccessor, between the
+// "Win.apk begin" and "Win.apk end" lines. Everything outside those lines is the JDK's,
+// unchanged, and CI's "final field reflection test" step checks that against the
+// running JDK's own lib/src.zip (a line "// JDK: <code>" inside the block is the JDK's
+// line the block replaces), so a JDK update that changes this file fails there instead
+// of silently rolling the JDK's file back. UnsafeFieldAccessorFactory is gone in JDK 22:
+// moving to a newer JDK means redoing the change against that JDK's file.
+// Win.apk end
 /*
  * Copyright (c) 2001, 2023, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
@@ -140,7 +153,8 @@ public class ReflectionFactory {
             }
         }
         boolean isFinal = Modifier.isFinal(field.getModifiers());
-        // Win.apk: the JDK's with one change. ART lets a Field made accessible write any final
+        // Win.apk begin
+        // ART lets a Field made accessible write any final
         // field, a static final one too (java_lang_reflect_Field.cc: the final check is only
         // for a field that is not accessible); HotSpot refuses the "trusted" finals (static
         // finals, a record's or a hidden class's fields) with an IllegalAccessException, and
@@ -149,11 +163,16 @@ public class ReflectionFactory {
         // Unsafe accessor, writable, as ART writes it; a method handle cannot set it. Code the
         // JIT compiled before the write may keep the old value (HotSpot folds static finals);
         // reflection, which is how such fields are read back (Parcel's CREATOR lookup), sees
-        // the new one.
+        // the new one. A field javac or d8 folded at build time (a static final primitive or
+        // String with a constant initializer) keeps its old value in the code that uses it,
+        // on ART too. Only reflection gets the writable accessor: a MethodHandle or VarHandle
+        // setter for a static final is still refused, as the JDK refuses it.
         if (isFinal && override && langReflectAccess.isTrustedFinalField(field)) {
             return UnsafeFieldAccessorFactory.newFieldAccessor(field, false);
         }
         boolean isReadOnly = isFinal && !override;
+        // JDK: boolean isReadOnly = isFinal && (!override || langReflectAccess.isTrustedFinalField(field));
+        // Win.apk end
         if (useFieldHandleAccessor()) {
             return MethodHandleAccessorFactory.newFieldAccessor(field, isReadOnly);
         } else {
