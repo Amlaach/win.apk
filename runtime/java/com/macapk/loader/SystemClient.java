@@ -29,6 +29,13 @@
 // ENABLED by Settings > Google services > "Use Google GMS" (the file
 // useGoogleGmsFile) or MACAPK_BROKER=1; default off. A service host (MACAPK_SERVICE_HOST=1, set by the
 // broker when it starts an app to answer a bind) also launches no activity.
+//
+// CHILD PROCESSES. An app's child-process services (Manifest.runsInChildProcess: android:isolatedProcess
+// services, and the other android:process services of a package that has such: Chromium's renderer,
+// GPU and utility processes) always run in processes of their own, Google services on or off. With
+// them off nothing above is enabled and every other component stays in this process; the first bind
+// of a child-process service starts the broker for child processes alone (WindowsBroker.start(true))
+// and registers this process with it (childLink), and that bind, alone, goes through it.
 package com.macapk.loader;
 
 import android.app.Application;
@@ -134,7 +141,8 @@ public final class SystemClient {
                                 + ", which is not this Win.apk's runtime (another install or build)");
                     }
                     if (sBroker == null && foreign == 0 && enabled() && WinProcesses.available()) {
-                        WindowsBroker.start();
+                        // A child process of a child-processes broker's app has that broker or none.
+                        WindowsBroker.start("1".equals(System.getenv("MACAPK_BROKER_CHILD_PROCESSES")));
                         long deadline = System.currentTimeMillis() + WindowsBroker.START_WAIT_MS;
                         while (sBroker == null && System.currentTimeMillis() < deadline
                                 && WinProcesses.foreignServerOf(systemName()) == 0) {
@@ -207,6 +215,8 @@ public final class SystemClient {
 
     /** Attach this app to the broker (Boot, before Application.onCreate). */
     static void attach(Application app, String pkg) {
+        sLocalApp = app;
+        sLocalPkg = pkg;
         if (!enabled()) return;
         try {
             IBinder sys = broker();
@@ -215,25 +225,8 @@ public final class SystemClient {
                 serviceHostOrphaned("its broker is gone");
                 return;
             }
-            sApp = app;
-            sPackage = pkg;
-            String proc = Boot.processName();
-            sProcess = proc != null ? proc : pkg;
             sSplit = splitConfigured();
-            MacApkBinderTransport.setAppClassLoader(app.getClassLoader());
-            Parcel d = Parcel.obtain(), r = Parcel.obtain();
-            try {
-                d.writeInterfaceToken(SystemServer.DESCRIPTOR);
-                d.writeString(pkg);
-                d.writeStrongBinder(new AppThread());
-                String apk = null;
-                try { apk = app.getApplicationInfo().sourceDir; } catch (Throwable ignored) {}
-                d.writeString(apk);
-                d.writeString(sProcess);
-                sys.transact(SystemServer.TX_REGISTER, d, r, 0);
-                r.readException();
-                if (r.dataAvail() >= 4) sBrokerPid = r.readInt();
-            } finally { d.recycle(); r.recycle(); sRegistered.countDown(); }
+            register(sys, app, pkg);
             sSystem = sys;
             if (WinProcesses.available()) MacApkBinderTransport.setUidResolver(SystemClient::uidOfPid);
             SystemAccounts.registerOwnAuthenticators(app);
@@ -250,6 +243,127 @@ public final class SystemClient {
             // ActivityManagerService kills a process whose attachApplication failed.
             serviceHostOrphaned("its attach failed");
         }
+    }
+
+    /** ActivityThread.attach's AMS.attachApplication: this process's application thread, given to the
+     *  broker as the process it is (its name, and an isolated service's record: processInstance). */
+    private static void register(IBinder sys, Application app, String pkg) throws RemoteException {
+        sApp = app;
+        sPackage = pkg;
+        String proc = Boot.processName();
+        if (proc == null) proc = pkg;
+        String instance = processInstance();
+        sProcess = instance != null ? proc + "#" + instance : proc;
+        MacApkBinderTransport.setAppClassLoader(app.getClassLoader());
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(SystemServer.DESCRIPTOR);
+            d.writeString(pkg);
+            d.writeStrongBinder(new AppThread());
+            String apk = null;
+            try { apk = app.getApplicationInfo().sourceDir; } catch (Throwable ignored) {}
+            d.writeString(apk);
+            d.writeString(sProcess);
+            sys.transact(SystemServer.TX_REGISTER, d, r, 0);
+            r.readException();
+            if (r.dataAvail() >= 4) sBrokerPid = r.readInt();
+        } finally { d.recycle(); r.recycle(); sRegistered.countDown(); }
+    }
+
+    // ---- Child processes (Manifest.runsInChildProcess) ---------------------------------------
+
+    /** The app and package as Boot attached them, attached to the broker or not. */
+    private static volatile Application sLocalApp;
+    private static volatile String sLocalPkg;
+    /** The broker as this process reaches it for its child processes alone (not attached otherwise). */
+    private static volatile IBinder sChildLink;
+
+    /** The service record the broker started this runtime for, when it is an isolated service's own
+     *  process ("<class>[:<instance name>]", SystemServer.processKeyOf); else null. */
+    static String processInstance() {
+        String v = System.getenv("MACAPK_PROCESS_INSTANCE");
+        return v == null || v.isEmpty() ? null : v;
+    }
+
+    /** Process.isIsolated(): this runtime is an android:isolatedProcess service's own process. */
+    public static boolean isIsolatedProcess() { return processInstance() != null; }
+
+    /** Whether this process is the one the child-process service `cls` of this app runs in: an
+     *  isolated service's own process (the record the broker started it for), or the process the
+     *  manifest names for another one. */
+    public static boolean hostsChildHere(String cls) {
+        Manifest m = Boot.macapkManifest();
+        if (m == null || cls == null) return false;
+        if (cls.startsWith(".")) cls = m.packageName + cls;
+        Manifest.ServiceEntry se = m.services.get(cls);
+        String instance = processInstance();
+        if (se != null && se.isolatedProcess) {
+            return instance != null && (instance.equals(cls) || instance.startsWith(cls + ":"));
+        }
+        return instance == null && m.processNameOf(cls).equals(Boot.processName());
+    }
+
+    /** ContextImpl.bindService's question for one of THIS app's child-process services: does another
+     *  process host it, and can the broker start that process? Any other bind is answered as before
+     *  (bindsRemotely, or in this process). */
+    public static boolean bindsInChildProcess(Intent intent) {
+        if (intent == null || !WinProcesses.available()) return false;
+        Manifest m = Boot.macapkManifest();
+        if (m == null || !m.hasIsolatedServices()) return false;
+        ComponentName cn = intent.getComponent();
+        String target = cn != null ? cn.getPackageName() : intent.getPackage();
+        if (!m.packageName.equals(target)) return false;
+        String cls = cn != null ? cn.getClassName() : SystemServer.serviceForAction(m, intent.getAction());
+        if (cls == null) return false;
+        if (cls.startsWith(".")) cls = m.packageName + cls;
+        if (!m.runsInChildProcess(cls) || hostsChildHere(cls)) return false;
+        return link() != null;
+    }
+
+    /** The broker this process's binds go through: the one it attached to, else its child-processes
+     *  link (started on the first child-process bind). */
+    private static IBinder link() {
+        IBinder sys = sSystem;
+        return sys != null ? sys : childLink();
+    }
+
+    /** Starts (or finds) the broker and registers this process with it, for its child processes only:
+     *  nothing else of this app goes through it (sSystem stays null). */
+    private static IBinder childLink() {
+        IBinder l = sChildLink;
+        if (l != null && l.isBinderAlive()) return l;
+        synchronized (SystemClient.class) {
+            l = sChildLink;
+            if (l != null && l.isBinderAlive()) return l;
+            Application app = sLocalApp;
+            if (app == null || sLocalPkg == null || !WinProcesses.available()) return null;
+            IBinder b = lookUpBroker();
+            if (b == null && WinProcesses.foreignServerOf(systemName()) == 0) {
+                WindowsBroker.start(true);
+                long deadline = System.currentTimeMillis() + WindowsBroker.START_WAIT_MS;
+                while (b == null && System.currentTimeMillis() < deadline) {
+                    try { Thread.sleep(250); } catch (InterruptedException e) { break; }
+                    b = lookUpBroker();
+                }
+            }
+            if (b == null) {
+                NativeLog.w(TAG, "no system broker for " + sLocalPkg + "'s child processes; their binds fail");
+                return null;
+            }
+            try {
+                register(b, app, sLocalPkg);
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "registering " + sLocalPkg + " for its child processes failed: " + t);
+                return null;
+            }
+            sChildLink = b;
+            NativeLog.i(TAG, "attached " + sProcess + " to " + systemName() + " for its child processes");
+            return b;
+        }
+    }
+
+    private static IBinder lookUpBroker() {
+        try { return MacApkBinderTransport.lookUp(systemName()); } catch (Throwable t) { return null; }
     }
 
     /** A service host the broker started cannot serve anyone without the broker: it exits (not a crash). */
@@ -707,7 +821,15 @@ public final class SystemClient {
      *  (the bind is in progress) and delivers the connection asynchronously. */
     public static boolean bindRemote(Context ctx, Intent intent, int flags,
                                      Executor executor, ServiceConnection conn) {
-        final IBinder sys = sSystem;
+        return bindRemote(ctx, intent, flags, null, executor, conn);
+    }
+
+    /** bindRemote with Context.bindIsolatedService's instance name (null for bindService): another
+     *  instance of an isolated service is another process. */
+    public static boolean bindRemote(Context ctx, Intent intent, int flags, String instanceName,
+                                     Executor executor, ServiceConnection conn) {
+        final IBinder sys = link();
+        if (sys == null) return false;
         // The synchronous half, as AMS does it: nothing resolves -> false; a
         // non-exported service of another app -> SecurityException. Only then
         // is the bind (which may start the target's process) done async.
@@ -742,6 +864,7 @@ public final class SystemClient {
                 d.writeInterfaceToken(SystemServer.DESCRIPTOR);
                 d.writeString(sPackage);
                 d.writeTypedObject(fi, 0);
+                d.writeString(instanceName);
                 sys.transact(SystemServer.TX_BIND, d, r, 0);
                 r.readException();
                 ok = r.readInt() != 0;

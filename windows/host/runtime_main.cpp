@@ -2304,8 +2304,12 @@ std::wstring instance_key(const fs::path& app_dir) {
     // A package's other android:process (the system broker starts it with
     // MACAPK_SECONDARY_PROCESS=1 and its name) is a second process of the same
     // app, not a second copy of it.
-    if (!env_var(L"MACAPK_SECONDARY_PROCESS").empty() && !env_var(L"MACAPK_PROCESS_NAME").empty())
+    // An isolated service's process is one per service record (MACAPK_PROCESS_INSTANCE, the class
+    // and bindIsolatedService's instance name: SystemServer.processKeyOf), several under one name.
+    if (!env_var(L"MACAPK_SECONDARY_PROCESS").empty() && !env_var(L"MACAPK_PROCESS_NAME").empty()) {
         key += L"|" + env_var(L"MACAPK_PROCESS_NAME");
+        if (!env_var(L"MACAPK_PROCESS_INSTANCE").empty()) key += L"#" + env_var(L"MACAPK_PROCESS_INSTANCE");
+    }
     while (!key.empty() && (key.back() == L'\\' || key.back() == L'/')) key.pop_back();
     for (wchar_t& c : key) c = static_cast<wchar_t>(towlower(c == L'/' ? L'\\' : c));
     uint64_t h = 1469598103934665603ull;  // FNV-1a over the UTF-16 units
@@ -2597,7 +2601,12 @@ int wmain(int argc, wchar_t** argv) {
 
     // --system: the broker. One per user session: a second one exits at once.
     if (b.options.system) {
-        HANDLE one = CreateMutexW(nullptr, TRUE, L"Local\\WinApk-system");
+        // One per session and name: a broker published under another name (MACAPK_SYSTEM_NAME, a
+        // test's) is another broker, and must not find this one's lock held.
+        const std::wstring system_name = env_var(L"MACAPK_SYSTEM_NAME");
+        const std::wstring lock =
+            system_name.empty() ? std::wstring(L"Local\\WinApk-system") : L"Local\\WinApk-system-" + system_name;
+        HANDLE one = CreateMutexW(nullptr, TRUE, lock.c_str());
         if (!one || GetLastError() == ERROR_ALREADY_EXISTS) {
             std::fprintf(stderr, "[win.apk] the system broker is already running\n");
             return 0;

@@ -127,6 +127,9 @@ public final class BinderTransportTest {
         else if (args[0].equals("pkgevents")) rc = packageEvents(args);
         else if (args[0].equals("pkgbroker")) rc = packageBroker(args);
         else if (args[0].equals("app")) rc = app(args);
+        else if (args[0].equals("childbroker")) rc = childBroker(args);
+        else if (args[0].equals("childclient")) rc = childClient(args);
+        else if (args[0].equals("childhost")) rc = childHost(args);
         else rc = 2;
         System.out.flush();
         System.exit(rc);
@@ -395,6 +398,7 @@ public final class BinderTransportTest {
         check("a call to a dead process throws DeadObjectException", deadThrown, "");
 
         brokerChecks();
+        childProcessChecks();
         packageEventChecks();
         jobChecks();
         googleAccountChecks();
@@ -1095,6 +1099,180 @@ public final class BinderTransportTest {
         r.readException();
         Thread.sleep(60_000);   // alive while the broker hands over the job; the broker ends us
         return 0;
+    }
+
+    // ---- child processes ---------------------------------------------------------------
+    //
+    // A broker started for an app's child processes alone (MACAPK_BROKER_CHILD_PROCESSES=1, as
+    // SystemClient.childLink starts it with Google services off) starts each child-process service in a
+    // process of its own: an isolated one per service record (bindIsolatedService's instance name makes
+    // another), the others per process name; and binds nothing else.
+
+    static final String CHROMIUM = "com.example.chromium";
+
+    static String chromiumManifest() {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+            + "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"" + CHROMIUM + "\">\n"
+            + "  <application>\n"
+            + "    <service android:name=\"" + CHROMIUM + ".SandboxedProcessService0\" android:exported=\"false\""
+            + " android:isolatedProcess=\"true\" android:process=\":sandboxed_process0\"/>\n"
+            + "    <service android:name=\"" + CHROMIUM + ".PrivilegedProcessService0\" android:exported=\"false\""
+            + " android:process=\":privileged_process0\"/>\n"
+            + "    <service android:name=\"" + CHROMIUM + ".Plain\" android:exported=\"false\"/>\n"
+            + "  </application>\n"
+            + "</manifest>\n";
+    }
+
+    static void childProcessChecks() throws Exception {
+        File dir = scratch("children");
+        File apk = new File(dir, "chromium.apk"), victim = new File(dir, "victim.apk");
+        Files.writeString(apk.toPath(), "not a real apk");
+        Files.writeString(victim.toPath(), "not a real apk");
+        Files.writeString(new File(dir, "chromium.xml").toPath(), chromiumManifest());
+        Files.writeString(new File(dir, "victim.xml").toPath(), manifest(VICTIM));
+        // The rule (Manifest.runsInChildProcess): isolated services, and the package's other services with
+        // a process of their own; in a package without isolated services, no service at all.
+        Manifest chromium = Manifest.parse(new File(dir, "chromium.xml"), null);
+        Files.writeString(new File(dir, "plain.xml").toPath(), chromiumManifest()
+                .replace(" android:isolatedProcess=\"true\"", "").replace(CHROMIUM, "com.example.plain"));
+        Manifest plain = Manifest.parse(new File(dir, "plain.xml"), null);
+        check("child-process services: the isolated one and the package's other android:process one",
+                chromium.runsInChildProcess(CHROMIUM + ".SandboxedProcessService0")
+                        && chromium.runsInChildProcess(CHROMIUM + ".PrivilegedProcessService0")
+                        && !chromium.runsInChildProcess(CHROMIUM + ".Plain"), "");
+        check("...and none in a package without isolated services (its android:process stays in the app's)",
+                !plain.runsInChildProcess("com.example.plain.PrivilegedProcessService0")
+                        && !plain.runsInChildProcess("com.example.plain.SandboxedProcessService0"), "");
+        String name = "winapk-test-" + myPid() + "-children";
+        ProcessBuilder bp = new ProcessBuilder(self("childbroker", name, dir.getPath())).inheritIO();
+        bp.environment().put("MACAPK_BROKER_CHILD_PROCESSES", "1");
+        Process broker = bp.start();
+        IBinder sys = waitFor(name);
+        check("the child-processes broker is published", sys != null, "");
+        if (sys == null) { broker.destroy(); return; }
+        ProcessBuilder cp = new ProcessBuilder(self("childclient", name, "--apk", apk.getPath())).inheritIO();
+        Process client = cp.start();
+        boolean done = client.waitFor(180, TimeUnit.SECONDS);
+        int rc = done ? client.exitValue() : -1;
+        check("the child-process checks (above) passed", rc == 0, "exit " + rc);
+        broker.destroy();
+    }
+
+    static int childBroker(String[] args) throws Exception {
+        String name = args[1];
+        File dir = new File(args[2]);
+        SystemServer s = new SystemServer();
+        s.signersOf = pkg -> ApkVerification.Result.failed("an unsigned test APK");
+        java.lang.reflect.Field f = SystemServer.class.getDeclaredField("packages");
+        f.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, SystemServer.PackageRecord> packages =
+                (java.util.Map<String, SystemServer.PackageRecord>) f.get(s);
+        packages.put(CHROMIUM, new SystemServer.PackageRecord(CHROMIUM, new File(dir, "chromium.apk").getPath(),
+                Manifest.parse(new File(dir, "chromium.xml"), null)));
+        packages.put(VICTIM, new SystemServer.PackageRecord(VICTIM, new File(dir, "victim.apk").getPath(),
+                Manifest.parse(new File(dir, "victim.xml"), null)));
+        // The stand-in for winapk-runtime: a process that registers as the key it was started for and
+        // answers the bind with what it was told it is (childHost).
+        s.launchCommand = (pr, proc) -> self("childhost", name, pr.pkg, proc);
+        MacApkBinderTransport.setUidResolver(s::uidOfPid);
+        MacApkBinderTransport.publish(name, s.new Stub());
+        Thread.sleep(Long.MAX_VALUE);
+        return 0;
+    }
+
+    static int childHost(String[] args) throws Exception {
+        IBinder sys = waitFor(args[1]);
+        if (sys == null) return 1;
+        String pkg = args[2], key = args[3];
+        // What the broker set for the runtime: the process name, and an isolated service's record.
+        final String told = System.getenv("MACAPK_PROCESS_NAME") + "|" + System.getenv("MACAPK_PROCESS_INSTANCE");
+        final Binder service = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                if (code != ECHO) return false;
+                reply.writeInt(myPid());
+                reply.writeString(told);
+                return true;
+            }
+        };
+        Binder thread = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                if (code != SystemServer.TX_SCHEDULE_BIND) return false;
+                data.enforceInterface(SystemServer.THREAD_DESCRIPTOR);
+                data.readTypedObject(Intent.CREATOR);
+                reply.writeNoException();
+                reply.writeStrongBinder(service);
+                return true;
+            }
+        };
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        d.writeInterfaceToken(SystemServer.DESCRIPTOR);
+        d.writeString(pkg);
+        d.writeStrongBinder(thread);
+        d.writeString("");
+        d.writeString(key);
+        sys.transact(SystemServer.TX_REGISTER, d, r, 0);
+        r.readException();
+        // A process the broker started lives for the broker (SystemClient.attach).
+        CountDownLatch gone = new CountDownLatch(1);
+        sys.linkToDeath(gone::countDown, 0);
+        gone.await(170, TimeUnit.SECONDS);
+        return 0;
+    }
+
+    /** TX_BIND of `cls` of `pkg` with an instance name: {pid, what the process was told} of the
+     *  process that answered, or null when the bind failed. */
+    static Object[] bindChild(IBinder sys, String pkg, String cls, String instance) throws Exception {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        d.writeInterfaceToken(SystemServer.DESCRIPTOR);
+        d.writeString(CHROMIUM);
+        d.writeTypedObject(new Intent().setComponent(new ComponentName(pkg, cls)), 0);
+        d.writeString(instance);
+        sys.transact(SystemServer.TX_BIND, d, r, 0);
+        r.readException();
+        if (r.readInt() == 0) return null;
+        r.readTypedObject(ComponentName.CREATOR);
+        IBinder b = r.readStrongBinder();
+        if (b == null) return null;
+        Parcel ed = Parcel.obtain(), er = Parcel.obtain();
+        b.transact(ECHO, ed, er, 0);
+        return new Object[] { er.readInt(), er.readString() };
+    }
+
+    static int childClient(String[] args) throws Exception {
+        System.out.println("child-process checks (client pid " + myPid() + ", --apk " + args[3] + ")");
+        IBinder sys = waitFor(args[1]);
+        if (sys == null) { System.out.println("  [FAIL] no broker"); return 1; }
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        d.writeInterfaceToken(SystemServer.DESCRIPTOR);
+        d.writeString(CHROMIUM);
+        d.writeStrongBinder(new Binder());
+        d.writeString("");
+        d.writeString(CHROMIUM);
+        sys.transact(SystemServer.TX_REGISTER, d, r, 0);
+        r.readException();
+        String sandboxed = CHROMIUM + ".SandboxedProcessService0", privileged = CHROMIUM + ".PrivilegedProcessService0";
+        Object[] a = bindChild(sys, CHROMIUM, sandboxed, "0");
+        Object[] a2 = bindChild(sys, CHROMIUM, sandboxed, "0");
+        Object[] b = bindChild(sys, CHROMIUM, sandboxed, "1");
+        Object[] p = bindChild(sys, CHROMIUM, privileged, null);
+        check("an isolated service runs in a process of its own, told its name and its record",
+                a != null && (int) a[0] != myPid() && (CHROMIUM + ":sandboxed_process0|" + sandboxed + ":0").equals(a[1]),
+                a == null ? "no bind" : a[0] + " " + a[1]);
+        check("a second bind of the same instance reaches the same process",
+                a != null && a2 != null && a[0].equals(a2[0]), a2 == null ? "no bind" : a2[0] + "");
+        check("another instance name of the same isolated service is another process",
+                a != null && b != null && !a[0].equals(b[0]) && (CHROMIUM + ":sandboxed_process0|" + sandboxed + ":1").equals(b[1]),
+                b == null ? "no bind" : b[0] + " " + b[1]);
+        check("the package's privileged service runs in its own process, by its process name",
+                p != null && a != null && b != null && !p[0].equals(a[0]) && !p[0].equals(b[0])
+                        && (CHROMIUM + ":privileged_process0|null").equals(p[1]),
+                p == null ? "no bind" : p[0] + " " + p[1]);
+        check("a service in the app's own process is not this broker's to bind",
+                bindChild(sys, CHROMIUM, CHROMIUM + ".Plain", null) == null, "");
+        check("nor is another app's service",
+                bindChild(sys, VICTIM, VICTIM + ".Exported", null) == null, "");
+        return failures == 0 ? 0 : 1;
     }
 
     // ---- Google accounts -------------------------------------------------------------

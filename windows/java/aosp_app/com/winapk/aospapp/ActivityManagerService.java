@@ -251,7 +251,7 @@ public final class ActivityManagerService {
     public int bindServiceInstance(IApplicationThread caller, android.os.IBinder token,
             android.content.Intent service, String resolvedType, android.app.IServiceConnection connection,
             long flags, String instanceName, String callingPackage, int userId) {
-        return app.services.bindService(service, connection, flags);
+        return app.services.bindService(service, connection, flags, instanceName);
     }
 
     public boolean unbindService(android.app.IServiceConnection connection) {

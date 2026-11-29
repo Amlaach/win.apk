@@ -108,6 +108,17 @@
 // header claims (per-package uid assignment checked against the launched pid is
 // the follow-up); content providers and broadcasts across packages are phase 4.
 //
+// CHILD PROCESSES. An app's child-process services (Manifest.runsInChildProcess: its
+// android:isolatedProcess services, and in a package that has such, its other services with an
+// android:process of their own: Chromium's renderers, GPU and utility processes) run in processes of
+// their own whether or not Google services are on. With them off, the app starts this broker for them
+// alone (MACAPK_BROKER_CHILD_PROCESSES=1, WindowsBroker.start): it boots no system app, runs no jobs,
+// sends no boot broadcasts, binds nothing but the calling app's own child-process services, and learns
+// a package the registry does not list from the APK its process runs (an app started from its file).
+// An isolated service gets a process per service record, as AMS gives it one (its process key is
+// "<process>#<class>[:<instance name>]", bindIsolatedService's instance name included); the others one
+// per process name, as every process.
+//
 // WIN.APK (Windows). The broker is `winapk-runtime --system`, started on demand
 // by the first app that looks it up (SystemClient) and alone per user session
 // (its pipe name is claimed with FILE_FLAG_FIRST_PIPE_INSTANCE). It starts an
@@ -232,11 +243,35 @@ public final class SystemServer {
     static final class PackageRecord {
         final String pkg, apkPath;
         final Manifest manifest;
+        /** What its processes are started with (--apk) and known by: the registry's library file, or
+         *  for a package learned from a running app (child processes), the file that app runs. */
+        volatile String launchPath;
         /** Its verified signers (ApkVerification), read when a permission check first needs them. */
         volatile ApkVerification.Result signers;
         PackageRecord(String pkg, String apkPath, Manifest manifest) {
-            this.pkg = pkg; this.apkPath = apkPath; this.manifest = manifest;
+            this.pkg = pkg; this.apkPath = apkPath; this.manifest = manifest; this.launchPath = apkPath;
         }
+    }
+
+    /** MACAPK_BROKER_CHILD_PROCESSES=1: started by an app for its child processes alone, with Google
+     *  services off (WindowsBroker.start). See CHILD PROCESSES above. */
+    static final boolean CHILD_PROCESSES_ONLY = "1".equals(System.getenv("MACAPK_BROKER_CHILD_PROCESSES"));
+
+    /** The process KEY a service runs in: an android:isolatedProcess service's own process per service
+     *  record (AMS starts a new isolated process for each ServiceRecord; bindIsolatedService's instance
+     *  name makes another record of the same class), "<process name>#<class>[:<instance>]"; any other
+     *  component's, its process name. */
+    static String processKeyOf(PackageRecord pr, String cls, String instance) {
+        String proc = processOf(pr, cls);
+        Manifest.ServiceEntry se = pr.manifest.services.get(cls);
+        if (se == null || !se.isolatedProcess) return proc;
+        return proc + "#" + cls + (instance != null && !instance.isEmpty() ? ":" + instance : "");
+    }
+
+    /** The process name in a process key ("<name>#<instance>" or "<name>"). */
+    static String processNameOfKey(String key) {
+        int hash = key.indexOf('#');
+        return hash < 0 ? key : key.substring(0, hash);
     }
 
     /** A running, attached app process: ONE android:process of a package. */
@@ -536,7 +571,7 @@ public final class SystemServer {
             // Win.apk: the app as the launcher starts it, with this broker's own
             // runtime, data folder, JDK and jars (runtime_main sets them).
             cmd.addAll(WindowsBroker.runtimeCommand());
-            cmd.add("--apk"); cmd.add(pr.apkPath);
+            cmd.add("--apk"); cmd.add(pr.launchPath);
         } else if (runtime != null && !runtime.isEmpty()) {
             // Development: the given runtime binary on the APK.
             cmd.add(runtime);
@@ -565,10 +600,18 @@ public final class SystemServer {
         // The process this runtime is to BE (AMS startProcessLocked(processName)):
         // the legitimate source of ActivityThread.currentProcessName() in a spawned
         // process.
-        env.put("MACAPK_PROCESS_NAME", proc);
+        // `proc` is a process KEY: an isolated service's is its name and the service record it runs
+        // (processKeyOf), which the runtime takes as MACAPK_PROCESS_INSTANCE: its single-instance lock
+        // and its registration name, while its process name stays the manifest's.
+        String procName = processNameOfKey(proc);
+        env.put("MACAPK_PROCESS_NAME", procName);
+        if (!procName.equals(proc)) env.put("MACAPK_PROCESS_INSTANCE", proc.substring(procName.length() + 1));
+        else env.remove("MACAPK_PROCESS_INSTANCE");
         // A secondary process shares the package's data and its installed-app
         // identity: the stub must not treat it as a second COPY of the app.
         if (!proc.equals(mainProcessOf(pr))) env.put("MACAPK_SECONDARY_PROCESS", "1");
+        // A child process's own children come from this broker too; it never starts another.
+        if (CHILD_PROCESSES_ONLY) env.put("MACAPK_BROKER_CHILD_PROCESSES", "1");
         // Win.apk: a service host has no window (and does not hand a launcher
         // a ready signal it never asked for).
         if (HostAppSupport.windowsHost()) {
@@ -668,9 +711,49 @@ public final class SystemServer {
         for (PackageRecord pr : packages.values()) {
             try {
                 if (new File(pr.apkPath).getCanonicalFile().toPath().equals(want)) return pr.pkg;
+                if (pr.launchPath != null && !pr.launchPath.equals(pr.apkPath)
+                        && new File(pr.launchPath).getCanonicalFile().toPath().equals(want)) return pr.pkg;
             } catch (Throwable ignored) {}
         }
         return null;
+    }
+
+    /** A child-processes broker (CHILD_PROCESSES_ONLY) serving an app the registry does not list (one
+     *  run from its file: winapk-runtime --apk): the package of the APK the process `pid` runs, as the
+     *  OS recorded its command line. A plain .apk is read itself; a bundle (.apks, .xapk, .apkm) through
+     *  `installed`, the base.apk the runtime installed it as (the app's sourceDir), only when that lies
+     *  in this data folder's installed apps (<data>\android\data\app\) and names `pkg`. The package's
+     *  processes are then started with the process's own file. */
+    void learnFromProcess(int pid, String pkg, String installed) {
+        if (!CHILD_PROCESSES_ONLY || pkg == null || packages.containsKey(pkg)) return;
+        String apk = WinProcesses.apkArgument(pid);
+        if (apk == null) return;
+        String read = null;
+        try {
+            File file = new File(apk).getCanonicalFile();
+            String data = System.getProperty("winapk.data");
+            if (file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+                read = file.getPath();
+            } else if (installed != null && data != null) {
+                File android = new File(data, "android");
+                File apps = new File(android, "data" + File.separator + "app").getCanonicalFile();
+                // The app's sourceDir is an Android path (/data/app/...), under the data folder's android root.
+                File in = (installed.startsWith("/") ? new File(android, installed.substring(1))
+                                                    : new File(installed)).getCanonicalFile();
+                if (in.toPath().startsWith(apps.toPath())) read = in.getPath();
+            }
+        } catch (Throwable t) {
+            return;
+        }
+        if (read == null) {
+            log("pid " + pid + " (" + apk + ") claims " + pkg + " from " + installed + ", which is no installed copy");
+            return;
+        }
+        PackageRecord pr = readPackage(read);
+        if (pr == null || !pkg.equals(pr.pkg)) return;
+        pr.launchPath = apk;
+        packages.put(pkg, pr);
+        log("package " + pkg + " learned from pid " + pid + " (" + apk + "): child processes only");
     }
 
     /** The calling uid of `pid`: its package's uid (AppUids), or -1. */
@@ -809,6 +892,7 @@ public final class SystemServer {
                     // PackageManagers can answer for it.
                     int pid = Binder.getCallingPid();
                     if (osIdentity()) {
+                        learnFromProcess(pid, pkg, apk);
                         // Win.apk: the package is what the OS says this process
                         // is, never what it claims; the APK is the installed one.
                         String[] id = identityOfPid(pid);
@@ -969,7 +1053,9 @@ public final class SystemServer {
                     data.enforceInterface(DESCRIPTOR);
                     String caller = callerPackage(data.readString());
                     Intent intent = data.readTypedObject(Intent.CREATOR);
-                    bind(caller, intent, reply);
+                    // Context.bindIsolatedService's instance name (newer clients).
+                    String instance = data.dataAvail() > 0 ? data.readString() : null;
+                    bind(caller, intent, instance, reply);
                     return true;
                 }
                 case TX_STOP: {
@@ -1452,6 +1538,7 @@ public final class SystemServer {
     private volatile boolean checkinCompleted;
 
     private void sendBootBroadcasts(AppRecord app) {
+        if (CHILD_PROCESSES_ONLY) return;   // no device boot: an app's child processes only
         PackageRecord pr = packages.get(app.pkg);
         if (pr == null) return;
         if (booted.add(app.proc)) {
@@ -1725,6 +1812,11 @@ public final class SystemServer {
     private void start(String caller, Intent intent) {
         String[] target = intent == null ? null : resolve(intent);
         if (target == null) return;
+        if (CHILD_PROCESSES_ONLY) {
+            log("start from " + caller + " -> " + target[0] + "/" + target[1]
+                    + " REFUSED: this broker binds child-process services only");
+            return;
+        }
         Manifest.ServiceEntry se = packages.get(target[0]).manifest.services.get(target[1]);
         if (serviceDenial(caller, target, se) != null) return;
         grantFromIntent(caller, target[0], intent);
@@ -2144,14 +2236,23 @@ public final class SystemServer {
                 ? URI_GRANTED : URI_DENIED;
     }
 
-    private void bind(String caller, Intent intent, Parcel reply) {
+    private void bind(String caller, Intent intent, String instance, Parcel reply) {
         String[] target = intent == null ? null : resolve(intent);
         if (target == null) {
             log("bind from " + caller + ": nothing resolves " + intent);
             reply.writeNoException(); reply.writeInt(0);
             return;
         }
-        Manifest.ServiceEntry se = packages.get(target[0]).manifest.services.get(target[1]);
+        PackageRecord tpr = packages.get(target[0]);
+        Manifest.ServiceEntry se = tpr.manifest.services.get(target[1]);
+        if (CHILD_PROCESSES_ONLY && (!target[0].equals(caller) || !tpr.manifest.runsInChildProcess(target[1]))) {
+            // Started for child processes alone: nothing else goes through it.
+            log("bind from " + caller + " -> " + target[0] + "/" + target[1]
+                    + " REFUSED: this broker serves the caller's own child-process services only");
+            reply.writeNoException(); reply.writeInt(0);
+            reply.writeTypedObject(new ComponentName(target[0], target[1]), 0);
+            return;
+        }
         // AMS: a service another app binds must be exported and its android:permission held
         // (same-app binds are always allowed); ContextImpl.bindServiceCommon throws.
         if (serviceDenial(caller, target, se) != null) {
@@ -2160,7 +2261,7 @@ public final class SystemServer {
         }
         grantFromIntent(caller, target[0], intent);
         try {
-            AppRecord app = ensureServiceProcess(target[0], target[1]);
+            AppRecord app = ensureRunning(tpr, processKeyOf(tpr, target[1], instance));
             Intent explicit = new Intent(intent);
             explicit.setComponent(new ComponentName(target[0], target[1]));
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
@@ -2298,8 +2399,12 @@ public final class SystemServer {
         s.installedRead.countDown();
         log("serving " + sName + " with " + s.packages.size() + " packages (pid "
                 + ProcessHandle.current().pid() + ")");
-        s.bootSystemServices();
-        s.startJobs();
+        if (CHILD_PROCESSES_ONLY) {
+            log("serving child processes only (Google services are off): no system apps, no jobs");
+        } else {
+            s.bootSystemServices();
+            s.startJobs();
+        }
         boolean product = apks == null || apks.isBlank();
         if (MAINTENANCE) log("maintenance window: running the jobs that are due, then stopping");
         if (BrokerIdle.enabled(product)) {

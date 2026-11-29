@@ -119,6 +119,27 @@ final class ActiveServices {
         return ActivityThread.currentApplication();
     }
 
+    /** One of this app's child-process services (Manifest.runsInChildProcess: android:isolatedProcess,
+     *  and the other android:process services of a package that has such) that another process hosts:
+     *  the system broker starts that process and binds it there (SystemClient.bindsInChildProcess). */
+    private static boolean inChildProcess(Intent intent) {
+        try {
+            return com.macapk.loader.SystemClient.bindsInChildProcess(intent);
+        } catch (LinkageError e) {
+            return false;   // a JVM without the loader (the plain-JVM test)
+        }
+    }
+
+    /** Whether this process is the one the isolated service `cls` was started in (the broker's child
+     *  process for it). */
+    private static boolean hostsIsolatedHere(String cls) {
+        try {
+            return com.macapk.loader.SystemClient.hostsChildHere(cls);
+        } catch (LinkageError e) {
+            return false;
+        }
+    }
+
     /** Another app's service: the system broker's to start or bind (SystemClient). */
     private static boolean isRemote(Intent intent) {
         Context ctx = context();
@@ -167,7 +188,7 @@ final class ActiveServices {
             return null;
         }
         if (si == null) return null;
-        if ((si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
+        if ((si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0 && !hostsIsolatedHere(si.name)) {
             // android:isolatedProcess. Android runs such a service in a new process made for it,
             // with nothing of the app's (ProcessList.startProcessLocked, isolated uid), and the
             // service counts on that: Chromium's ChildProcessService takes over the process's
@@ -175,12 +196,15 @@ final class ActiveServices {
             // uncaught-exception handler (one that exits) and its native library. Win.apk runs
             // an app in one process and has no such process to give it: hosted here it would
             // take those over in the app's own process (Chrome's spare renderer ended the
-            // browser with exit code 10). So it is not brought up, and a bind or a start fails
-            // as AMS fails one whose process cannot be started (bringUpServiceLocked's error:
-            // bindService returns false).
+            // browser with exit code 10). A bind goes to the process the system broker starts
+            // for it (inChildProcess, before this); in any other process -- a start, or no
+            // broker to be had -- it is not brought up, and the call fails as AMS fails one
+            // whose process cannot be started (bringUpServiceLocked's error: bindService
+            // returns false).
             if (refusedIsolated.add(cn)) {
                 System.err.println("[aosp-app] " + si.name + " is declared android:isolatedProcess:"
-                        + " it needs a process of its own, which Win.apk does not start; not started");
+                        + " it runs only in a process of its own, which was not started for this call;"
+                        + " not started here");
             }
             return null;
         }
@@ -291,7 +315,15 @@ final class ActiveServices {
     // ---- Context.bindService / unbindService ----
 
     synchronized int bindService(Intent intent, IServiceConnection conn, long flags) {
-        if (isRemote(intent)) return bindRemote(intent, conn, flags) ? 1 : 0;
+        return bindService(intent, conn, flags, null);
+    }
+
+    /** bindService, or Context.bindIsolatedService with its instance name: another instance of an
+     *  isolated service is another service record, in another process (ActiveServices.
+     *  retrieveServiceLocked). */
+    synchronized int bindService(Intent intent, IServiceConnection conn, long flags, String instanceName) {
+        if (isRemote(intent)) return bindRemote(intent, conn, flags, null) ? 1 : 0;
+        if (inChildProcess(intent)) return bindRemote(intent, conn, flags, instanceName) ? 1 : 0;
         ServiceRecord r = retrieve(intent, true);
         if (r == null) return 0;
         IntentBinding b = r.bindings.computeIfAbsent(new Intent.FilterComparison(new Intent(intent)),
@@ -380,7 +412,7 @@ final class ActiveServices {
 
     /** Another app's service: the broker binds it; its answer goes to the IServiceConnection as
      *  ActiveServices would send it (connected, a dead binder, a null binding). */
-    private boolean bindRemote(Intent intent, IServiceConnection conn, long flags) {
+    private boolean bindRemote(Intent intent, IServiceConnection conn, long flags, String instanceName) {
         ServiceConnection sc = new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName name, IBinder service) {
                 try { conn.connected(name, service, false); } catch (RemoteException ignored) {}
@@ -399,7 +431,9 @@ final class ActiveServices {
             }
         };
         Context ctx = context();
-        if (!com.macapk.loader.SystemClient.bindRemote(ctx, intent, (int) flags, Runnable::run, sc)) return false;
+        if (!com.macapk.loader.SystemClient.bindRemote(ctx, intent, (int) flags, instanceName, Runnable::run, sc)) {
+            return false;
+        }
         remote.put(conn.asBinder(), sc);
         return true;
     }

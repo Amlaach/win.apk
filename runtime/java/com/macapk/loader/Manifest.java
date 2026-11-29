@@ -832,6 +832,36 @@ public final class Manifest {
         return own != null ? own : defaultProcessName();
     }
 
+    /** Whether the service `cls` is a CHILD-PROCESS service: one Win.apk runs in a process of its own
+     *  even when it otherwise hosts the whole app in one process. The rule (docs/ARCHITECTURE.md,
+     *  "Child processes"):
+     *  <ul>
+     *  <li>an {@code android:isolatedProcess} service, always: Android gives each one a new process
+     *      with nothing of the app's, and it cannot run in the app's own (Chromium's sandboxed
+     *      renderers take over the process's statics and exit handler);</li>
+     *  <li>in a package that declares such a service, its other services that declare an
+     *      {@code android:process} of their own: the same family of child processes (Chromium's
+     *      {@code PrivilegedProcessService}, its GPU and utility processes, is one), which an app
+     *      built that way starts the same way and which take over the process just as much.</li>
+     *  </ul>
+     *  Any other {@code android:process} service of any other app stays in the app's process, as
+     *  before, unless Google services are on (the broker's process split). */
+    public boolean runsInChildProcess(String cls) {
+        if (cls == null) return false;
+        if (cls.startsWith(".")) cls = packageName + cls;
+        ServiceEntry se = services.get(cls);
+        if (se == null) return false;
+        if (se.isolatedProcess) return true;
+        if (processNameOf(cls).equals(defaultProcessName())) return false;
+        return hasIsolatedServices();
+    }
+
+    /** Whether the package declares an {@code android:isolatedProcess} service. */
+    public boolean hasIsolatedServices() {
+        for (ServiceEntry se : services.values()) if (se.isolatedProcess) return true;
+        return false;
+    }
+
     /** Every process this package's manifest can run something in: the default
      *  one plus each component's. Order is stable (default first). */
     public java.util.Set<String> processNames() {
