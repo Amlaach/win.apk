@@ -600,6 +600,17 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/appinstall-test)" com.winapk.tools.AppInstallTest \
             "$(cygpath -w "$RUNNER_TEMP/appinstall")" | tee appinstall-test.log
           grep -q "ALL PASSED" appinstall-test.log
+      - name: Run the in-memory DEX elements test
+        run: |
+          # DexPathList.makeInMemoryDexElements and its elements put into a loader's
+          # pathList.dexElements, as NetEase's protector hands an app's code over; the buffers
+          # are read at the first class; DexFile.getClassNameList(mCookie). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/inmemory-dex-test windows/test/java/InMemoryDexElementsTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/inmemory-dex-test)" InMemoryDexElementsTest \
+            | tee inmemory-dex-test.log
+          grep -q "ALL PASSED" inmemory-dex-test.log
       - name: Run the File.renameTo test
         run: |
           # A file renamed onto an existing one replaces it, as on Android

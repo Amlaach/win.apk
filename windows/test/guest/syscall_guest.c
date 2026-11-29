@@ -169,6 +169,29 @@ EXPORT long syscall_cross_page(void) {
     return pid == getpid() ? 1 : -3;
 }
 
+// libc's system call stubs written at run time and called through a table of pointers, as NetEase's
+// libnesec keeps its own copy of bionic's: the first call opens the page; the second stub, on the same
+// page and never reached by a jump, must be the kernel's call too. Each stub is bionic's shape:
+// mov eax, <nr>; syscall; cmp rax, -4095; ret.
+EXPORT long syscall_stub_table(void) {
+    static const unsigned char stub[] = {0xb8, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x05,
+                                         0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff, 0xc3};
+    long p = raw6(9, 0, 4096, 3, 0x22, -1, 0);
+    if (p < 0 && p > -4096) return -1;
+    unsigned char* a = (unsigned char*)p;
+    memcpy(a, stub, sizeof stub);
+    a[1] = 102;                                                     // getuid
+    memcpy(a + 64, stub, sizeof stub);
+    a[64 + 1] = 39;                                                 // getpid
+    if (raw3(10, p, 4096, 5) != 0) return -2;
+    long (*volatile table[2])(void) = {(long (*)(void))a, (long (*)(void))(a + 64)};
+    long uid = table[0]();
+    long pid = table[1]();
+    raw3(11, p, 4096, 0);
+    if (uid < 0) return -3;
+    return pid == getpid() ? 1 : -4;
+}
+
 // /proc/self/auxv, read by raw calls as a loader stub with no libc reads it: (type, value) pairs ending
 // in AT_NULL, AT_PAGESZ 4096, AT_RANDOM pointing at 16 readable bytes, AT_PLATFORM "x86_64", and every
 // value the one getauxval gives. One bit per check, so the test names a failure.

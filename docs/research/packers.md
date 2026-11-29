@@ -29,7 +29,7 @@ see something a phone would not show, that is listed below as a difference.
 | `/proc/self/maps`, `/proc/self/exe`, `/system/bin/linker64`, `/system/bin/app_process64` | The process's mappings and files; `/proc/self/exe` links to `app_process64` | Works: synthesized (`include/winapk/process_image.h`, `GuestLinker::proc_maps`), the guest libraries by their `/data/app/...` paths; `readlink` of `/proc/self/exe` is `/system/bin/app_process64` and opening it opens that file |
 | The program's `DT_DEBUG`: the linker's `r_debug` (`r_map`, `r_brk`) | The linker writes `&_r_debug` into `app_process64`'s dynamic section | Works: `app_process64`'s image has `PT_DYNAMIC` with `DT_DEBUG`, `r_debug` lists the program, the linker and every guest library, `r_brk` is a `ret` in `linker64`'s mapping (below, DexProtector) |
 | `ptrace(PTRACE_TRACEME)`, `/proc/self/status` `TracerPid` | Refused / 0 on a device with no debugger | Works as on a device |
-| The decrypted DEX goes to the runtime | ART: `DexFile`, `InMemoryDexClassLoader`, or ART's internal structures (`ArtMethod`, `DexFile` cookies, `libart.so` symbols found through `/proc/self/maps` and the file on disk) | **Public APIs work**: `DexClassLoader`, `PathClassLoader`, `InMemoryDexClassLoader`, `DexFile.loadDex`, `BaseDexClassLoader.addDexPath` convert the DEX to class files and load it. **ART's internals do not exist**: Win.apk runs Java on HotSpot, so there is no `libart.so`, no `ArtMethod` and no DEX cookie to fill in |
+| The decrypted DEX goes to the runtime | ART: `DexFile`, `InMemoryDexClassLoader`, or ART's internal structures (`ArtMethod`, `DexFile` cookies, `libart.so` symbols found through `/proc/self/maps` and the file on disk) | **Public APIs work**: `DexClassLoader`, `PathClassLoader`, `InMemoryDexClassLoader`, `DexFile.loadDex`, `BaseDexClassLoader.addDexPath` convert the DEX to class files and load it; so do `DexPathList.makeInMemoryDexElements` and its elements put into a loader's `pathList.dexElements` (NetEase, below). **ART's internals do not exist**: Win.apk runs Java on HotSpot, so there is no `libart.so` and no `ArtMethod`; a `DexFile`'s `mCookie` is a handle only Win.apk's own `DexFile` methods read |
 
 ## Raw system calls in x86_64 code (`include/winapk/x86_syscall.h`)
 
@@ -62,6 +62,18 @@ How the instructions are found, without taking data for code:
   not run yet faults with the second page named, not the instruction's: that
   page is the one opened (an ijiami-packed library's unpacked code looped on
   such a fault).
+- **libc's stubs on a page opened at run time**: when a page is opened by
+  its first run, the pages it opens are also searched for the shape of
+  bionic's (and glibc's) system call stubs, `mov eax, <number below 512>;
+  syscall; cmp rax, -4095`, and each match is decoded from its `mov` like an
+  entry. A protector that carries its own copy of bionic's stubs and calls
+  them through a table of function pointers it fills at run time reaches
+  them by no direct jump: NetEase's `libnesec` called `faccessat` that way,
+  its `SYSCALL` entered the Windows kernel (`0xc0000005` came back as the
+  result) and the protector stopped before reading its APK. Only pages
+  opened at run time are searched, not a library's file at load: there,
+  read-only data shares the executable segment (`.rodata` in lld's
+  default layout) and a table of stub bytes would be taken for code.
 - **A copy of patched code**: a stub that moves itself into memory it maps
   (UPX's decompressor does) copies the `UD2` the scan made of its `SYSCALL`s,
   which the copy's first run can no longer find. The bytes around each patched
@@ -96,7 +108,7 @@ What differs from a device:
 - Code that reads its own instructions back (a checksum over `.text`) sees
   `0f 0b` where the file has `0f 05`, as it already saw `gs:` for `fs:` at the
   stack-guard loads.
-- A `SYSCALL` reached only through an indirect jump (a jump table, a function
+- A `SYSCALL` that is not in a libc stub's shape and is reached only through an indirect jump (a jump table, a function
   pointer) into a page that is already executable is not found, and still
   enters the Windows kernel.
 - Windows writes the exception record just below the stack pointer, where the
@@ -116,8 +128,9 @@ with the run-time scan left off; JIT-style code (W^X rounds, a dual-mapped
 anonymous file) before and after the scan is on; `0f 05` bytes that are no
 instruction (jumped over, inside an immediate) left alone; then raw calls from a constructor, the kernel's register and error
 conventions, raw `mmap`/`mprotect`/`munmap`, code written at run time,
-across a page boundary, rewritten and made executable again, and
-`/proc/self/auxv`. Under Wine a
+across a page boundary, rewritten and made executable again, two libc
+stubs written at run time on one page and called through a table of
+pointers, and `/proc/self/auxv`. Under Wine a
 `SYSCALL` that was not patched reaches the Linux kernel itself, so the test's
 `getpid` and `getuid` checks compare with the shim's answers (Windows' process
 id), which only a patched site gives.
@@ -226,18 +239,65 @@ before is not found yet.
 (`runtime/java/dalvik/system/MacApkDexConverter.java`) and load them, so a
 protector that decrypts the app's DEX and gives it to one of these works.
 
-Not yet: code added by changing a loader's `pathList.dexElements` by
-reflection (an older protector's or a hot-fix framework's way: the elements of
-a new `DexClassLoader`, or `DexPathList.makeDexElements`/`makePathElements`,
-put into the app's `PathClassLoader`). `DexPathList` here holds the elements
-for code that reads them, but the loader finds classes through its own list,
-so classes added that way are not found (`runtime/java/dalvik/system/DexPathList.java`).
+`DexPathList.makeInMemoryDexElements(ByteBuffer[], List)` (API 27+, what
+`InMemoryDexClassLoader` uses inside ART) gives one `Element` per buffer, each
+with a `DexFile` over the buffers; `pathList.dexElements` is AOSP's
+`Element[]`, so native code finds it by its JNI type; and a loader's
+`findClass` asks the elements that carry a `DexFile` once its own class path
+has no such class, as ART's `pathList.findClass` does. Such a `DexFile` keeps
+the buffers and reads them at its first class, then converts one class at a
+time (`LazyDexSource`, as the app's own DEX): ART reads a DEX in place, and a
+protector writes the method bodies it extracted back into its buffers after
+handing them over. `DexFile` has ART's `mCookie` (a `long[]` naming the
+`DexFile`), `getClassNameList(cookie)` and `defineClassNative`, which native
+code reaches by name. `windows/test/java/InMemoryDexElementsTest.java`.
+
+Not yet: the elements of a new `DexClassLoader`, or of
+`DexPathList.makeDexElements`/`makePathElements`, moved into the app's
+`PathClassLoader` (a hot-fix framework's way): those elements name a path but
+carry no `DexFile` here, so their classes are not found.
+
+## NetEase (Yidun) `libnesec`
+
+Dreamehome 2.6.7.0 (`com.dreame.smartlife`, issue #182) is wrapped by it: the
+manifest's application is `com.netease.nis.wrapper.MyApplication`, the APK's
+`classes.dex` holds only the wrapper's 30 classes, and the app's code is
+`assets/nedata.db` (29 MB, encrypted). In Win.apk, traced through the JNI and
+libc calls it makes (November 2026), the library (`libnesec-x86.so`, x86_64)
+does this:
+
+1. Its constructors decrypt its first executable segment in place.
+   `JNI_OnLoad` registers `MyJni`'s natives and looks up
+   `Executable.artMethod`, `DexFile.getClassNameList` and
+   `com.android.internal.os.ZygoteInit`; none is required.
+2. `MyJni.load` reads `ApplicationInfo.publicSourceDir` and `dataDir`, looks
+   for its own `classes.dex` mapped in memory (`/proc/self/maps` lines with
+   `classes*.dex` and `.apk`, or `base.odex`), and when there is none opens
+   `base.apk` and reads `classes.dex` from it, through its own copy of
+   bionic's system call stubs (above).
+3. It checks for root, emulators, hooking frameworks and unpackers (files,
+   classes, `/proc/self/maps`), reads the APK's signature through
+   `PackageManager`, `dlopen`s `libart.so` and `libart-compiler.so` (not
+   found here; it goes on), and decrypts `nedata.db` into 11 DEX images.
+4. It calls `DexPathList.makeInMemoryDexElements` with 11 direct
+   `ByteBuffer`s over them, puts the elements in front of the app loader's
+   `pathList.dexElements` (`GetFieldID(..., "[Ldalvik/system/DexPathList$Element;")`,
+   `SetObjectField`), and sets `MyApplication.strAppName` to the app's real
+   application (`com.dreame.smartlife.MainApplication`), which the wrapper
+   then creates and attaches.
+5. About 1300 classes (the manifest's components among them) have methods
+   whose code is empty in the images when they are handed over; their
+   bodies are in the buffers by the time the first class is read.
+
+With both fixes above, Dreamehome draws its splash screen.
 
 ## What cannot work
 
 Protectors that hand the decrypted code to ART's internals instead of its
-public classes: they look up `libart.so` (in `/proc/self/maps` and on disk) and
-call its functions, fill in an `ArtMethod`, or replace a `DexFile`'s cookie.
+public classes, with no other way: they look up `libart.so` (in
+`/proc/self/maps` and on disk) and call its functions, fill in an `ArtMethod`,
+or replace a `DexFile`'s cookie with native `DexFile` pointers. NetEase's
+tries `libart.so` and goes on without it (above).
 None of these exist on HotSpot. Such an app stops right after its protector's
 library loads, with a `ClassNotFoundException` for its own classes
 (`docs/APPS.md`, "Known issues"). Nothing in Win.apk can stand in for ART's

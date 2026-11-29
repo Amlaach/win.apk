@@ -2242,6 +2242,17 @@ every such change is listed here:
   directory, and loads through an on-demand stub bound to that loader (Play
   services' `CronetDynamite.apk` in a client app). Upstream drops the path.
   `windows/test/java/LibrarySearchPathTest.java` runs on any JVM.
+- `runtime/java/dalvik/system/DexPathList.java`, `DexFile.java`,
+  `BaseDexClassLoader.java`, `LazyDexSource.java`: AOSP's
+  `DexPathList.makeInMemoryDexElements`, `Element` with its `DexFile`,
+  `dexElements` as AOSP's `Element[]`, and a loader's `findClass` asking the
+  elements put into it, as ART's `pathList.findClass`; a `DexFile` over
+  `ByteBuffer`s reads them at its first class and converts class by class;
+  `DexFile`'s `mCookie`, `mInternalCookie`, `mFileName`, `getClassNameList`
+  and `defineClassNative`. NetEase's protector hands the app's code over that
+  way (Dreamehome, issue #182; `docs/research/packers.md`). Upstream's
+  `DexPathList` only holds paths. `windows/test/java/InMemoryDexElementsTest.java`
+  runs on any JVM.
 - `runtime/java/android/bluetooth/` (`BluetoothAdapter`, `BluetoothDevice`,
   `BluetoothGatt`, `BluetoothManager`, `le/BluetoothLeScanner`,
   `le/ScanRecord`): Win.apk's `HostBluetooth` versions (below); the pre-API-21

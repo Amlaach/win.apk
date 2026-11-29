@@ -44,6 +44,20 @@ import java.util.zip.ZipFile;
 public final class DexFile {
 
     private final String name;
+    /** ART's fields. mCookie is what DexFile's natives take (on a device a long[]
+     *  of native DexFile pointers); here a long[] whose second slot is this
+     *  DexFile's number in {@link #COOKIES}, so getClassNameList and
+     *  defineClassNative given the cookie find their way back to it. Native
+     *  code reads these by name (a protector's JNI GetFieldID). */
+    private Object mCookie;
+    private Object mInternalCookie;
+    private final String mFileName;
+    private static final java.util.concurrent.ConcurrentHashMap<Long, DexFile> COOKIES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_COOKIE =
+            new java.util.concurrent.atomic.AtomicLong(1);
+    private volatile ZipFile zip;             // the converted jar, open for classBytes
+    private volatile boolean definedOne;
     private final URL convertedJarUrl;        // com.macapk.dex output, or null
     private volatile URLClassLoader loader;   // lazily built over the jar
     private volatile boolean closed;
@@ -57,6 +71,7 @@ public final class DexFile {
     /** AOSP: open a DEX/JAR/APK by File. */
     public DexFile(File file) throws IOException {
         this.name = file.getPath();
+        this.mFileName = this.name;
         if (!file.isFile()) {
             throw new IOException("unable to open DEX file: " + file);
         }
@@ -67,12 +82,93 @@ public final class DexFile {
             throw new IOException("failed to load DEX file: " + file, e);
         }
         this.convertedJarUrl = u;
+        this.mCookie = this.mInternalCookie = newCookie(this);
     }
 
     // Internal: wrap an already-converted jar (used by loadDex).
     private DexFile(String name, URL convertedJarUrl) {
         this.name = name;
         this.convertedJarUrl = convertedJarUrl;
+        this.mFileName = name;
+        this.mCookie = this.mInternalCookie = newCookie(this);
+    }
+
+    /** AOSP (API 27+): a DexFile over DEX images in memory, as
+     *  DexPathList.makeInMemoryDexElements opens them (ART: openInMemoryDexFiles).
+     *  The buffers are kept, not copied: see {@link #lazy}. Classes are defined
+     *  in the loader that asks (loadClassBinaryName), as ART's are. */
+    DexFile(java.nio.ByteBuffer[] bufs, ClassLoader loader, DexPathList.Element[] elements) throws IOException {
+        List<java.nio.ByteBuffer> held = new ArrayList<>();
+        for (java.nio.ByteBuffer b : bufs) {
+            if (b == null) continue;
+            if (b.remaining() < 0x70) throw new IOException("in-memory DEX too short: " + b.remaining() + " bytes");
+            held.add(b.duplicate());
+        }
+        if (held.isEmpty()) throw new IOException("no in-memory DEX");
+        this.name = "[" + held.size() + " in-memory dex file(s)]";
+        this.convertedJarUrl = null;
+        this.buffers = held;
+        this.mFileName = null;  // ART: an in-memory DexFile has no file name
+        this.mCookie = this.mInternalCookie = newCookie(this);
+    }
+
+    /** An in-memory DexFile's images, read at its first use (not when it is made):
+     *  ART reads a DEX in place, so a code item its owner writes into the
+     *  buffer after handing it over (a protector restoring extracted method
+     *  bodies) is what the class gets. Converted one class at a time. */
+    private List<java.nio.ByteBuffer> buffers;
+    private volatile LazyDexSource lazy;
+
+    private LazyDexSource lazy() {
+        LazyDexSource l = lazy;
+        if (l != null || buffers == null) return l;
+        synchronized (this) {
+            if (lazy == null) {
+                List<byte[]> images = new ArrayList<>();
+                for (java.nio.ByteBuffer b : buffers) {
+                    java.nio.ByteBuffer d = b.duplicate();
+                    byte[] a = new byte[d.remaining()];
+                    d.get(a);
+                    images.add(a);
+                }
+                lazy = LazyDexSource.open(images);
+                if (lazy == null) buffers = null;  // nothing to retry
+            }
+            return lazy;
+        }
+    }
+
+    private static long[] newCookie(DexFile f) {
+        long id = NEXT_COOKIE.getAndIncrement();
+        COOKIES.put(id, f);
+        // ART: slot 0 is the oat file (none for an in-memory dex), then one per dex file.
+        return new long[] { 0L, id };
+    }
+
+    private static DexFile ofCookie(Object cookie) {
+        if (!(cookie instanceof long[])) return null;
+        long[] c = (long[]) cookie;
+        return c.length > 1 ? COOKIES.get(c[1]) : null;
+    }
+
+    /** ART's native, reached by name from native code (JNI GetStaticMethodID):
+     *  the classes of the DexFile a cookie names, as binary ("a.b.C") names. */
+    private static String[] getClassNameList(Object cookie) {
+        DexFile f = ofCookie(cookie);
+        if (f == null) return new String[0];
+        List<String> out = new ArrayList<>();
+        for (Enumeration<String> e = f.entries(); e.hasMoreElements();) out.add(e.nextElement().replace('/', '.'));
+        return out.toArray(new String[0]);
+    }
+
+    /** ART's native behind loadClassBinaryName: define {@code name} ("a/b/C")
+     *  from the DexFile the cookie names into {@code loader}; null when it has
+     *  no such class. */
+    private static Class<?> defineClassNative(String name, ClassLoader loader, Object cookie, DexFile dexFile)
+            throws ClassNotFoundException, NoClassDefFoundError {
+        DexFile f = ofCookie(cookie);
+        if (f == null) f = dexFile;
+        return f == null ? null : f.loadClassBinaryName(name, loader, null);
     }
 
     /** AOSP: open a DEX file, applying optimizations to outputPathName. The
@@ -107,6 +203,10 @@ public final class DexFile {
      *  URLClassLoader (best-effort). */
     public void close() throws IOException {
         closed = true;
+        COOKIES.values().remove(this);
+        ZipFile z = zip;
+        zip = null;
+        if (z != null) z.close();
         URLClassLoader l = loader;
         if (l != null) {
             l.close();
@@ -141,6 +241,11 @@ public final class DexFile {
                 && (loader instanceof BaseDexClassLoader || PlainDefiner.AVAILABLE)) {
             return defineInLoader(loader, binary, suppressed);
         }
+        if (buffers != null) {
+            // No jar to put a URLClassLoader on: define in the caller's loader as ART does.
+            if (loader == null) return null;
+            return defineInLoader(loader, binary, suppressed);
+        }
         try {
             return Class.forName(binary, false, internalLoader(loader));
         } catch (ClassNotFoundException | NoClassDefFoundError notHere) {
@@ -163,9 +268,15 @@ public final class DexFile {
             Class<?> c = loader instanceof BaseDexClassLoader
                     ? ((BaseDexClassLoader) loader).defineClassFromDexFile(binary, bytes)
                     : PlainDefiner.define(loader, binary, bytes);
-            System.err.println("[macapk] DexFile " + name + ": defined " + binary + " in "
-                    + loader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(loader))
-                    + (c.getClassLoader() == loader ? "" : " (class is held by " + c.getClassLoader() + ")"));
+            // Every class of a file the app opened; the first only of an app's whole code
+            // handed over in memory (a protector's: tens of thousands of classes).
+            if (buffers == null || !definedOne) {
+                definedOne = true;
+                System.err.println("[macapk] DexFile " + name + ": defined " + binary + " in "
+                        + loader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(loader))
+                        + (c.getClassLoader() == loader ? "" : " (class is held by " + c.getClassLoader() + ")")
+                        + (buffers == null ? "" : ", and its other classes from now on"));
+            }
             return c;
         } catch (LinkageError | SecurityException e) {
             // AOSP's silent-null path: the dex has the class but it could not be defined.
@@ -224,8 +335,19 @@ public final class DexFile {
 
     /** The converted .class bytes for a slash-form name, or null. */
     private byte[] classBytes(String slashName) {
+        if (buffers != null) {
+            LazyDexSource l = lazy();
+            return l == null ? null : l.classBytes(slashName);
+        }
         if (convertedJarUrl == null) return null;
-        try (ZipFile zf = new ZipFile(new File(convertedJarUrl.toURI()))) {
+        try {
+            ZipFile zf = zip;
+            if (zf == null) {
+                synchronized (this) {
+                    zf = zip;
+                    if (zf == null) zip = zf = new ZipFile(new File(convertedJarUrl.toURI()));
+                }
+            }
             ZipEntry ze = zf.getEntry(slashName + ".class");
             if (ze == null) return null;
             try (java.io.InputStream in = zf.getInputStream(ze)) {
@@ -245,6 +367,10 @@ public final class DexFile {
      *  loadClassBinaryName directly need it.) We read the converted jar's
      *  .class entries, which are already slash-separated zip paths. */
     public Enumeration<String> entries() {
+        if (buffers != null) {
+            LazyDexSource l = lazy();
+            return l == null ? Collections.emptyEnumeration() : Collections.enumeration(new ArrayList<>(l.classNames()));
+        }
         if (convertedJarUrl == null) return Collections.emptyEnumeration();
         List<String> names = new ArrayList<>();
         File jar;
