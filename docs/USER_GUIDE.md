@@ -50,7 +50,8 @@ app (its base and splits such as `config.arm64_v8a.apk`) install together
 when you drop them or choose them together, as `adb install-multiple`
 installs them. Win.apk refuses what Android refuses, with Android's reason
 in the log: a split on its own ("Full install must include a base package"),
-a base that declares its splits required without them
+a base that requires its splits without them, such as a Play app's
+`base.apk` without its `config.arm64_v8a` part
 (`INSTALL_FAILED_MISSING_SPLIT`), and parts of another app or another
 version. The app's install from before is then left as it was.
 
@@ -98,6 +99,11 @@ Installs run one at a time, in a small install window:
 - When it is done: **Open** starts the app, **Close** closes the window, and
   **Show in library** opens the library with the app selected. With several
   apps each one has its own **Open**.
+- An app opened while it is being installed or updated (its shortcut, its
+  tile) shows its starting window at once and opens when the install is done,
+  as the version just installed. A phone's launcher shows such an app's icon
+  greyed out with the install's progress and does not open it until the
+  install is done.
 - When it fails: one sentence on why, **Report a problem** under it (see
   [Reporting a problem](troubleshooting.md#reporting-a-problem)), **Show log** (the install
   log, in the window) and **Copy details** (the reason, Win.apk's version and
@@ -261,9 +267,13 @@ Win.apk keeps the Java classes every app loads (the JDK's and the Android
 framework's) ready in a file every app start maps, instead of reading and
 checking them again each time (class-data sharing): a fifth off a typical
 start, and about 30 MB less memory per running app. The installer makes that
-file once per Win.apk version, before any app starts (else Win.apk makes it in
-the background at the first app install): a few seconds of one core at low
-priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`.
+file once per Win.apk version, before any app starts: a few seconds of one core
+at low priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`. When the
+installer did not (Win.apk copied rather than installed, or the file deleted),
+the next app install makes it beside its own work and, if it is not done yet,
+waits for it at its end: the install window then says **Getting Win.apk ready.
+This happens once.** (a few seconds; at most 30). Nothing of it goes on after the
+install window, the app or Win.apk is closed: it is made again next time.
 
 The library marks a running app with a green badge on its tile and counts
 them under its title, whether it was opened from the library or from its
@@ -271,6 +281,23 @@ own shortcut (a start from a shortcut shows up within two seconds). **Stop** in 
 app's details page, closes the app at once, like Android's **Force stop**:
 the app is not told, so close its window instead when it has something to
 save.
+
+An app comes back where you left it after its process ended without you
+closing it, as on a phone: when Windows signs out, restarts or shuts down
+with the app's window open (each screen is stopped and saves its state
+first), when the app crashed, ran out of memory or was ended from Task
+Manager, or when a permission you took away stopped it. Its screens come
+back with what they saved (a half-typed text, the item you were on), the
+top one first and the ones under it when you go back. A screen that was in
+front when the app crashed or was ended does not come back, as Android drops
+it. Closing the window (its **X**), **Back** out of the app's first screen,
+**Stop** and installing the app again or updating it start it fresh next time.
+Win.apk keeps this in `%LOCALAPPDATA%\Win.apk\apps\<app>\task-state.parcel`,
+sealed for your Windows account (DPAPI, as your Google account's tokens are:
+what you typed is not in a plain file, and another account or PC cannot open
+it), until the app is opened again, removed, updated or stopped. Android keeps
+it only in memory, until the phone restarts; Win.apk keeps it on disk, across
+a Windows restart too, as the app's window was open when Windows ended it.
 
 In an app:
 
@@ -556,8 +583,23 @@ permissions** forgets them all. Turning a permission off stops the app if it
 is running, as Android does.
 
 Granting a permission does not create the data behind it: a PC has no
-contacts, SIM, SMS or sensors, so an app that is granted those finds them
-empty. Apps are told of no sensor at all (no accelerometer, gyroscope,
+SIM, SMS or sensors, so an app that is granted those finds them empty.
+Contacts and the call log are the phone's: one address book and one call log
+that every app shares, kept in Win.apk's Android file system
+(`%LOCALAPPDATA%\Win.apk\android\data\data\com.android.providers.contacts`).
+They start empty; an app with **Contacts** (or **Call logs**) allowed reads
+them, and one that may write adds to them, as a contacts app, a dialer or a
+backup app does on a phone. Win.apk has no calls of its own, so nothing is
+logged unless an app writes it. Unlike a phone, contacts from two accounts are
+not merged into one person by matching names; an app that links them (Android's
+"Link contacts") still joins them. Two apps that run at the same time see each
+other's changes at once only with **Use Google services** on; otherwise an app
+sees them the next time it reads. The permission is checked for every app that
+asks Android for contacts or the call log, but unlike a phone the address book
+is not locked away in a system app: it is a file every app's process opens,
+and all apps run as your Windows user, so an app that reads that file directly
+is not stopped by a missing **Contacts** or **Call logs** permission. Install
+only apps you trust with what is in it. Apps are told of no sensor at all (no accelerometer, gyroscope,
 compass, light or step sensor), as on a phone without them: a tilt-steered
 game finds none, and an app that needs one says so or leaves that part out.
 The camera and microphone use the PC's webcam and microphone, behind
@@ -658,6 +700,11 @@ kept in `%LOCALAPPDATA%\Win.apk\updates` until the update has been installed.
 ## Wi-Fi and Bluetooth
 
 Apps see the PC's Wi-Fi and the Bluetooth devices paired in Windows Settings.
+An app that looks for nearby Bluetooth devices finds the ones in pairing
+mode, and when it pairs with one, Windows' own pairing window asks you to
+confirm (or to type the device's PIN); nothing is paired without you.
+Apps cannot remove a pairing: that is done in Windows Settings only, so
+an app never unpairs your headphones or keyboard.
 Network names and scan results need location access for desktop apps in
 Windows' privacy settings, as Android needs the location permission. What
 exactly works is in [Compatibility](APPS.md#the-pcs-hardware).
@@ -671,6 +718,14 @@ service discovery (`NsdManager`, mDNS) is Windows' own: an app finds the
 printers, TVs, media servers and other devices that announce themselves on
 the local network, and a service the app offers is announced under your PC's
 name (Windows 10 version 1809 or later).
+
+An app's **Print** opens Windows' own Print dialog over the app's window:
+choose the printer, its preferences (paper, orientation, colour, two-sided),
+the number of copies and the pages, and the app's document is printed on that
+printer, as a phone hands it to its print service. Cancelling the dialog
+cancels the print. There is no print preview, and pages go to the printer as
+pictures of up to 600 dpi. A printer that writes a file, such as Microsoft
+Print to PDF, asks where to save it.
 
 Apps use Windows' proxy, as a phone's apps use the one its Wi-Fi settings
 name: whatever **Windows Settings > Network & internet > Proxy** says (a
@@ -793,7 +848,7 @@ nothing is started in the apps: no agent, no pipe.
 | Win.apk itself | `%LOCALAPPDATA%\Programs\Win.apk`, or the folder you unzipped |
 | Your copy of each APK | `%LOCALAPPDATA%\Win.apk\library\<app>.apk`, and for an app that came as a bundle its splits in `<app>.splits` beside it (the installed APKs themselves, not a second copy) |
 | Per-app choices beside the APK | `<app>.label` (name), `<app>.package` (package, version, manifest orientation), `<app>.orientation` (your choice), `<app>.window` (remembered window size) |
-| Each app's run files, icon and name | `%LOCALAPPDATA%\Win.apk\apps\<app>` (and `aot-guard.txt`, an ARM-only app's crashes with its translation) |
+| Each app's run files, icon and name | `%LOCALAPPDATA%\Win.apk\apps\<app>` (and `aot-guard.txt`, an ARM-only app's crashes with its translation; `task-state.parcel`, its screens and their saved state after its process ended without you closing it, sealed for your Windows account) |
 | The Android file system: apps' data, the installed packages | `%LOCALAPPDATA%\Win.apk\android` |
 | Logs | `%LOCALAPPDATA%\Win.apk\logs` |
 | The Store's app, as installed (no tile; its download and checksum) | `%LOCALAPPDATA%\Win.apk\library\app.apkstore.*`, `%LOCALAPPDATA%\Win.apk\store-app` |
@@ -864,6 +919,34 @@ There are no switches that change how Win.apk behaves: what the runtime reads
 from its environment carries a setting from the launcher, serves a test, or
 turns on a log. [`windows/README.md`](../windows/README.md#environment-variables)
 lists every one.
+
+### Command-line flags for Chromium-based apps
+
+Chrome and other apps built on Chromium read their command-line flags from a
+file, as they do on a phone. Every build reads `/data/local/<name>-command-line`
+(Chrome's is `chrome-command-line`), a folder only root can write on a phone.
+The other spelling, under `/data/local/tmp`, is read only by a debuggable
+build or by the app set as the debug app with USB debugging on, and Win.apk
+reports neither. Win.apk's `/data/local` is a folder you own, so here you are
+root: put the file in `%LOCALAPPDATA%\Win.apk\android\data\local\` and start
+the app again.
+
+```bat
+mkdir "%LOCALAPPDATA%\Win.apk\android\data\local"
+echo chrome --single-process> "%LOCALAPPDATA%\Win.apk\android\data\local\chrome-command-line"
+```
+
+The first word is the program's name and is ignored; the rest are Chromium
+switches. Chrome writes the flags it read to its log
+(`cr_CommandLine: COMMAND-LINE FLAGS: [...] (from /data/local/chrome-command-line)`).
+The file is the device's, as on a phone: every app that reads that name sees
+it (Chrome's stable, beta, dev and canary builds all read
+`chrome-command-line`). Delete the file to go back.
+
+`--single-process` runs Chrome's renderer, GPU and utility code inside the
+browser's own process. Without it Chrome starts them as services declared
+`android:isolatedProcess`, each of which needs a process of its own, which
+Win.apk does not start yet.
 
 ## Troubleshooting
 

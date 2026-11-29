@@ -599,7 +599,7 @@ struct OutputContainer {  // ACaptureSessionOutputContainer
 };
 
 // Whether a window is one the camera can fill: a reader's, or the runtime's native window.
-bool deliverable(const void* window) { return window == native_window_handle() || reader_of(window) != nullptr; }
+bool deliverable(const void* window) { return native_window_is_ours(window) || reader_of(window) != nullptr; }
 
 GUEST int ACameraOutputTarget_create(void* window, OutputTarget** out) {
     if (!window || !out) return kErrInvalidParameter;
@@ -1072,13 +1072,18 @@ void handle_frame(const std::shared_ptr<Device>& d) {
     const int quality = request->settings.byte_or(kJpegQuality, 95);
     for (const void* win : request->targets) {
         if (std::find(s->outputs.begin(), s->outputs.end(), win) == s->outputs.end()) continue;
-        if (win == native_window_handle()) {
+        if (native_window_is_ours(win)) {
             std::vector<uint8_t> nv12 = scale_nv12(pic, pic.width, pic.height);
             std::vector<uint32_t> argb(static_cast<size_t>(pic.width) * pic.height);
             nv12_to_rgb(nv12.data(), pic.width, pic.height, [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
                 argb[static_cast<size_t>(pic.width) * y + x] = 0xff000000u | (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;
             });
-            guest_frame_present(argb.data(), pic.width, pic.height);
+            // A SurfaceTexture's window (a TextureView's preview) takes it on its stream.
+            if (native_window_is_texture(win)) {
+                native_window_texture_frame(win, argb.data(), pic.width, pic.height);
+            } else {
+                guest_frame_present(argb.data(), pic.width, pic.height);
+            }
             continue;
         }
         auto r = reader_of(win);

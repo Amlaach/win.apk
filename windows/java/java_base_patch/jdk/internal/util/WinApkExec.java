@@ -46,6 +46,11 @@ public final class WinApkExec {
             out.add(pkg);
             out.add(data);
         }
+        String uid = System.getProperty("winapk.app.uid");
+        if (uid != null) {
+            out.add("--uid");
+            out.add(uid);
+        }
         if (env != null) {
             for (Map.Entry<String, String> e : env.entrySet()) {
                 if (!Objects.equals(System.getenv(e.getKey()), e.getValue())) {

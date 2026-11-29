@@ -144,6 +144,16 @@ public final class DexConverter {
         public java.util.Set<String> classNames() { return byName.keySet(); }
 
         /**
+         * The bytes of class {@code internalName}'s code in the DEX image have
+         * changed (a protector restored its methods when the class was loaded):
+         * what was parsed of it is dropped and read again on its conversion.
+         */
+        public void reread(String internalName) {
+            DexClass c = byName.get(internalName);
+            if (c != null) c.releaseMembers();
+        }
+
+        /**
          * Resolve the session's cross-class plans NOW instead of on the first
          * {@link #classBytes} call.
          *

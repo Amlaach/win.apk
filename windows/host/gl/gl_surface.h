@@ -26,5 +26,8 @@ void* gl_shared_display();
 // first. Any thread with a current context. This is the synchronous read: glReadPixels stalls the GL
 // thread until the GPU has copied the frame to the CPU.
 void gl_read_current(std::vector<uint32_t>* argb, int w, int h);
+// The same with the frame's alpha kept (colour premultiplied, as GL draws it): a frame for a
+// SurfaceTexture, which a TextureView draws over the views under it.
+void gl_read_current_with_alpha(std::vector<uint32_t>* argb, int w, int h);
 
 }  // namespace winapk::host

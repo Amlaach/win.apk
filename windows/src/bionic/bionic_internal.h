@@ -18,6 +18,8 @@
 
 #include "winapk/guest_abi.h"
 
+struct _EXCEPTION_POINTERS;  // <windows.h>'s EXCEPTION_POINTERS
+
 namespace winapk {
 struct SysVVaList;  // abi_thunk.h
 }  // namespace winapk
@@ -78,6 +80,23 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
               kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
 
+// ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
+
+// Guard mode, a diagnostic for heap corruption: every guest block on pages of
+// its own, ending at a page that is never committed, so a write past it faults
+// where it happens; freed blocks are never reused; free() reports a double
+// free or a pointer that is not a block's start, with who allocated and freed.
+bool guard_heap_on();
+bool guard_heap_owns(const void* p);
+void* guard_heap_alloc(size_t n, size_t align, uint64_t by);
+void guard_heap_free(void* p, uint64_t by);
+void* guard_heap_realloc(void* p, size_t n, uint64_t by);
+size_t guard_heap_size(const void* p);  // the block's size; 0 when p is no live block's start
+void guard_heap_note_fault(::_EXCEPTION_POINTERS* e);
+// The guest code that called the shim function whose return address is `ret`:
+// `ret` itself for x86_64 guest code, the arm64 caller's x30 otherwise.
+uint64_t guest_caller(void* ret);
+
 // ---- shared between modules ---------------------------------------------------
 
 // signal.cpp: sends `sig` to the thread with Windows id `tid` (0: the calling
@@ -136,6 +155,9 @@ const char* errno_text(int linux_errno);
 // stdout and stderr.
 size_t file_write(void* guest_file, const char* data, size_t n);
 int64_t fd_write(int fd, const void* data, size_t n);
+// The host path of the file descriptor `fd` has open; false (errno set) for
+// a descriptor that is not a file's.
+bool host_path_of_fd(int fd, std::wstring* out);
 // The CRT FILE* behind a guest FILE* (the __sF entries are the standard streams).
 void* host_stream(void* guest_file);
 void* guest_stdout();
@@ -152,6 +174,8 @@ std::wstring host_path(const char* guest_path);
 std::wstring android_root();
 std::string app_package();
 std::wstring app_data_dir();
+// The app's uid (set_app_uid): getuid, the owner of its files in stat, signals' sender.
+uint32_t app_uid();
 // misc.cpp: the guest's `environ` array as it is now.
 char** guest_environ();
 // process.cpp: kill() of a child this process started: true (and *result) when `pid` is one.

@@ -29,6 +29,7 @@ add_library(winapk_loader STATIC
   src/elf_loader.cpp
   src/elf_tls.cpp
   src/fs_tls_patch.cpp
+  src/x86_syscall.cpp
   src/mini_bionic.cpp
   src/bionic/string.cpp
   src/bionic/printf.cpp
@@ -46,8 +47,10 @@ add_library(winapk_loader STATIC
   src/bionic/zlib.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
+  src/bionic/guest_heap.cpp
   src/abi_thunk.cpp
   src/linker.cpp
+  src/art_stand_in.cpp
   src/arm64/arm64_cpu.cpp
   src/arm64/arm64_simd.cpp
   src/arm64/arm64_guest.cpp
@@ -122,8 +125,18 @@ target_link_libraries(winapk-thunk-test PRIVATE winapk_loader)
 add_executable(winapk-linker-test test/linker_test.cpp)
 target_link_libraries(winapk-linker-test PRIVATE winapk_loader)
 
+# The libart.so stand-in for protectors that hook ART's class loading
+# (include/winapk/art_stand_in.h): no guest library needed.
+add_executable(winapk-art-stand-in-test test/art_stand_in_test.cpp)
+target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
+
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
+
+# Raw system calls in x86_64 guest code (src/x86_syscall.cpp): the instruction
+# decoder, then test/guest/syscall_guest.c as built and packed with UPX.
+add_executable(winapk-syscall-test test/x86_syscall_test.cpp)
+target_link_libraries(winapk-syscall-test PRIVATE winapk_loader)
 
 # The guest path mapper (src/bionic/paths.cpp): Android paths -> host files,
 # test/paths_test.cpp. No guest library; the listing round trip makes its own
@@ -203,6 +216,11 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
 
+# Where a printed page goes on the printer's paper and the order of pages and copies
+# (host/print_layout.h). No printer. test/print_layout_test.cpp.
+add_executable(winapk-print-layout-test test/print_layout_test.cpp)
+target_include_directories(winapk-print-layout-test PRIVATE host)
+
 # When an app's presenting eglSwapBuffers returns (host/swap_pacing.h): producers of several
 # speeds on a simulated clock. No window. test/swap_pacing_test.cpp.
 add_executable(winapk-swap-pacing-test test/swap_pacing_test.cpp)
@@ -244,6 +262,7 @@ if(MINGW)
   target_link_options(winapk-thunk-test PRIVATE -static)
   target_link_options(winapk-linker-test PRIVATE -static)
   target_link_options(winapk-bionic-test PRIVATE -static)
+  target_link_options(winapk-syscall-test PRIVATE -static)
   target_link_options(winapk-crash-test PRIVATE -static -municode)
   target_link_options(winapk-arm64-test PRIVATE -static)
   target_link_options(winapk-aot-cache-test PRIVATE -static -municode)
@@ -341,7 +360,7 @@ if(WINAPK_JNI_INCLUDE)
   # with libvpx's and dav1d's x86-64 SIMD (nasm); cmake/soft_codecs.cmake.
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/soft_codecs.cmake)
   set(WINAPK_SOFT_CODEC_SOURCES host/soft_codecs.cpp host/webm_demux.cpp host/yuv_convert.cpp)
-  set(WINAPK_SOFT_CODEC_LIBS winapk_vpx winapk_dav1d winapk_opus winapk_mkvparser)
+  set(WINAPK_SOFT_CODEC_LIBS winapk_vpx winapk_dav1d winapk_opus winapk_mkvparser winapk_mkvmuxer)
 
   # The host that runs an APK. Like winapk-jvm-run it loads jvm.dll at
   # runtime.
@@ -357,9 +376,10 @@ if(WINAPK_JNI_INCLUDE)
                               host/native_wallpaper.cpp host/native_picker.cpp
                               host/native_gamepad.cpp
                               host/native_audio_input.cpp host/native_nsd.cpp host/native_volume.cpp host/native_photos.cpp
+                              host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
-                              host/native_location.cpp host/machine_load.cpp
+                              host/native_bluetooth_classic.cpp host/native_location.cpp host/machine_load.cpp
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
                               host/binder_win.cpp host/native_data_protection.cpp host/native_user_verification.cpp
@@ -368,7 +388,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/runtime.rc)
   target_link_libraries(winapk-runtime PRIVATE winapk_jni winapk_sqlite webpdecoder winapk_stb_vorbis windowscodecs
                         ole32 oleaut32 mf mfplat mfreadwrite mfuuid shlwapi advapi32 shell32 uuid wlanapi iphlpapi
-                        bthprops winmm bcrypt psapi winhttp crypt32)
+                        bthprops winmm bcrypt psapi winhttp crypt32 comdlg32 winspool)
   target_include_directories(winapk-runtime PRIVATE ${WINAPK_WEBP_DIR}/src)
   # WebView2 (host/webview2_host.h): the SDK's header to build against, from
   # scripts/fetch_webview2.sh; its WebView2Loader.dll is staged next to the
@@ -408,6 +428,7 @@ if(WINAPK_JNI_INCLUDE)
                  host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_camera.cpp host/native_sensor.cpp
                  host/video_decode.cpp host/video_player.cpp host/native_media_video.cpp
                  host/media_encode.cpp host/mp4_writer.cpp host/native_media_codec.cpp host/ndk_media_codec.cpp
+                 host/ndk_media_muxer.cpp host/webm_writer.cpp
                  host/native_activity.cpp
                  ${WINAPK_SOFT_CODEC_SOURCES}
                  ${WINAPK_GL_UPSTREAM})
@@ -475,9 +496,11 @@ if(WINAPK_JNI_INCLUDE)
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_link_options(winapk-vulkan-test PRIVATE -static)
 
-  # libmediandk's AMediaExtractor, AMediaCodec and AMediaDataSource as an app's native code
-  # calls them (test/ndk_media_test.cpp), on test/video's MP4 and WebM files.
+  # libmediandk's AMediaExtractor, AMediaCodec (decoders and encoders), AMediaDataSource and
+  # AMediaMuxer as an app's native code calls them (test/ndk_media_test.cpp), on test/video's MP4
+  # and WebM files.
   add_executable(winapk-ndk-media-test test/ndk_media_test.cpp host/native_media.cpp host/ndk_media_codec.cpp
+                 host/ndk_media_muxer.cpp host/webm_writer.cpp host/mp4_writer.cpp host/media_encode.cpp
                  host/video_decode.cpp ${WINAPK_SOFT_CODEC_SOURCES})
   target_include_directories(winapk-ndk-media-test PRIVATE host include "${WINAPK_JNI_INCLUDE}"
                              "${WINAPK_JNI_INCLUDE}/win32")
@@ -485,6 +508,15 @@ if(WINAPK_JNI_INCLUDE)
   target_link_libraries(winapk-ndk-media-test PRIVATE ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat mfreadwrite mfuuid
                         shlwapi)
   target_link_options(winapk-ndk-media-test PRIVATE -static)
+
+  # AMediaMuxer's own checks (test/ndk_muxer_test.cpp): no Windows call, so CI runs them on Linux
+  # too (test/soft_codecs/CMakeLists.txt).
+  add_executable(winapk-ndk-muxer-test test/ndk_muxer_test.cpp host/ndk_media_muxer.cpp host/native_media.cpp
+                 host/webm_writer.cpp host/mp4_writer.cpp host/webm_demux.cpp)
+  target_include_directories(winapk-ndk-muxer-test PRIVATE host include)
+  target_include_directories(winapk-ndk-muxer-test SYSTEM PRIVATE ${WINAPK_SOFT_CODEC_INCLUDES})
+  target_link_libraries(winapk-ndk-muxer-test PRIVATE winapk_mkvparser winapk_mkvmuxer)
+  target_link_options(winapk-ndk-muxer-test PRIVATE -static)
 
   # libcamera2ndk and AImageReader as an app's native code calls them (test/ndk_camera_test.cpp),
   # on a camera of the test's own: no webcam needed.

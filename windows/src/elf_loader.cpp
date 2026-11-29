@@ -10,6 +10,7 @@
 #include "winapk/fs_tls_patch.h"
 #include "winapk/guest_abi.h"
 #include "winapk/long_path.h"
+#include "winapk/x86_syscall.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -45,20 +46,57 @@ std::string hex(uint64_t v) {
 // native libraries sit under android/data/app/~~<id>/<package>-<id>/lib/<abi>, long_path.h).
 std::filesystem::path open_path(const std::filesystem::path& path) { return long_path(path.wstring()); }
 
-bool read_file(const std::filesystem::path& path, std::vector<uint8_t>* out, std::string* error) {
+// Reads the ELF file that starts `offset` bytes into `path`: the whole file
+// when the offset is 0, else (an ELF inside an APK) as far as its headers and
+// PT_LOAD segments reach, which is all map() reads.
+bool read_file(const std::filesystem::path& path, uint64_t offset, std::vector<uint8_t>* out, std::string* error) {
     std::ifstream f(open_path(path), std::ios::binary | std::ios::ate);
     if (!f) {
         *error = "cannot open " + path.string();
         return false;
     }
-    std::streamsize n = f.tellg();
-    if (n <= 0) {
+    const std::streamsize total = f.tellg();
+    if (total <= 0) {
         *error = "empty file " + path.string();
         return false;
     }
-    out->resize(static_cast<size_t>(n));
-    f.seekg(0);
-    if (!f.read(reinterpret_cast<char*>(out->data()), n)) {
+    if (offset >= static_cast<uint64_t>(total)) {
+        *error = "file offset " + std::to_string(offset) + " is past the end of " + path.string() + " (" +
+                 std::to_string(total) + " bytes)";
+        return false;
+    }
+    const uint64_t left = static_cast<uint64_t>(total) - offset;
+    uint64_t want = left;
+    if (offset != 0) {
+        Ehdr eh{};
+        f.seekg(static_cast<std::streamoff>(offset));
+        if (left < sizeof(eh) || !f.read(reinterpret_cast<char*>(&eh), sizeof(eh))) {
+            *error = "not an ELF file (too small)";
+            return false;
+        }
+        want = sizeof(eh);
+        if (eh.e_phentsize == sizeof(Phdr) && eh.e_phoff < left &&
+            static_cast<uint64_t>(eh.e_phnum) * sizeof(Phdr) <= left - eh.e_phoff) {
+            want = std::max<uint64_t>(want, eh.e_phoff + static_cast<uint64_t>(eh.e_phnum) * sizeof(Phdr));
+            std::vector<Phdr> ph(eh.e_phnum);
+            f.seekg(static_cast<std::streamoff>(offset + eh.e_phoff));
+            if (!ph.empty() && !f.read(reinterpret_cast<char*>(ph.data()),
+                                       static_cast<std::streamsize>(ph.size() * sizeof(Phdr)))) {
+                *error = "short read on " + path.string();
+                return false;
+            }
+            for (const Phdr& p : ph) {
+                if (p.p_type == kPtLoad && p.p_offset <= left && p.p_filesz <= left - p.p_offset) {
+                    want = std::max<uint64_t>(want, p.p_offset + p.p_filesz);
+                }
+            }
+        }
+        // A segment past the end is map()'s to report; what is there is read.
+        want = std::min(want, left);
+    }
+    out->resize(static_cast<size_t>(want));
+    f.seekg(static_cast<std::streamoff>(offset));
+    if (!f.read(reinterpret_cast<char*>(out->data()), static_cast<std::streamsize>(want))) {
         *error = "short read on " + path.string();
         return false;
     }
@@ -117,7 +155,7 @@ std::unique_ptr<ElfImage> ElfImage::load(const std::filesystem::path& path,
 std::unique_ptr<ElfImage> ElfImage::map(const std::filesystem::path& path, std::string* error,
                                         const LoadOptions& options) {
     std::vector<uint8_t> file;
-    if (!read_file(path, &file, error)) return nullptr;
+    if (!read_file(path, options.file_offset, &file, error)) return nullptr;
 
     if (file.size() < sizeof(Ehdr)) {
         *error = "not an ELF file (too small)";
@@ -152,7 +190,8 @@ std::unique_ptr<ElfImage> ElfImage::map(const std::filesystem::path& path, std::
     }
 
     std::unique_ptr<ElfImage> img(new ElfImage());
-    img->path_ = path;
+    img->path_ = options.name.empty() ? path : options.name;
+    img->source_ = path;
     img->options_ = options;
     img->machine_ = eh.e_machine;
     for (int i = 0; i < eh.e_phnum; ++i) {
@@ -192,6 +231,29 @@ std::unique_ptr<ElfImage> ElfImage::map(const std::filesystem::path& path, std::
         return nullptr;
     }
 
+    // Entry points for the x86_64 SYSCALL scan beyond the dynamic section's: e_entry and the
+    // function symbols of .symtab. Section headers are optional and a packer may scramble them, so
+    // anything out of bounds is skipped, never an error.
+    if (eh.e_entry) img->code_entries_.push_back(eh.e_entry);
+    if (eh.e_machine == kEmX86_64 && eh.e_shoff && eh.e_shentsize == sizeof(Shdr) && eh.e_shoff <= file.size() &&
+        static_cast<uint64_t>(eh.e_shnum) * sizeof(Shdr) <= file.size() - eh.e_shoff) {
+        for (int i = 0; i < eh.e_shnum; ++i) {
+            Shdr sh;
+            std::memcpy(&sh, file.data() + eh.e_shoff + i * sizeof(Shdr), sizeof(sh));
+            if (sh.sh_type != kShtSymtab || sh.sh_entsize != sizeof(Sym) || sh.sh_offset > file.size() ||
+                sh.sh_size > file.size() - sh.sh_offset) {
+                continue;
+            }
+            for (uint64_t off = sh.sh_offset; off + sizeof(Sym) <= sh.sh_offset + sh.sh_size; off += sizeof(Sym)) {
+                Sym sym;
+                std::memcpy(&sym, file.data() + off, sizeof(sym));
+                if (sym.st_shndx != kShnUndef && st_type(sym.st_info) == kSttFunc && sym.st_value) {
+                    img->code_entries_.push_back(sym.st_value);
+                }
+            }
+        }
+    }
+
     if (!img->map_segments(file, error)) return nullptr;
     if (!img->read_dynamic(error)) return nullptr;
     if (img->has_tls_) {
@@ -229,6 +291,7 @@ bool ElfImage::link(const SymbolResolver& resolve, std::string* error,
                     const TlsSymbolResolver& resolve_tls) {
     if (linked_) return true;
     if (!apply_relocations(resolve, resolve_tls, error)) return false;
+    if (!is_arm64()) patch_x86_syscalls();  // the init arrays are relocated, the text still writable
     if (!protect_segments(error)) return false;
     if (!apply_irelative(error)) return false;
     seal_relro();
@@ -250,6 +313,7 @@ ElfImage::~ElfImage() {
     // Its translation goes with it: other code mapped here later is not this.
     if (!arm64_code_.empty()) arm64::aot_unload(arm64_lo_, arm64_hi_);
     if (tls_module_) tls_unregister_module(tls_module_);
+    if (mem_ && !is_arm64()) x86::forget(mem_, size_);
     if (mem_ && owns_mem_) VirtualFree(mem_, 0, MEM_RELEASE);
 }
 
@@ -707,9 +771,11 @@ bool ElfImage::apply_irelative(std::string* error) {
         uint64_t* where = at<uint64_t>(irelative_slots_[i]);
         // The slot sits in a writable segment (GOT / data); RELRO is sealed later.
         if (is_arm64()) {
-            // bionic passes (AT_HWCAP | _IFUNC_ARG_HWCAP, &arg); no optional
-            // CPU features are reported, so resolvers pick their plain code.
-            const uint64_t args[2] = {uint64_t{1} << 62, 0};
+            // bionic passes (AT_HWCAP | _IFUNC_ARG_HWCAP, &arg), arg an __ifunc_arg_t
+            // {size, AT_HWCAP, AT_HWCAP2}: the features getauxval reports to arm64
+            // code (arm64::kHwcap), so resolvers pick the code the engines run.
+            static const uint64_t ifunc_arg[3] = {sizeof ifunc_arg, arm64::kHwcap, arm64::kHwcap2};
+            const uint64_t args[2] = {arm64::kHwcap | (uint64_t{1} << 62), reinterpret_cast<uint64_t>(ifunc_arg)};
             *where = arm64::call(reinterpret_cast<const void*>(bias_ + irelative_addends_[i]), args, 2);
         } else {
             auto resolver = reinterpret_cast<GuestIRelativeResolver>(bias_ + irelative_addends_[i]);
@@ -731,12 +797,73 @@ void ElfImage::seal_relro() {
     VirtualProtect(at<uint8_t>(start), end - start, PAGE_READONLY, &old);
 }
 
+// Raw system calls in x86_64 code (x86_syscall.h): decoded from every entry point the library
+// names, as a device's kernel would take them from anywhere in it.
+void ElfImage::patch_x86_syscalls() {
+    std::vector<x86::CodeRange> ranges;
+    for (const Segment& s : loads_) {
+        if ((s.flags & kPfX) && s.memsz && in_image(s.vaddr, s.memsz)) {
+            const uintptr_t lo = bias_ + s.vaddr;
+            ranges.push_back({lo, lo + s.memsz});
+        }
+    }
+    if (ranges.empty()) return;
+    std::vector<uintptr_t> entries;
+    auto vaddr = [&](uint64_t v) {
+        if (v && in_image(v, 1)) entries.push_back(bias_ + v);
+    };
+    // Relocated already: absolute addresses.
+    auto array = [&](uint64_t at_vaddr, uint64_t bytes) {
+        if (!at_vaddr || !in_image(at_vaddr, bytes)) return;
+        const uint64_t* a = at<const uint64_t>(at_vaddr);
+        for (uint64_t i = 0; i < bytes / sizeof(uint64_t); ++i) {
+            if (a[i] >= bias_ + lo_vaddr_ && a[i] < bias_ + hi_vaddr_) entries.push_back(a[i]);
+        }
+    };
+    vaddr(init_);
+    vaddr(fini_);
+    array(init_array_, init_arraysz_);
+    array(fini_array_, fini_arraysz_);
+    for (uint64_t v : code_entries_) vaddr(v);
+    // Its unwind table, for the run-time scan of code it writes over itself (an unpacked library's
+    // functions reached only through pointers). Not walked now: a packed library's table may be whole
+    // while the code it lists is not unpacked yet (soundcore's ijiami library).
+    for (const Phdr& ph : phdrs_) {
+        if (ph.p_type == kPtGnuEhFrame && ph.p_memsz && in_image(ph.p_vaddr, ph.p_memsz)) {
+            x86::add_unwind_table(mem_, size_, at<const uint8_t>(ph.p_vaddr), ph.p_memsz);
+        }
+    }
+    const Sym* syms = at<const Sym>(symtab_);
+    for (size_t i = 1; i < nsyms_; ++i) {
+        const uint8_t type = st_type(syms[i].st_info);
+        if (syms[i].st_shndx != kShnUndef && (type == kSttFunc || type == kSttGnuIfunc)) vaddr(syms[i].st_value);
+    }
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    size_t decoded = 0;
+    syscall_sites_patched_ =
+        x86::patch_syscalls(ranges.data(), ranges.size(), entries.data(), entries.size(), &decoded);
+    QueryPerformanceCounter(&t1);
+    // A line for a library with a SYSCALL, at its load: what the scan cost and what it found. A library with
+    // none says nothing: its stderr is the program's own (an --exec child's is the app's pipe or file).
+    if (syscall_sites_patched_ == 0) return;
+    std::fprintf(stderr, "[win.apk] %s: SYSCALL scan %.1f ms, %zu instructions from %zu entries, %zu site(s)\n",
+                 path_.filename().u8string().c_str(), 1000.0 * (t1.QuadPart - t0.QuadPart) / freq.QuadPart, decoded,
+                 entries.size(), syscall_sites_patched_);
+}
+
 void ElfImage::register_arm64_code() {
     uint64_t text_hash = 0xcbf29ce484222325ull;
     uint64_t code_lo = UINT64_MAX, code_hi = 0;
     for (const Segment& s : loads_) {
         if (!(s.flags & kPfX) || s.memsz == 0) continue;
-        arm64::register_code(at<const void>(s.vaddr), s.memsz);
+        // Up to the end of its last page, which the kernel maps executable too: a self-unpacking
+        // library writes code past the segment's end there and runs it (libscsecurity.so, packed
+        // by ijiami, at the segment's memsz; the host ran it as x86_64 and crashed).
+        const uint64_t start = reinterpret_cast<uint64_t>(at<const void>(s.vaddr));
+        const uint64_t end = (start + s.memsz + 0xfff) & ~uint64_t{0xfff};
+        arm64::register_code(at<const void>(s.vaddr), end - start);
         arm64_code_.push_back(at<const void>(s.vaddr));
         if (s.filesz) text_hash = arm64::aot_hash_segment(s.vaddr, at<const uint8_t>(s.vaddr), s.filesz, text_hash);
         code_lo = std::min(code_lo, reinterpret_cast<uint64_t>(at<const void>(s.vaddr)));
@@ -746,7 +873,11 @@ void ElfImage::register_arm64_code() {
     // (still unrelocated here, as winapk-aot read it).
     arm64_lo_ = code_lo;
     arm64_hi_ = code_hi;
-    arm64::aot_load(path_.u8string().c_str(), bias_, text_hash, code_lo, code_hi);
+    std::string aot_name = path_.u8string();
+    if (source_ != path_) {
+        aot_name = source_.u8string() + "!" + std::to_string(options_.file_offset) + "!" + path_.filename().u8string();
+    }
+    arm64::aot_load(aot_name.c_str(), bias_, text_hash, code_lo, code_hi);
 }
 
 // DT_INIT_ARRAY entries are called as fn(argc, argv, envp); DT_INIT,

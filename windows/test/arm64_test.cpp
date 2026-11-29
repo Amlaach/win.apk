@@ -269,6 +269,21 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
               raw2 == 65535, std::to_string(raw2));
         check("set_tid_address: the word is cleared when the thread ends", call0("arm64_set_tid_address") == 3,
               std::to_string(call0("arm64_set_tid_address")));
+        // The auxiliary vector arm64 code is given (arm64_abi.cpp): the translator's features and "aarch64",
+        // never the host's CPUID bits or "x86_64"; /proc/self/auxv the same by SVC and by fopen.
+        const int auxv = call0("arm64_auxv");
+        check("auxv for arm64 code: AT_HWCAP FP|ASIMD, AT_HWCAP2 0, AT_PLATFORM aarch64, AT_PAGESZ; "
+              "/proc/self/auxv by SVC and fopen, AT_NULL last, the values getauxval gives",
+              auxv == 127, std::to_string(auxv));
+    }
+
+    // mprotect PROT_EXEC over a range that starts in code already and goes past it: the rest is code
+    // too (arm64_abi.cpp, track_exec). Before, a range whose first page was code was left as it was.
+    {
+        const void* f = fn("arm64_exec_past_code");
+        const void* second = f ? reinterpret_cast<const void*>(winapk::arm64::call(f, nullptr, 0)) : nullptr;
+        check("mprotect(PROT_EXEC) past what is code already: the pages after it are code too",
+              second && winapk::arm64::is_guest_code(second));
     }
 
     // Host code is not the guest's (arm64_abi.cpp, host_code.h): mprotect and MAP_FIXED over a host function's

@@ -146,6 +146,26 @@ public final class FrameworkStubsTest {
                 == android.widget.ExpandableListView.PACKED_POSITION_TYPE_NULL, "the null position's type");
     }
 
+    // Build's private property readers, which libraries call by reflection (ijiami's risk
+    // detection: getDeclaredMethod("getString", String.class)), answer as AOSP's: getString an
+    // unset property as UNKNOWN, getLong one that is not a number as -1, getStringList an unset
+    // one as an empty array, and a set one as SystemProperties has it.
+    private static void buildPropertyReaders() {
+        try {
+            java.lang.reflect.Method gs = android.os.Build.class.getDeclaredMethod("getString", String.class);
+            java.lang.reflect.Method gl = android.os.Build.class.getDeclaredMethod("getLong", String.class);
+            java.lang.reflect.Method gsl = android.os.Build.class.getDeclaredMethod("getStringList", String.class, String.class);
+            gs.setAccessible(true); gl.setAccessible(true); gsl.setAccessible(true);
+            check(android.os.Build.UNKNOWN.equals(gs.invoke(null, "ro.winapk.test.unset")), "Build.getString of an unset property is UNKNOWN");
+            String sdk = android.os.SystemProperties.get("ro.build.version.sdk");
+            check(!sdk.isEmpty() && sdk.equals(gs.invoke(null, "ro.build.version.sdk")), "Build.getString of ro.build.version.sdk is SystemProperties'");
+            check((Long) gl.invoke(null, "ro.winapk.test.unset") == -1L, "Build.getLong of an unset property is -1");
+            check(((String[]) gsl.invoke(null, "ro.winapk.test.unset", ",")).length == 0, "Build.getStringList of an unset property is empty");
+        } catch (ReflectiveOperationException e) {
+            check(false, "Build's private property readers: " + e);
+        }
+    }
+
     public static void main(String[] args) {
         // The framework draws on AOSP's graphics (lib/aosp-graphics.jar, under winapk-runtime
         // --java-test): the system fonts, as Boot sets them up for an app, before any text.
@@ -155,6 +175,7 @@ public final class FrameworkStubsTest {
         processElapsedCpuTime();
         processIdForName();
         expandableListPackedPositions();
+        buildPropertyReaders();
         System.out.println(failures == 0 ? "all passed" : failures + " failed");
         System.exit(failures == 0 ? 0 : 1);
     }

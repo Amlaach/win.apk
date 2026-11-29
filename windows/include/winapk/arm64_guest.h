@@ -84,6 +84,11 @@ void set_stack_request(size_t bytes);
 // host thread's own stack.
 bool current_guest_stack(uint64_t* lo, uint64_t* hi);
 
+// The return address (x30) the calling thread's arm64 guest code had when it
+// last called a host function: who called the shim function that asks. 0
+// when no arm64 code ran on the thread.
+uint64_t guest_return_address();
+
 // `host_fn` takes a va_list as argument number `index` (0-based); calls from
 // guest code get it converted from AAPCS64 to System V.
 void register_va_list_function(const void* host_fn, unsigned index);
@@ -129,6 +134,18 @@ void* guest_intrinsic(const char* name);
 // x86_64 (struct stat, struct epoll_event; arm64_abi.cpp); nullptr for every
 // other name. Asked after guest_intrinsic.
 void* abi_override(const char* name);
+
+// The CPU features arm64 code is told of (getauxval's AT_HWCAP and AT_HWCAP2,
+// /proc/self/auxv, an IFUNC resolver's argument): floating point and Advanced
+// SIMD (HWCAP_FP, HWCAP_ASIMD), the base every arm64 Android device has, as a
+// phone with no optional feature reports it. The interpreter, which the JIT
+// and the translation fall back on, has no AES, PMULL or SHA instructions, so
+// those bits must stay clear. CRC32 and the LSE atomics it does execute, but
+// they are not claimed either: code that chooses by them (libgcc's and
+// compiler-rt's outline atomics, zlib's and Chromium's CRC paths) then takes
+// their plain ARMv8.0 path.
+constexpr uint64_t kHwcap = (uint64_t{1} << 0) | (uint64_t{1} << 1);
+constexpr uint64_t kHwcap2 = 0;
 
 // A raw Linux system call (SVC #0) from arm64 code: number `nr` (x8),
 // arguments x0-x5. False if it is not one the shim can answer; otherwise

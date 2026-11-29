@@ -11,9 +11,12 @@
 // elements stand for the same three streams.
 
 #include "bionic_internal.h"
+
+#include "winapk/art_stand_in.h"
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/process_image.h"
 
 #include <algorithm>
 #include <atomic>
@@ -109,13 +112,20 @@ public:
 // /proc/self/maps (and /proc/<our pid>/maps): synthesized from the guest
 // linker on every open, as the kernel does, into a delete-on-close temporary
 // file, so read, lseek, fstat and stdio all behave as on a regular file.
-bool is_proc_maps(const char* path) {
+bool is_proc_file(const char* path, const char* name) {
     if (!path) return false;
-    if (std::strcmp(path, "/proc/self/maps") == 0 || std::strcmp(path, "/proc/thread-self/maps") == 0) return true;
     char own[48];
-    std::snprintf(own, sizeof own, "/proc/%lu/maps", static_cast<unsigned long>(GetCurrentProcessId()));
+    for (const char* dir : {"/proc/self/", "/proc/thread-self/"}) {
+        std::snprintf(own, sizeof own, "%s%s", dir, name);
+        if (std::strcmp(path, own) == 0) return true;
+    }
+    std::snprintf(own, sizeof own, "/proc/%lu/%s", static_cast<unsigned long>(GetCurrentProcessId()), name);
     return std::strcmp(path, own) == 0;
 }
+// /proc/self/auxv: the auxiliary vector the kernel gave the process (winapk::process_auxv). A
+// self-unpacking library reads it before it has a libc (UPX's loader stub, for AT_PAGESZ).
+bool is_proc_auxv(const char* path) { return is_proc_file(path, "auxv"); }
+bool is_proc_maps(const char* path) { return is_proc_file(path, "maps") || is_proc_auxv(path); }
 
 // A delete-on-close temporary file holding `content`, as a CRT descriptor
 // positioned at 0; -1 with errno set.
@@ -211,6 +221,9 @@ void map_app_code() {
 // The guest libraries' lines (GuestLinker::proc_maps) and the APKs', in address order, as the kernel lists them.
 std::string proc_maps_text() {
     GuestLinker* linker = GuestLinker::process();
+    // libart.so is in every app process's maps, and protectors look for it here: the stand-in,
+    // for one that restores its code through ART's class loading (art_stand_in.h).
+    if (linker && art_stand_in_wanted(*linker)) art_stand_in_load(linker);
     std::string libs = linker ? linker->proc_maps() : std::string();
     std::vector<std::pair<uint64_t, std::string>> lines;
     for (size_t at = 0; at < libs.size();) {
@@ -358,7 +371,7 @@ WINAPK_GUEST_ABI int g_mknod(const char* path, unsigned mode, uint64_t) {
 // variadic int travels in the same register as a fixed one.
 WINAPK_GUEST_ABI int g_open(const char* path, int flags, unsigned mode) {
     if (is_random_device(path)) return fd_install(std::make_shared<RandomDevice>());
-    if (is_proc_maps(path)) return open_temp_with(proc_maps_text());
+    if (is_proc_maps(path)) return open_temp_with(is_proc_auxv(path) ? winapk::process_auxv() : proc_maps_text());
     const std::wstring w = file_path(path);
     if (is_fifo_marker(w)) return fifo_open(fifo_key(w), flags);
     // Linux opens a directory read-only without O_DIRECTORY too (O_PATH or
@@ -558,8 +571,91 @@ WINAPK_GUEST_ABI int g_fallocate(int fd, int mode, int64_t offset, int64_t len) 
     return -1;
 }
 WINAPK_GUEST_ABI int g_isatty(int fd) { return !fd_object(fd) && _isatty(fd) ? 1 : 0; }
+// Anonymous shared memory: the files memfd_create and libandroid's ASharedMemory_create make (temporary
+// files deleted on close, below), with what Linux and the ashmem driver keep for one: the protection
+// mask (ASHMEM_GET_PROT_MASK / _SET_PROT_MASK, ASharedMemory_setProt, which only ever take rights
+// away), memfd's seals (F_ADD_SEALS / F_GET_SEALS; F_SEAL_WRITE or F_SEAL_FUTURE_WRITE take write away)
+// and the region's name. They are kept by the file's identity, which every descriptor dup'd from one
+// shares. Chrome checks a region's protection before it maps it (SharedMemoryRegionGetProtectionFlags:
+// F_GET_SEALS on a memfd sealed against growing and shrinking, else ASHMEM_GET_PROT_MASK on ashmem's
+// device); answered EINVAL and ENOTTY, the check failed and its CHECK aborted the process.
+struct AnonRegion {
+    int prot = 7;   // PROT_READ | PROT_WRITE | PROT_EXEC
+    int seals = 0;
+    std::string name;
+};
+std::mutex g_anon_lock;
+std::map<std::pair<DWORD, uint64_t>, AnonRegion>& anon_regions() {
+    static std::map<std::pair<DWORD, uint64_t>, AnonRegion> regions;
+    return regions;
+}
+bool anon_key(int fd, std::pair<DWORD, uint64_t>* key) {
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    BY_HANDLE_FILE_INFORMATION info;
+    if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(h, &info)) return false;
+    *key = {info.dwVolumeSerialNumber, (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+    return true;
+}
+// A new region (a file index Windows reuses after a close starts afresh).
+void anon_register(int fd, const char* name, int seals) {
+    std::pair<DWORD, uint64_t> key;
+    if (!anon_key(fd, &key)) return;
+    std::lock_guard<std::mutex> hold(g_anon_lock);
+    AnonRegion& r = anon_regions()[key];
+    r = AnonRegion{};
+    r.seals = seals;
+    if (name) r.name = name;
+}
+// Runs `f` on the region `fd` is, under the lock; false when it is not one.
+template <typename F> bool with_anon_region(int fd, F f) {
+    std::pair<DWORD, uint64_t> key;
+    if (!anon_key(fd, &key)) return false;
+    std::lock_guard<std::mutex> hold(g_anon_lock);
+    auto it = anon_regions().find(key);
+    if (it == anon_regions().end()) return false;
+    f(it->second);
+    return true;
+}
+// ashmem's ASHMEM_SET_PROT_MASK and ASharedMemory_setProt: rights can be dropped, never added back.
+// Without write, a memfd-backed region (Android 16's) has F_SEAL_FUTURE_WRITE, which is what Chrome reads.
+int anon_set_prot(AnonRegion& r, int prot) {
+    if (prot & ~r.prot & 7) return kEINVAL;
+    r.prot = prot & 7;
+    if (!(r.prot & 2)) r.seals |= 0x10;  // F_SEAL_FUTURE_WRITE
+    return 0;
+}
+
+// F_GETFL's access mode for a CRT descriptor: what the file was opened for, as
+// Linux keeps it in the open file description. Windows keeps it as the handle's
+// granted access (NtQueryInformationFile, FileAccessInformation): FILE_READ_DATA
+// and FILE_WRITE_DATA / FILE_APPEND_DATA. Chrome's mojo ReadOnlyFile CHECKs that a file
+// it sends is O_RDONLY (read_only_file_mojom_traits.cc); answering O_RDWR for
+// every descriptor ended Chrome about 88 s after its start (BRK after
+// fcntl(F_GETFL)). O_RDWR when the handle cannot be asked.
+int crt_access_mode(int fd) {
+    struct IoStatus {
+        union {
+            LONG Status;
+            void* Pointer;
+        };
+        ULONG_PTR Information;
+    };
+    using QueryFn = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const QueryFn query =
+        reinterpret_cast<QueryFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (!query || h == INVALID_HANDLE_VALUE || !h) return kORdWr;
+    IoStatus io{};
+    ACCESS_MASK access = 0;
+    if (query(h, &io, &access, sizeof(access), 8 /* FileAccessInformation */) < 0) return kORdWr;
+    const bool read = (access & (FILE_READ_DATA | GENERIC_READ)) != 0;
+    const bool write = (access & (FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE)) != 0;
+    return read && write ? kORdWr : write ? kOWrOnly : read ? 0 : kORdWr;
+}
+
 // fcntl: descriptor flags are accepted and ignored (no fork, so close-on-exec
-// has nothing to protect); F_GETFL answers read-write.
+// has nothing to protect); F_GETFL answers the descriptor's access mode
+// (crt_access_mode; an object's, a socket's or a pipe's of fd.cpp, is read-write).
 WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
     if (auto o = fd_object(fd)) {
         // O_NONBLOCK is the status flag that matters for objects.
@@ -569,11 +665,30 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
             return 0;
         }
     }
+    if (cmd == 1033 || cmd == 1034) {                  // F_ADD_SEALS, F_GET_SEALS (memfd)
+        int answer = 0, err = 0;
+        const bool region = with_anon_region(fd, [&](AnonRegion& r) {
+            if (cmd == 1034) {
+                answer = r.seals;
+            } else if (r.seals & 1) {                  // F_SEAL_SEAL: no more seals
+                err = kEPERM;
+            } else {
+                r.seals |= static_cast<int>(arg);
+                if (arg & (0x8 | 0x10)) r.prot &= ~2;  // F_SEAL_WRITE, F_SEAL_FUTURE_WRITE
+            }
+        });
+        if (!region) err = kEINVAL;                    // not a memfd, as Linux answers
+        if (err) {
+            *guest_errno() = err;
+            return -1;
+        }
+        return answer;
+    }
     switch (cmd) {
         case 0: return g_dup(fd);                      // F_DUPFD
         case 1030: return g_dup(fd);                   // F_DUPFD_CLOEXEC
         case 1: case 2: case 4: return 0;              // F_GETFD, F_SETFD, F_SETFL
-        case 3: return kORdWr;                         // F_GETFL
+        case 3: return crt_access_mode(fd);            // F_GETFL
         // Locks are always granted, so F_GETLK answers that nothing holds
         // one: l_type, the struct flock's first field on both ABIs, is
         // F_UNLCK. Left as the caller set it, SQLite's own VFS (an app's
@@ -593,6 +708,51 @@ WINAPK_GUEST_ABI int g_ioctl(int fd, int request, void* arg) {
             return 0;
         }
         return o->ioctl(request, arg);
+    }
+    // The ashmem driver's requests (<linux/ashmem.h>, type 0x77) on an anonymous region.
+    const uint32_t req = static_cast<uint32_t>(request);
+    if (((req >> 8) & 0xff) == 0x77) {
+        int64_t answer = -1;
+        int err = 0;
+        bool set_size = false, get_size = false;
+        const bool region = with_anon_region(fd, [&](AnonRegion& r) {
+            switch (req & 0xff) {
+                case 1:                                   // ASHMEM_SET_NAME
+                    r.name.assign(static_cast<const char*>(arg), strnlen(static_cast<const char*>(arg), 255));
+                    answer = 0;
+                    break;
+                case 2: {                                 // ASHMEM_GET_NAME
+                    const size_t n = std::min<size_t>(r.name.size(), 255);
+                    std::memcpy(arg, r.name.data(), n);
+                    static_cast<char*>(arg)[n] = 0;
+                    answer = 0;
+                    break;
+                }
+                case 3: set_size = true; break;           // ASHMEM_SET_SIZE, below (outside the lock)
+                case 4: get_size = true; break;           // ASHMEM_GET_SIZE
+                case 5:                                   // ASHMEM_SET_PROT_MASK: the mask is the argument
+                    err = anon_set_prot(r, static_cast<int>(reinterpret_cast<intptr_t>(arg)));
+                    answer = 0;
+                    break;
+                case 6: answer = r.prot; break;           // ASHMEM_GET_PROT_MASK
+                case 7: case 8: answer = 0; break;        // ASHMEM_PIN (NOT_PURGED), _UNPIN: never purged
+                case 9: answer = 1; break;                // ASHMEM_GET_PIN_STATUS: ASHMEM_IS_PINNED
+                case 10: answer = 0; break;               // ASHMEM_PURGE_ALL_CACHES
+                default: err = kEINVAL; break;
+            }
+        });
+        if (region) {
+            if (set_size) return g_ftruncate(fd, static_cast<int64_t>(reinterpret_cast<intptr_t>(arg)));
+            if (get_size) {
+                const int64_t size = _filelengthi64(fd);
+                return size < 0 ? 0 : static_cast<int>(size);
+            }
+            if (err) {
+                *guest_errno() = err;
+                return -1;
+            }
+            return static_cast<int>(answer);
+        }
     }
     *guest_errno() = 25;  // ENOTTY
     return -1;
@@ -617,7 +777,10 @@ void fill_stat(const struct _stat64& s, GuestStat* g) {
     g->st_dev = s.st_dev;
     g->st_ino = s.st_ino;
     g->st_nlink = s.st_nlink ? s.st_nlink : 1;
+    // The mode Windows keeps: a file's read-only attribute is owner-write (chmod below). The same
+    // modes java.nio's posix view gives (the java.base overlay's WinApkPosixFileAttributeView).
     g->st_mode = dir ? (0040000 | 0771) : (0100000 | ((s.st_mode & _S_IWRITE) ? 0660 : 0440));
+    g->st_uid = g->st_gid = app_uid();
     g->st_size = s.st_size;
     g->st_blksize = 4096;
     g->st_blocks = (s.st_size + 511) / 512;
@@ -677,14 +840,16 @@ WINAPK_GUEST_ABI int g_fstat(int fd, GuestStat* g) {
 }
 // memfd_create: an anonymous file. A temporary file deleted on close behaves
 // the same for its uses (ftruncate, read/write, mmap of a private copy).
-WINAPK_GUEST_ABI int g_memfd_create(const char*, unsigned) {
+WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mfd", 0, path)) {
         set_errno_from_win32(GetLastError());
         return -1;
     }
-    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    // Executable too, as an anonymous file on Linux can be mapped PROT_EXEC (map_shared_view).
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         set_errno_from_win32(GetLastError());
         return -1;
@@ -694,6 +859,8 @@ WINAPK_GUEST_ABI int g_memfd_create(const char*, unsigned) {
         CloseHandle(h);
         return fail_crt();
     }
+    // Without MFD_ALLOW_SEALING (2) a memfd starts with F_SEAL_SEAL, as on Linux.
+    anon_register(fd, name, (flags & 2) ? 0 : 1);
     return fd;
 }
 
@@ -920,19 +1087,45 @@ WINAPK_GUEST_ABI int g_mkdirat(int dirfd, const char* path, unsigned mode) {
     return at_path(dirfd, path, &p) ? g_mkdir(p.c_str(), mode) : -1;
 }
 WINAPK_GUEST_ABI int g_rmdir(const char* path) { return _wrmdir(file_path(path).c_str()) < 0 ? fail_crt() : 0; }
+// A file's read-only attribute, the one bit of its mode Windows keeps (chmod): cleared so that an
+// unlink or a rename over it goes ahead, as on Linux, where only the directory's mode matters.
+// False when the file is not a read-only file (a directory's attribute means nothing here).
+bool without_read_only(const std::wstring& w) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_READONLY) || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return SetFileAttributesW(w.c_str(), a & ~FILE_ATTRIBUTE_READONLY) != 0;
+}
+void restore_read_only(const std::wstring& w) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(w.c_str(), a | FILE_ATTRIBUTE_READONLY);
+}
 WINAPK_GUEST_ABI int g_unlink(const char* path) {
     // POSIX unlinks an open file; Windows deletes one only when every open
     // handle shares delete access, and otherwise reports EBUSY
     // (ERROR_SHARING_VIOLATION) through set_errno_from_win32.
     const std::wstring w = file_path(path);
     if (DeleteFileW(w.c_str())) return 0;
-    set_errno_from_win32(GetLastError());
+    DWORD error = GetLastError();
+    // unlink(2) does not look at the file's own mode; DeleteFile refuses a read-only file (a chmod
+    // without owner-write). Its attribute is cleared for the delete, and put back if it still fails.
+    if (error == ERROR_ACCESS_DENIED && without_read_only(w)) {
+        if (DeleteFileW(w.c_str())) return 0;
+        error = GetLastError();
+        restore_read_only(w);
+    }
+    set_errno_from_win32(error);
     return -1;
 }
 WINAPK_GUEST_ABI int g_rename(const char* from, const char* to) {
     const std::wstring src = file_path(from), dst = file_path(to);
     if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
-    const DWORD error = GetLastError();
+    DWORD error = GetLastError();
+    // rename(2) replaces a read-only file as any other, which MoveFileEx refuses.
+    if (error == ERROR_ACCESS_DENIED && without_read_only(dst)) {
+        if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
+        error = GetLastError();
+        restore_read_only(dst);
+    }
     // rename(2) of a directory replaces an empty directory of the new name, and fails with
     // ENOTEMPTY on one that is not empty; MoveFileEx never replaces a directory.
     const DWORD sa = GetFileAttributesW(src.c_str()), da = GetFileAttributesW(dst.c_str());
@@ -998,13 +1191,71 @@ WINAPK_GUEST_ABI char* g_realpath(const char* path, char* out) {
     out[4095] = '\0';
     return out;
 }
-WINAPK_GUEST_ABI int g_chmod(const char*, unsigned) { return 0; }
-WINAPK_GUEST_ABI int g_fchmod(int, unsigned) { return 0; }
+// chmod: Windows keeps one bit of a file's mode, owner-write, as its read-only attribute (stat
+// reads it back: 0660, or 0440 without it). The rest is accepted and not kept, and so is a
+// directory's mode (the attribute does not stop writes into a directory). java.nio's posix view
+// and android.system.Os.chmod do the same (the java.base overlay's WinApkPosixFileAttributeView).
+int chmod_attributes(const std::wstring& w, unsigned mode) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    if (a & FILE_ATTRIBUTE_DIRECTORY) return 0;
+    const DWORD want = (mode & 0200) ? (a & ~FILE_ATTRIBUTE_READONLY) : (a | FILE_ATTRIBUTE_READONLY);
+    if (want != a && !SetFileAttributesW(w.c_str(), want ? want : FILE_ATTRIBUTE_NORMAL)) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_chmod(const char* path, unsigned mode) {
+    if (!path) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
+    return chmod_attributes(file_path(path), mode);
+}
+WINAPK_GUEST_ABI int g_fchmod(int fd, unsigned mode) {
+    if (fd_object(fd)) return 0;  // a pipe, socket or eventfd: its mode is its own
+    std::wstring w;
+    if (!fd_host_path(fd, &w)) return -1;
+    return chmod_attributes(w, mode);
+}
+WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int) {
+    std::string p;
+    if (!at_path(dirfd, path, &p)) return -1;
+    return g_chmod(p.c_str(), mode);
+}
 WINAPK_GUEST_ABI unsigned g_umask(unsigned) { return 022; }
 WINAPK_GUEST_ABI unsigned g_umask_chk(unsigned mode) { return g_umask(mode); }
-// Owners and modes are the app's own and stay so (chmod above): the *at and owner forms, which
-// went to the loader's missing-function stub and were logged as not implemented.
-WINAPK_GUEST_ABI int g_file_ok() { return 0; }
+// chown: an app's files are its own; to its own uid and gid (or -1, unchanged) a chown succeeds,
+// to anyone else it is EPERM, as for an app on a phone.
+int chown_ids(uint32_t uid, uint32_t gid) {
+    const uint32_t self = app_uid();
+    if ((uid != 0xffffffffu && uid != self) || (gid != 0xffffffffu && gid != self)) {
+        *guest_errno() = kEPERM;
+        return -1;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_chown(const char* path, uint32_t uid, uint32_t gid) {
+    if (!path) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
+    if (GetFileAttributesW(file_path(path).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    return chown_ids(uid, gid);
+}
+WINAPK_GUEST_ABI int g_fchown(int, uint32_t uid, uint32_t gid) { return chown_ids(uid, gid); }
+WINAPK_GUEST_ABI int g_fchownat(int dirfd, const char* path, uint32_t uid, uint32_t gid, int) {
+    std::string p;
+    if (!at_path(dirfd, path, &p)) return -1;
+    return g_chown(p.c_str(), uid, gid);
+}
 
 // utimensat, futimens, utimes and utime: a file's access and modification times. Missing, they
 // answered 0 and changed nothing: a download kept "now" for the server's date, and a cache that
@@ -1295,7 +1546,10 @@ WINAPK_GUEST_ABI int64_t g_fpathconf(int, int name) { return g_pathconf(nullptr,
 // (Flutter) resolves it at start: lstat64, S_ISLNK, readlink. With lstat
 // failing (no such file) the engine's error path copied a -1 byte count off
 // its stack and died (LocalSend). So lstat shows it as a link, readlink
-// answers the runtime's own executable, /proc/self/fd/<n> the descriptor's
+// answers what it is in an app's process, /system/bin/app_process64, a file
+// opening the link opens too (paths.cpp, process_image.h: DexProtector's loader
+// opens the target and reads its program headers; given the runtime's own
+// Windows path it found no ELF there), /proc/self/fd/<n> the descriptor's
 // file, and a path that is a Windows symbolic link or junction its target;
 // anything else is not a link (EINVAL), as on Linux.
 bool is_proc_self_exe(const char* path) {
@@ -1328,13 +1582,10 @@ std::wstring final_path_of_handle(HANDLE h) {
     // four characters gone a file on a share read back as "UNC\server\...", a relative path.
     return plain_path(std::wstring(buf, n));
 }
-// The link target as a host path, or empty with errno set.
+// The link target as a host path (/proc/self/exe's as the Android path it is), or empty
+// with errno set.
 std::wstring link_target(const char* path) {
-    if (is_proc_self_exe(path)) {
-        wchar_t exe[MAX_PATH];
-        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        return n ? std::wstring(exe, n) : std::wstring();
-    }
+    if (is_proc_self_exe(path)) return std::wstring(kAppProcessPath, kAppProcessPath + std::strlen(kAppProcessPath));
     if (const int fd = proc_self_fd(path); fd >= 0) {
         HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
         if (h == INVALID_HANDLE_VALUE) {
@@ -1944,7 +2195,7 @@ FILE* open_random_stream() {
 WINAPK_GUEST_ABI FILE* g_fopen(const char* path, const char* mode) {
     if (is_random_device(path)) return open_random_stream();
     if (is_proc_maps(path)) {
-        const int fd = open_temp_with(proc_maps_text());
+        const int fd = open_temp_with(is_proc_auxv(path) ? winapk::process_auxv() : proc_maps_text());
         if (fd < 0) return nullptr;
         FILE* f = _fdopen(fd, "rb");
         if (!f) {
@@ -2152,7 +2403,9 @@ WINAPK_GUEST_ABI int64_t g_getdelim(char** line, size_t* cap, int delim, void* f
         if (c == EOF) break;
         if (!*line || n + 2 > *cap) {
             const size_t grow = *cap ? *cap * 2 : 128;
-            char* p = static_cast<char*>(std::realloc(*line, grow));
+            char* p = static_cast<char*>(
+                guard_heap_on() ? guard_heap_realloc(*line, grow, 0)
+                                : std::realloc(*line, grow));
             if (!p) {
                 *guest_errno() = kENOMEM;
                 return -1;
@@ -2363,11 +2616,16 @@ WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 
 // libandroid's ASharedMemory: an anonymous file of `size` bytes to mmap (memfd_create above). Missing,
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
-// setProt only ever takes rights away from later mmaps, which nothing else here could make.
+// setProt takes rights away from the region's mask (AnonRegion above); adding one back is EINVAL.
 WINAPK_GUEST_ABI int g_ASharedMemory_create(const char* name, size_t size) {
-    const int fd = g_memfd_create(name, 0);
+    const int fd = g_memfd_create(name, 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
     if (fd < 0) return -1;
-    if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) return fd;
+    if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) {
+        // Its size is fixed: F_SEAL_GROW | F_SEAL_SHRINK, as libcutils' memfd regions (Android 16) have.
+        // Chrome takes a descriptor for a region only when it is ashmem's device or a memfd so sealed.
+        with_anon_region(fd, [](AnonRegion& r) { r.seals |= 0x4 | 0x2; });
+        return fd;
+    }
     const int e = *guest_errno();
     g_close(fd);
     return *guest_errno() = e, -1;
@@ -2376,7 +2634,13 @@ WINAPK_GUEST_ABI size_t g_ASharedMemory_getSize(int fd) {
     const int64_t size = _filelengthi64(fd);
     return size < 0 ? 0 : static_cast<size_t>(size);  // 0 is its answer for a descriptor that is not one
 }
-WINAPK_GUEST_ABI int g_ASharedMemory_setProt(int, int) { return 0; }
+WINAPK_GUEST_ABI int g_ASharedMemory_setProt(int fd, int prot) {
+    int err = 0;
+    if (!with_anon_region(fd, [&](AnonRegion& r) { err = anon_set_prot(r, prot); })) return 0;
+    if (!err) return 0;
+    *guest_errno() = err;
+    return -1;
+}
 
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimensat", g_utimensat),
@@ -2384,11 +2648,11 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimes", g_utimes),
     WINAPK_SHIM("utime", g_utime),
     WINAPK_SHIM("mkdtemp", g_mkdtemp),
-    WINAPK_SHIM("fchmodat", g_file_ok),
-    WINAPK_SHIM("chown", g_file_ok),
-    WINAPK_SHIM("fchown", g_file_ok),
-    WINAPK_SHIM("lchown", g_file_ok),
-    WINAPK_SHIM("fchownat", g_file_ok),
+    WINAPK_SHIM("fchmodat", g_fchmodat),
+    WINAPK_SHIM("chown", g_chown),
+    WINAPK_SHIM("fchown", g_fchown),
+    WINAPK_SHIM("lchown", g_chown),
+    WINAPK_SHIM("fchownat", g_fchownat),
     {"__sF", g_sF},
     {"stdin", &g_stdin_var},
     {"stdout", &g_stdout_var},
@@ -2616,6 +2880,7 @@ std::string proc_maps_file_text() { return proc_maps_text(); }
 
 size_t file_write(void* f, const char* data, size_t n) { return std::fwrite(data, 1, n, host_file(f)); }
 int64_t fd_write(int fd, const void* data, size_t n) { return g_write(fd, data, n); }
+bool host_path_of_fd(int fd, std::wstring* out) { return fd_host_path(fd, out); }
 void* host_stream(void* guest_file) { return host_file(guest_file); }
 void* guest_stdout() { return stdout; }
 void* guest_stderr() { return stderr; }
@@ -2634,6 +2899,9 @@ void set_app_code(const char* base_apk) {
     std::lock_guard<std::mutex> hold(bionic::g_code_lock);
     if (!bionic::g_code_mapped) bionic::g_base_apk = std::move(w);  // once mapped, the lines stay
 }
+
+bool is_proc_auxv_path(const char* path) { return bionic::is_proc_auxv(path); }
+int open_proc_auxv(bool arm64) { return bionic::open_temp_with(process_auxv(arm64)); }
 
 void* fts_open_with_stat(char* const* argv, int options, void* compar, FtsStatFill fill) {
     return bionic::fts_open_impl(argv, options, reinterpret_cast<bionic::GuestFtsCompar>(compar), fill);

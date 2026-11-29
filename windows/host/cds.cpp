@@ -115,8 +115,36 @@ struct State {
     std::vector<std::string> dump_opts;
     std::mutex lock;
     bool dump_started = false;
+    HANDLE dump_process = nullptr;  // the dump this process started, while it may still run
 };
 State g;
+
+// The job the dumps this process starts are in: they end with it. A dump outlived the app or install
+// that started it until Win.apk closed (end_background_work), and nothing of Win.apk may go on with
+// nothing on screen: a dump cut off is made again next time, from the start (drop_leftovers).
+HANDLE dump_job() {
+    static HANDLE job = [] {
+        HANDLE j = CreateJobObjectW(nullptr, nullptr);
+        if (!j) return j;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(j, JobObjectExtendedLimitInformation, &limit, sizeof limit)) {
+            CloseHandle(j);
+            return HANDLE(nullptr);
+        }
+        return j;
+    }();
+    return job;
+}
+
+// Whether a process of this id may still be running (one that cannot be opened is taken as running).
+bool process_alive(unsigned long pid) {
+    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!p) return GetLastError() == ERROR_ACCESS_DENIED;
+    const bool alive = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+    CloseHandle(p);
+    return alive;
+}
 
 std::vector<std::wstring> dump_args() {
     std::vector<std::wstring> a = {g.jsa.wstring(), g.java_exe.wstring(), g.shipped.wstring(), g.recorded.wstring(),
@@ -125,10 +153,9 @@ std::vector<std::wstring> dump_args() {
     return a;
 }
 
-// Starts the dump in a process of its own, so it outlives this one (an app
-// closed a second after its first frame still leaves an archive behind), at
-// below-normal priority, holding none of this process's handles (the run's
-// log pipe among them).
+// Starts the dump in a process of its own, at below-normal priority, holding none of this process's
+// handles (the run's log pipe among them), in dump_job: it ends with this process (an app closed, an
+// install done or cancelled), never after it.
 void spawn_dump() {
     std::lock_guard<std::mutex> hold(g.lock);
     if (!g.dump_owed || g.dump_started) return;
@@ -140,15 +167,31 @@ void spawn_dump() {
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
-    // Out of the launcher's job when it allows it, so closing the app does not end the dump.
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr,
-                       nullptr, &si, &pi) ||
-        CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi)) {
+    HANDLE job = dump_job();
+    if (!job) {
+        // Without the job the dump could outlive this process: none, rather than one nothing stops.
+        std::fprintf(stderr, "[win.apk] cds: no job to start the archive's dump in (error %lu); not made now\n",
+                     GetLastError());
+        std::fflush(stderr);
+        return;
+    }
+    const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED;
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi)) {
+        // In the job before it runs a line, so the java.exe it starts is in it too.
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            std::fprintf(stderr, "[win.apk] cds: the archive's dump could not join this process's job (error %lu); "
+                                 "not made now\n", GetLastError());
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            std::fflush(stderr);
+            return;
+        }
+        ResumeThread(pi.hThread);
         std::fprintf(stderr, "[win.apk] cds: making the framework archive in the background (pid %lu)\n",
                      pi.dwProcessId);
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        g.dump_process = pi.hProcess;
     } else {
         std::fprintf(stderr, "[win.apk] cds: cannot start the archive's dump (error %lu)\n", GetLastError());
     }
@@ -160,6 +203,9 @@ void spawn_dump() {
 // runner and 15 s under Wine; a start that maps the archive is worth the wait, one that waits
 // for a dump stuck behind a busy machine is not.
 constexpr DWORD kDumpWaitMs = 30000;
+// How long an install waits, once its own work is done, for the dump it started (cds_finish_install_dump):
+// the same bound as a start's. Past it the dump ends with the install, and the next one makes it.
+constexpr DWORD kInstallDumpWaitMs = kDumpWaitMs;
 // How long the dump's JVM may run before it is taken as stuck: ~20 times the slowest seen (Wine).
 constexpr DWORD kDumpRunMs = 5 * 60 * 1000;
 
@@ -183,11 +229,25 @@ bool wait_for_running_dump() {
 
 // After the first frame, the dump waits 10 s: an app is busiest right after it opens (its own
 // start-up work, the first screens), and a below-normal priority dump of ~3.5 s of four cores would
-// still take memory and cache from it; an app closed sooner dumps at exit (cds_before_exit).
+// still take memory and cache from it. It ends with the app: an app closed sooner makes none, and the
+// next start or install makes it.
 DWORD WINAPI dump_later(void*) {
     Sleep(10000);
     spawn_dump();
     return 0;
+}
+
+// Removes the working files of dumps and starts that were cut off (cds::leftover_pid): a merged list or a
+// .part of a dump that was ended, the classes recorded by a start that never got to its dump. A file of a
+// process still running (a start recording now) stays. About 300 KB each, and a close in the middle of
+// each start left one more: 29 files, 8 MB, in a folder no one reads.
+void drop_leftovers(const fs::path& dir) {
+    std::error_code ec;
+    const unsigned long self = GetCurrentProcessId();
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const unsigned long pid = cds::leftover_pid(it->path().filename().wstring());
+        if (pid && pid != self && !process_alive(pid)) remove_file(it->path());
+    }
 }
 
 // Removes the files of this graphics' other keys: an archive another Win.apk or JRE made
@@ -213,6 +273,7 @@ int run_dump(const std::vector<std::wstring>& a) {
         const DWORD w = WaitForSingleObject(one, 0);
         if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) return 0;  // another dump is at it
     }
+    drop_leftovers(dir);  // no other dump is at work now
     std::error_code ec;
     if (fs::exists(jsa, ec)) return 0;
     const fs::path fails = fs::path(jsa).replace_extension(L".fails");
@@ -451,7 +512,10 @@ void cds_vm_created(JavaVM* vm, JNIEnv* env) {
     if (!g.using_archive) return;
     std::error_code ec;
     if (sharing) {
-        if (!fs::exists(g.ok, ec)) write_text(g.ok, "mapped\n");
+        if (!fs::exists(g.ok, ec)) {
+            write_text(g.ok, "mapped\n");
+            drop_leftovers(g.dir);  // once per archive: what starts recording beside its dump left
+        }
         fs::remove(g.fails, ec);  // failures count in a row
         return;
     }
@@ -476,10 +540,6 @@ void cds_first_frame() {
     if (g.dump_owed) {
         if (HANDLE t = CreateThread(nullptr, 0, dump_later, nullptr, 0, nullptr)) CloseHandle(t);
     }
-}
-
-void cds_before_exit() {
-    if (g.dump_owed) spawn_dump();
 }
 
 int cds_prepare() {
@@ -508,6 +568,27 @@ void cds_dump_at_install() {
     g.recorded.clear();  // nothing recorded: the shipped list alone
     g.dump_owed = true;
     spawn_dump();
+}
+
+void cds_finish_install_dump() {
+    if (!g.dump_process) return;
+    if (WaitForSingleObject(g.dump_process, 0) == WAIT_TIMEOUT) {
+        // The launcher's install window says "Getting Win.apk ready" from this line (install_phase).
+        std::fprintf(stderr, "[win.apk] cds: the framework archive is still being made (once per Win.apk version); "
+                             "the install waits for it\n");
+        std::fflush(stderr);
+    }
+    const double t0 = startup_seconds();
+    const DWORD w = WaitForSingleObject(g.dump_process, kInstallDumpWaitMs);
+    std::error_code ec;
+    std::fprintf(stderr, "[win.apk] cds: the install's dump %s after %.1f s\n",
+                 w != WAIT_OBJECT_0       ? "did not end in time and ends with the install; made next time"
+                 : fs::exists(g.jsa, ec) ? "made the archive"
+                                         : "ended without an archive (dump.log says why)",
+                 startup_seconds() - t0);
+    std::fflush(stderr);
+    CloseHandle(g.dump_process);
+    g.dump_process = nullptr;
 }
 
 int cds_dump_main(int argc, wchar_t** argv) {

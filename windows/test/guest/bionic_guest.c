@@ -105,6 +105,7 @@ int putenv(char*);
 void* mmap(void*, size_t, int, int, int, long);
 int munmap(void*, size_t);
 int mprotect(void*, size_t, int);
+int getrlimit(int, void*);
 int madvise(void*, size_t, int);
 extern char** environ;
 long sysconf(int);
@@ -116,6 +117,54 @@ static int failures;
 static void check(const char* what, int ok, const char* got) {
     printf("  [%s] %s%s%s\n", ok ? "PASS" : "FAIL", what, got ? ": " : "", got ? got : "");
     if (!ok) ++failures;
+}
+
+// <fenv.h> on x86_64 (bionic's fenv_t is 32 bytes: the x87 environment and MXCSR) and bionic's
+// global stack protector guard, set from AT_RANDOM at start.
+typedef struct { unsigned char bytes[32]; } guest_fenv_t;
+int feclearexcept(int);
+int fetestexcept(int);
+int feraiseexcept(int);
+int fegetround(void);
+int fesetround(int);
+int fegetenv(guest_fenv_t*);
+int fesetenv(const guest_fenv_t*);
+int feholdexcept(guest_fenv_t*);
+int feupdateenv(const guest_fenv_t*);
+extern const guest_fenv_t __fe_dfl_env;
+extern unsigned long __stack_chk_guard;
+unsigned long getauxval(unsigned long);
+
+static void test_fenv_and_stack_guard(void) {
+    enum { kInvalid = 0x01, kDivByZero = 0x04, kInexact = 0x20, kAll = 0x3d, kDownward = 0x400,
+           kTowardZero = 0xc00 };
+    feclearexcept(kAll | 0x12);
+    volatile double zero = 0.0, one = 1.0;
+    volatile double inf = one / zero;
+    (void)inf;
+    check("1.0 / 0.0 raises FE_DIVBYZERO", fetestexcept(kAll) & kDivByZero, 0);
+    check("feclearexcept clears it", feclearexcept(kDivByZero) == 0 && !(fetestexcept(kAll) & kDivByZero), 0);
+    check("feraiseexcept sets FE_INVALID", feraiseexcept(kInvalid) == 0 && (fetestexcept(kInvalid) & kInvalid), 0);
+    guest_fenv_t env;
+    check("feholdexcept saves the flags and clears them",
+          feholdexcept(&env) == 0 && fetestexcept(kAll | 0x12) == 0, 0);
+    check("feupdateenv restores them", feupdateenv(&env) == 0 && (fetestexcept(kInvalid) & kInvalid), 0);
+    feclearexcept(kAll | 0x12);
+    check("fegetround is FE_TONEAREST", fegetround() == 0, 0);
+    volatile double three = 3.0;
+    check("fesetround(FE_DOWNWARD)", fesetround(kDownward) == 0 && fegetround() == kDownward, 0);
+    const double down = one / three;
+    fesetround(kTowardZero);
+    check("fesetround(FE_TOWARDZERO) rounds toward zero", fegetround() == kTowardZero && one / three == down, 0);
+    check("fesetround refuses a mode that is not one", fesetround(0x123) != 0 && fegetround() == kTowardZero, 0);
+    check("fesetenv(FE_DFL_ENV) is round to nearest again", fesetenv(&__fe_dfl_env) == 0 && fegetround() == 0, 0);
+    check("fegetenv", fegetenv(&env) == 0, 0);
+    (void)kInexact;
+    const unsigned long random = getauxval(25 /* AT_RANDOM */);
+    unsigned long first8 = 0;
+    if (random) memcpy(&first8, (const void*)random, sizeof first8);
+    check("__stack_chk_guard is AT_RANDOM's first 8 bytes, as bionic sets it",
+          random && __stack_chk_guard == first8 && __stack_chk_guard != 0, 0);
 }
 
 static void check_str(const char* what, const char* got, const char* want) {
@@ -298,6 +347,8 @@ struct __attribute__((packed)) epoll_event { unsigned events; unsigned long data
 int epoll_ctl(int, int, int, struct epoll_event*);
 int epoll_wait(int, struct epoll_event*, int, int);
 int fcntl(int, int, ...);
+int ioctl(int, int, ...);
+int dup(int);
 int usleep(unsigned);
 struct itimerspec { long interval_sec, interval_nsec, value_sec, value_nsec; };
 int timerfd_create(int, int);
@@ -323,6 +374,35 @@ static void test_malloc_usable_size(void) {
     check("malloc_usable_size of a posix_memalign(64) block", posix_memalign(&q, 64, 200) == 0 && q &&
               malloc_usable_size(q) >= 200, 0);
     free(q);
+}
+
+// select with sets sized by nfds, as libtnet (AliExpress) allocates them: the
+// shim reads and writes only the longs nfds covers, and a timeout empties them.
+struct guest_timeval { long tv_sec, tv_usec; };
+int select(int, void*, void*, void*, struct guest_timeval*);
+static void test_select_short_sets(void) {
+    int p[2];
+    if (pipe(p) != 0 || p[0] >= 64) {
+        check("select: a pipe below fd 64", 0, 0);
+        return;
+    }
+    unsigned long* set = malloc(16 * sizeof(unsigned long));
+    for (int i = 1; i < 16; ++i) set[i] = 0xa5a5a5a5a5a5a5a5UL;
+    set[0] = 1UL << p[0];
+    struct guest_timeval tv = {0, 10000};
+    check("select: an empty pipe times out", select(p[0] + 1, set, 0, 0, &tv) == 0, 0);
+    check("select: a timeout empties the set", set[0] == 0, 0);
+    write(p[1], "x", 1);
+    set[0] = 1UL << p[0];
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    check("select: the pipe is readable", select(p[0] + 1, set, 0, 0, &tv) == 1 && set[0] == 1UL << p[0], 0);
+    int untouched = 1;
+    for (int i = 1; i < 16; ++i) untouched &= set[i] == 0xa5a5a5a5a5a5a5a5UL;
+    check("select: nothing written past the longs nfds covers", untouched, 0);
+    free(set);
+    close(p[0]);
+    close(p[1]);
 }
 
 static void test_event_fds(void) {
@@ -1440,9 +1520,11 @@ static void test_signal_delivery(void) {
 // ---- signals that end a wait -----------------------------------------------------------
 // A thread asleep in the shim takes a signal another thread sends it as a Linux thread takes one
 // in a system call: the wait ends, the handler runs on that thread, and the call fails with EINTR
-// (sem_wait, the futex call without SA_RESTART, nanosleep whatever SA_RESTART says) or waits on
-// (SA_RESTART). Boehm's collector (il2cpp, Mono) stops the world this way: pthread_kill to every
-// thread, many of them blocked, and a wait for each handler's answer.
+// (sem_wait, the futex call without SA_RESTART, nanosleep whatever SA_RESTART says, poll and
+// epoll_wait) or waits on (SA_RESTART; a condition variable, whose caller's loop waits again after
+// a spurious wake). Boehm's collector (il2cpp, Mono) stops the world this way: pthread_kill to every
+// thread, many of them blocked, and a wait for each handler's answer; a sampling profiler's tgkill
+// (Chromium's stack copier) waits for the sampled thread's handler too.
 typedef struct { unsigned count; int reserved[3]; } sem_t;
 int sem_init(sem_t*, int, unsigned);
 int sem_wait(sem_t*);
@@ -1450,9 +1532,14 @@ int sem_post(sem_t*);
 int sem_destroy(sem_t*);
 #define SA_RESTART 0x10000000
 
+enum { kWaitSem, kWaitFutex, kWaitNanosleep, kWaitCond, kWaitPoll, kWaitEpoll };
 static sem_t g_wait_sem;
-static volatile int g_wait_kind, g_wait_rc, g_wait_errno, g_wait_hits, g_wait_done, g_wait_handler_tid, g_waiter_tid;
+static volatile int g_wait_kind, g_wait_rc, g_wait_errno, g_wait_hits, g_wait_done, g_wait_handler_tid, g_waiter_tid,
+    g_wait_release, g_wait_cond_waits;
 static volatile unsigned g_wait_word;
+static pthread_mutex_t g_wait_mu;
+static pthread_cond_t g_wait_cv;
+static int g_wait_fd, g_wait_epoll;
 static void on_wait_signal(int sig) {
     (void)sig;
     g_wait_handler_tid = gettid();
@@ -1461,13 +1548,27 @@ static void on_wait_signal(int sig) {
 static void* blocked_waiter(void* arg) {
     (void)arg;
     g_waiter_tid = gettid();
-    if (g_wait_kind == 0) {
+    if (g_wait_kind == kWaitSem) {
         g_wait_rc = sem_wait(&g_wait_sem);
-    } else if (g_wait_kind == 1) {
+    } else if (g_wait_kind == kWaitFutex) {
         g_wait_rc = (int)syscall(202, &g_wait_word, 128, 0, 0);  // FUTEX_WAIT_PRIVATE while the word is 0
-    } else {
+    } else if (g_wait_kind == kWaitNanosleep) {
         struct timespec t = {30, 0}, rem;
         g_wait_rc = nanosleep(&t, &rem);
+    } else if (g_wait_kind == kWaitCond) {
+        pthread_mutex_lock(&g_wait_mu);
+        g_wait_rc = 0;
+        while (!g_wait_release && g_wait_rc == 0) {
+            ++g_wait_cond_waits;
+            g_wait_rc = pthread_cond_wait(&g_wait_cv, &g_wait_mu);
+        }
+        pthread_mutex_unlock(&g_wait_mu);
+    } else if (g_wait_kind == kWaitPoll) {
+        struct pollfd p = {g_wait_fd, 1, 0};
+        g_wait_rc = poll(&p, 1, 30000);
+    } else {
+        struct epoll_event ev;
+        g_wait_rc = epoll_wait(g_wait_epoll, &ev, 1, 30000);
     }
     g_wait_errno = *__errno();
     g_wait_done = 1;
@@ -1477,15 +1578,32 @@ static int wait_for_flag(volatile int* flag, int want, int ms) {
     for (int i = 0; i < ms && *flag != want; ++i) usleep(1000);
     return *flag == want;
 }
+// Lets a waiter of any kind go.
+static void release_waiter(void) {
+    sem_post(&g_wait_sem);
+    g_wait_word = 1;
+    syscall(202, &g_wait_word, 129, 1);  // FUTEX_WAKE_PRIVATE
+    pthread_mutex_lock(&g_wait_mu);
+    g_wait_release = 1;
+    pthread_cond_signal(&g_wait_cv);
+    pthread_mutex_unlock(&g_wait_mu);
+    unsigned long long one = 1;
+    write(g_wait_fd, &one, sizeof one);  // poll's and epoll_wait's eventfd
+}
 // Starts a waiter of `kind`, lets it fall asleep, signals it and reports what came of it.
 static void signal_blocked(int kind, int flags, const char* what) {
     struct guest_sigaction sa = {flags, 0, (void*)on_wait_signal, 0, 0};
     sigaction(10, &sa, 0);
     g_wait_kind = kind;
     g_wait_rc = 99;
-    g_wait_errno = g_wait_hits = g_wait_done = g_wait_handler_tid = g_waiter_tid = 0;
+    g_wait_errno = g_wait_hits = g_wait_done = g_wait_handler_tid = g_waiter_tid = g_wait_release = 0;
+    g_wait_cond_waits = 0;
     g_wait_word = 0;
     sem_init(&g_wait_sem, 0, 0);
+    g_wait_fd = eventfd(0, 0);
+    g_wait_epoll = epoll_create1(0);
+    struct epoll_event in = {1 /* EPOLLIN */, 0};
+    epoll_ctl(g_wait_epoll, 1 /* EPOLL_CTL_ADD */, g_wait_fd, &in);
     pthread_t w;
     pthread_create(&w, 0, blocked_waiter, 0);
     while (!g_waiter_tid) sched_yield();
@@ -1493,11 +1611,12 @@ static void signal_blocked(int kind, int flags, const char* what) {
     const int rc = pthread_kill(w, 10);
     const int hit = wait_for_flag(&g_wait_hits, 1, 3000);
     char detail[128];
-    // SA_RESTART restarts a wait, never a sleep: Linux's nanosleep ends with EINTR either way.
-    if ((flags & SA_RESTART) && kind != 2) {
+    // SA_RESTART restarts a wait, never a sleep or a poll: Linux's nanosleep, poll and epoll_wait end with
+    // EINTR either way. A condition variable's caller waits again whatever the flags.
+    if (((flags & SA_RESTART) && kind <= kWaitFutex) || kind == kWaitCond) {
         usleep(50000);
         const int still_waiting = !g_wait_done;
-        sem_post(&g_wait_sem);
+        release_waiter();
         wait_for_flag(&g_wait_done, 1, 3000);
         snprintf(detail, sizeof detail, "rc %d, hits %d, waited on %d, then %d", rc, g_wait_hits, still_waiting,
                  g_wait_rc);
@@ -1511,19 +1630,22 @@ static void signal_blocked(int kind, int flags, const char* what) {
                   g_wait_errno == 4,
               detail);
     }
-    if (!g_wait_done) {  // let it go, whatever happened
-        sem_post(&g_wait_sem);
-        g_wait_word = 1;
-        syscall(202, &g_wait_word, 129, 1);  // FUTEX_WAKE_PRIVATE
-    }
+    if (!g_wait_done) release_waiter();  // let it go, whatever happened
     pthread_join(w, 0);
     sem_destroy(&g_wait_sem);
+    close(g_wait_epoll);
+    close(g_wait_fd);
 }
 static void test_signal_ends_wait(void) {
-    signal_blocked(0, 0, "a thread blocked in sem_wait runs the handler and sem_wait fails with EINTR");
-    signal_blocked(0, SA_RESTART, "with SA_RESTART the handler runs and sem_wait waits on for its post");
-    signal_blocked(1, 0, "a thread blocked in the futex call runs the handler and the call fails with EINTR");
-    signal_blocked(2, SA_RESTART, "a thread in nanosleep runs the handler and the sleep ends with EINTR");
+    signal_blocked(kWaitSem, 0, "a thread blocked in sem_wait runs the handler and sem_wait fails with EINTR");
+    signal_blocked(kWaitSem, SA_RESTART, "with SA_RESTART the handler runs and sem_wait waits on for its post");
+    signal_blocked(kWaitFutex, 0, "a thread blocked in the futex call runs the handler and the call fails with EINTR");
+    signal_blocked(kWaitNanosleep, SA_RESTART, "a thread in nanosleep runs the handler and the sleep ends with EINTR");
+    signal_blocked(kWaitCond, SA_RESTART,
+                   "a thread in pthread_cond_wait runs the handler and waits on for its signal (a spurious wake "
+                   "at most)");
+    signal_blocked(kWaitPoll, SA_RESTART, "a thread in poll runs the handler and poll fails with EINTR");
+    signal_blocked(kWaitEpoll, SA_RESTART, "a thread in epoll_wait runs the handler and it fails with EINTR");
     struct guest_sigaction dfl = {0, 0, 0, 0, 0};
     sigaction(10, &dfl, 0);
 }
@@ -1948,6 +2070,8 @@ void* gethostbyname2(const char*, int);
 int* __get_h_errno(void);
 int ASharedMemory_create(const char*, size_t);
 size_t ASharedMemory_getSize(int);
+int ASharedMemory_setProt(int, int);
+int memfd_create(const char*, unsigned);
 
 static int only_txt(const struct dirent* e) {
     const size_t n = strlen(e->d_name);
@@ -1991,6 +2115,59 @@ static void test_flock(const char* dir) {
                                                                   flock(b, 2 | 4) == 0,
           0);
     close(b);
+}
+
+// A file's mode and owner, as Windows can keep them: owner-write is the read-only attribute
+// (chmod, fchmod, fchmodat), stat reads 0660 or 0440 back and the app's uid as owner, a chown
+// to anyone else is EPERM, and unlink and rename take a read-only file as any other (Linux looks
+// only at the directory). java.nio's posix view gives the same (PosixFileAttributesTest.java).
+int chmod(const char*, unsigned);
+int fchmod(int, unsigned);
+int fchmodat(int, const char*, unsigned, int);
+int chown(const char*, unsigned, unsigned);
+int fchown(int, unsigned, unsigned);
+int rename(const char*, const char*);
+unsigned getuid(void);
+unsigned getgid(void);
+static void test_file_modes(const char* dir) {
+    char path[512], other[512];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/mode_a.txt", dir);
+    snprintf(other, sizeof other, "%s/mode_b.txt", dir);
+    unlink(path);
+    unlink(other);
+    int fd = open(path, 0x41 | 0x200, 0644);  // O_WRONLY | O_CREAT | O_TRUNC
+    check("a file to chmod is created", fd >= 0, why(fd >= 0));
+    if (fd < 0) return;
+    write(fd, "abc", 3);
+    check("a new file is 0100660, owned by the app's uid",
+          stat(path, &st) == 0 && st.mode == 0100660 && st.uid == getuid() && st.gid == getgid(), 0);
+    check("chmod 0644 keeps it writable", chmod(path, 0644) == 0 && stat(path, &st) == 0 && st.mode == 0100660, 0);
+    check("chmod 0444 makes it read-only: 0100440", chmod(path, 0444) == 0 && stat(path, &st) == 0 && st.mode == 0100440, 0);
+    int ro = open(path, 0x1, 0);  // O_WRONLY
+    check("a read-only file does not open for writing: EACCES", ro == -1 && *__errno() == 13, 0);
+    if (ro >= 0) close(ro);
+    check("fchmod 0600 makes it writable again", fchmod(fd, 0600) == 0 && stat(path, &st) == 0 && st.mode == 0100660, 0);
+    check("fchmodat 0400 makes it read-only", fchmodat(-100, path, 0400, 0) == 0 && stat(path, &st) == 0 && st.mode == 0100440, 0);
+    close(fd);
+    check("chown to the app's own uid succeeds", chown(path, getuid(), getgid()) == 0 && chown(path, -1, -1) == 0, 0);
+    check("chown to another uid: EPERM", chown(path, 0, 0) == -1 && *__errno() == 1, 0);
+    check("chown of a missing file: ENOENT", chown(other, getuid(), -1) == -1 && *__errno() == 2, 0);
+    check("chmod of a missing file: ENOENT", chmod(other, 0644) == -1 && *__errno() == 2, 0);
+    check("a directory's chmod is accepted and it stays 040771",
+          chmod(dir, 0500) == 0 && stat(dir, &st) == 0 && st.mode == 040771, 0);
+
+    // rename onto a read-only file replaces it, and unlink deletes one.
+    fd = open(other, 0x41 | 0x200, 0644);
+    if (fd >= 0) {
+        write(fd, "new", 3);
+        close(fd);
+    }
+    check("rename onto a read-only file replaces it", rename(other, path) == 0, 0);
+    check("the replaced file is the new one (writable)", stat(path, &st) == 0 && st.size == 3 && st.mode == 0100660, 0);
+    chmod(path, 0444);
+    check("unlink deletes a read-only file", unlink(path) == 0 && stat(path, &st) == -1 && *__errno() == 2,
+          why(stat(path, &st) == -1));
 }
 
 static void test_missing_forms(const char* dir) {
@@ -2245,7 +2422,76 @@ static void test_missing_forms(const char* dir) {
     check("ASharedMemory_create gives a region of the size asked, to map",
           fd > 2 && ASharedMemory_getSize(fd) == 8192 && shared != (char*)-1 && (shared[8191] = 'm') == 'm', 0);
     if (shared != (char*)-1) munmap(shared, 8192);
+    // The ashmem driver's answers for the region (Chrome's SharedMemoryRegionGetProtectionFlags): its
+    // protection mask, which ASharedMemory_setProt and ASHMEM_SET_PROT_MASK only narrow, its size,
+    // pinning; a dup'd descriptor is the same region. A plain file is no region: ENOTTY.
+    {
+        const int dup_fd = fd > 2 ? dup(fd) : -1;
+        const int seals0 = fd > 2 ? fcntl(fd, 1034) : -1;                   // F_GET_SEALS
+        const int prot0 = fd > 2 ? ioctl(fd, 0x7706, 0) : -1;               // ASHMEM_GET_PROT_MASK
+        const int size = fd > 2 ? ioctl(fd, 0x7704, 0) : -1;                // ASHMEM_GET_SIZE
+        const int narrowed = fd > 2 ? ASharedMemory_setProt(fd, 1) : -1;    // PROT_READ
+        const int prot1 = dup_fd > 2 ? ioctl(dup_fd, 0x7706, 0) : -1;
+        const int seals1 = dup_fd > 2 ? fcntl(dup_fd, 1034) : -1;
+        const int widen = fd > 2 ? ioctl(fd, 0x40087705, (void*)3) : 0;    // ASHMEM_SET_PROT_MASK, rw
+        const int widen_errno = *__errno();
+        const int unpin = fd > 2 ? ioctl(fd, 0x40087708, 0) : -1;           // ASHMEM_UNPIN
+        check("an ASharedMemory region answers ashmem's protection mask, narrowed only, and its size",
+              prot0 == 7 && size == 8192 && narrowed == 0 && prot1 == 1 && widen == -1 && widen_errno == 22 &&
+              unpin == 0, 0);
+        // F_SEAL_GROW | F_SEAL_SHRINK, as Android 16's memfd regions; read-only adds F_SEAL_FUTURE_WRITE.
+        check("an ASharedMemory region is a memfd sealed to its size, F_SEAL_FUTURE_WRITE once read-only",
+              seals0 == 6 && seals1 == 0x16, 0);
+        if (dup_fd > 2) close(dup_fd);
+        char plain_path[1024];
+        snprintf(plain_path, sizeof plain_path, "%s/not_ashmem.bin", dir);
+        const int plain = open(plain_path, 0102, 0600);                      // O_RDWR | O_CREAT
+        check("ashmem's requests on a plain file: ENOTTY",
+              plain >= 0 && ioctl(plain, 0x7706, 0) == -1 && *__errno() == 25 &&
+              fcntl(plain, 1034) == -1 && *__errno() == 22, 0);
+        if (plain >= 0) close(plain);
+        unlink(plain_path);
+    }
+    // memfd's seals: F_SEAL_SEAL without MFD_ALLOW_SEALING; F_SEAL_FUTURE_WRITE takes write away.
+    {
+        const int sealed = memfd_create("sealed", 0);
+        const int open_fd = memfd_create("sealable", 2);                     // MFD_ALLOW_SEALING
+        check("a memfd without MFD_ALLOW_SEALING is sealed against seals",
+              sealed >= 0 && fcntl(sealed, 1034) == 1 && fcntl(sealed, 1033, 0x10) == -1 && *__errno() == 1, 0);
+        check("F_SEAL_FUTURE_WRITE on a sealable memfd: in its seals, and write gone from its mask",
+              open_fd >= 0 && fcntl(open_fd, 1034) == 0 && fcntl(open_fd, 1033, 0x10) == 0 &&
+              fcntl(open_fd, 1034) == 0x10 && ioctl(open_fd, 0x7706, 0) == 5, 0);
+        if (sealed >= 0) close(sealed);
+        if (open_fd >= 0) close(open_fd);
+    }
+    // F_GETFL answers the access mode a file was opened with (Chrome's mojo ReadOnlyFile CHECKs
+    // (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY for a file it sends).
+    {
+        char mode_path[1024];
+        snprintf(mode_path, sizeof mode_path, "%s/access_mode.bin", dir);
+        const int rw = open(mode_path, 0102, 0600);                         // O_RDWR | O_CREAT
+        const int ro = open(mode_path, 0);                                  // O_RDONLY
+        const int wo = open(mode_path, 01);                                 // O_WRONLY
+        check("F_GETFL: O_RDONLY, O_WRONLY and O_RDWR as the file was opened",
+              rw >= 0 && ro >= 0 && wo >= 0 && (fcntl(ro, 3) & 3) == 0 && (fcntl(wo, 3) & 3) == 1 &&
+              (fcntl(rw, 3) & 3) == 2, 0);
+        if (rw >= 0) close(rw);
+        if (ro >= 0) close(ro);
+        if (wo >= 0) close(wo);
+        unlink(mode_path);
+    }
     if (fd > 2) close(fd);
+    // A call the kernel writes its answer for fails with EFAULT on memory the process cannot write
+    // (Chrome's AssertMemoryIsReadOnly: getrlimit into a read-only page, then CHECK(errno == EFAULT)).
+    {
+        unsigned long long* page = mmap(0, 4096, 3, 0x22, -1, 0);           // MAP_PRIVATE | MAP_ANONYMOUS
+        const int ro = page != (void*)-1 && mprotect(page, 4096, 1) == 0 ? getrlimit(6, page) : 0;
+        const int ro_errno = *__errno();
+        const int rw = page != (void*)-1 && mprotect(page, 4096, 3) == 0 ? getrlimit(7, page) : -1;
+        check("getrlimit into a read-only page: EFAULT, not a crash; into a writable one: the limit",
+              ro == -1 && ro_errno == 14 && rw == 0 && page[0] == 8192, 0);
+        if (page != (void*)-1) munmap(page, 4096);
+    }
 
     check_str("nl_langinfo(CODESET)", nl_langinfo(1), "UTF-8");
     struct sysinfo si;
@@ -2405,6 +2651,7 @@ static void test_popular_imports(const char* dir) {
           ptrace(0, 0, 0, 0) == -1 && *__errno() == 13 && ptrace(0, 0, 0, 0) == -1 && *__errno() == 13, 0);
     check("ptrace(PTRACE_PEEKDATA) of no tracee: ESRCH", ptrace(2, 12345, 0, 0) == -1 && *__errno() == 3, 0);
     check("ptrace(PTRACE_ATTACH) to itself: EPERM", ptrace(16, getpid(), 0, 0) == -1 && *__errno() == 1, 0);
+    snprintf(b, sizeof b, "%s/times.bin", dir);
     check("fchmodat is accepted", fchmodat(-100, b, 0600, 0) == 0, 0);
     syslog(3, "%s", "to nowhere");
     check("__android_log_buf_write / _print log a line",
@@ -2477,6 +2724,7 @@ EXPORT int bionic_test(const char* dir) {
     test_locale_and_syscall();
     test_malloc_usable_size();
     test_event_fds();
+    test_select_short_sets();
     test_sockets();
     test_network();
     test_looper();
@@ -2491,7 +2739,9 @@ EXPORT int bionic_test(const char* dir) {
     test_signal_ends_wait();
     test_sweep_gaps(dir);
     test_missing_forms(dir);
+    test_file_modes(dir);
     test_flock(dir);
     test_popular_imports(dir);
+    test_fenv_and_stack_guard();
     return failures;
 }

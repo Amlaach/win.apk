@@ -157,6 +157,21 @@ public final class Boot {
      *  ("Android-changed: Handle java.io.tmpdir changes"). So an app's
      *  File.createTempFile(prefix, suffix) still lands in the host temp dir; code
      *  that reads System.getProperty("java.io.tmpdir") itself sees the cache dir. */
+    /** Win.apk: the app's uid, Process.myUid(), as one identity for every layer, as on a
+     *  device: the guest shim's getuid and the owner of the app's files in its stat
+     *  (NativeCocoa.setAppUid), and the java.base overlay's (java.nio's posix view, and
+     *  WinApkExec's --uid for an Android program the app starts). */
+    private static void shareAppUid() {
+        if (System.getProperty("winapk.android.root") == null) return;
+        int uid = android.os.Process.myUid();
+        System.setProperty("winapk.app.uid", Integer.toString(uid));
+        try {
+            NativeCocoa.setAppUid(uid);
+        } catch (UnsatisfiedLinkError unbound) {
+            // a host without the guest shim
+        }
+    }
+
     /** Win.apk: /data/user/0/&lt;package&gt; once the host maps it to `hostDir`;
      *  `hostDir` itself on a host without Android paths. */
     private static File winApkAppDataDir(String packageName, File hostDir) {
@@ -1074,6 +1089,7 @@ public final class Boot {
         sManifest = manifest;
         // This package's app uid (per package when the broker is on; AppUids).
         AppUids.setSelf(manifest.packageName, manifest.sharedUserId);
+        shareAppUid();
         bootClock("manifest parsed");
         if (manifest.launchableActivity == null) {
             // A SERVICE HOST launches no activity (the broker started it to
@@ -1976,6 +1992,9 @@ public final class Boot {
         if (start.launch != null) {
             start.first = first;
             start.firstSender = firstSender;
+            // The task as system_server would keep it across this process's end: in the app's run
+            // files (apps\<name>\), which are the system's, not under the data the app sees.
+            if (appDir != null && !appDir.isEmpty()) start.savedTask = new File(appDir, "task-state.parcel");
         }
         final Intent laterUrlFinal = start.launch != null ? laterUrl : null;
         start.providers = appProviders(manifest, pm, ai, resources);
@@ -2322,6 +2341,14 @@ public final class Boot {
      *  process, now, whatever thread threw. Through the host's exit (its end-of-run lines, no
      *  Java shutdown, as SIGKILL runs none); halt if there is no host. */
     private static void crashExit() {
+        // handleApplicationCrash's part of the system's side first: the crashed top is not kept for
+        // the app's next process (AppHost.processCrashed).
+        try {
+            com.macapk.loader.app.AppHost h = com.macapk.loader.app.AppHost.get();
+            if (h != null && h.started()) h.processCrashed();
+        } catch (Throwable ignored) {
+            // the crash ends the process whatever happens here
+        }
         try {
             NativeCocoa.exitProcess(CRASH_EXIT, null);
         } catch (Throwable ignored) {
@@ -2778,8 +2805,10 @@ public final class Boot {
      *  there is no <provider> element to parse here, since no APK ever
      *  declares android:authorities="media" itself.
      *
-     *  Currently backs exactly one authority ("media" ->
-     *  android.provider.MediaStoreProvider). Wrapped in the same
+     *  Backs "media" (android.provider.MediaStoreProvider), the documents
+     *  the user picks (HostDocumentsProvider), "com.android.contacts" and
+     *  "call_log" (ContactsProvider, CallLogProvider) and, with Google
+     *  services, gservices. Wrapped in the same
      *  single try/catch-per-provider tolerance as
      *  appProviders so a failure here degrades to "no media
      *  index" rather than blocking app boot. App-agnostic: gated on
@@ -2812,6 +2841,13 @@ public final class Boot {
             dinfo.grantUriPermissions = true;
             docs.attachInfo(application, dinfo);   // runs onCreate
             android.content.ContentProviderRegistry.register(dinfo.authority, docs);
+            // The contacts and call log providers (com.android.contacts, call_log), over the
+            // database every app's process shares; an app serving either authority itself keeps it.
+            try {
+                ContactsProvider.install(application);
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "contacts providers failed: " + t + " -- continuing");
+            }
             // Google Services Framework's gservices settings, answered from
             // the device's real checkin (see GservicesProvider's header). App
             // providers are already installed, so a hosted package that serves

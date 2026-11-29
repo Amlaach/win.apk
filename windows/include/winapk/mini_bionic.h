@@ -44,6 +44,13 @@ void guest_signals_install();
 // Called where a thread first runs guest code.
 void guest_signal_altstack_for_current_thread();
 
+// /proc/self/auxv (or /proc/thread-self/auxv, /proc/<pid>/auxv) for a caller
+// that is not x86_64 code: whether `path` names it, and a descriptor of the
+// vector an arm64 caller is given (winapk::process_auxv(true)), -1 with the
+// guest's errno set. The shim's own open and fopen give x86_64's.
+bool is_proc_auxv_path(const char* path);
+int open_proc_auxv(bool arm64);
+
 // fts_open for a caller whose struct stat is not x86_64's (an arm64 library):
 // `fill` writes each entry's fts_statp from the shim's x86_64 stat. `compar`
 // is the caller's comparator, callable as a System V function.
@@ -75,6 +82,10 @@ void set_system_fonts_dir(const char* dir);
 // The running app: /data/user/0/<package> and /data/data/<package> are
 // `host_dir`, its data directory (UTF-8).
 void set_app_data(const char* package, const char* host_dir);
+// The running app's uid, android.os.Process.myUid() (Boot gives it once the manifest is read;
+// --exec passes the spawner's): getuid and getgid, the owner and group stat gives the app's
+// files, kill's sender. AID_APP_START (10000) until then.
+void set_app_uid(uint32_t uid);
 // The running app's installed base.apk (UTF-8 host path, under the android
 // root): it and its split_*.apk beside it are mapped read-only at the first
 // read of /proc/self/maps and listed there by their /data/app/... paths, as

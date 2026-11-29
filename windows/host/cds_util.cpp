@@ -234,6 +234,32 @@ bool stale_archive_file(const std::wstring& name, const std::wstring& stem) {
     return true;
 }
 
+unsigned long leftover_pid(const std::wstring& name) {
+    const std::wstring prefix = L"framework-";
+    if (name.compare(0, prefix.size(), prefix) != 0) return 0;
+    size_t end = std::wstring::npos;
+    for (const wchar_t* suffix : {L".merged.classlist", L".classlist", L".part"}) {
+        const size_t n = std::wcslen(suffix);
+        if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) {
+            end = name.size() - n;
+            break;
+        }
+    }
+    if (end == std::wstring::npos) return 0;
+    const size_t dot = name.rfind(L'.', end - 1);
+    // framework-<graphics>-<key>, with no dot of its own, then .<pid>.
+    if (dot == std::wstring::npos || dot <= prefix.size() || dot + 1 == end ||
+        name.find(L'.') != dot)
+        return 0;
+    unsigned long long pid = 0;
+    for (size_t i = dot + 1; i < end; ++i) {
+        if (name[i] < L'0' || name[i] > L'9') return 0;
+        pid = pid * 10 + static_cast<unsigned>(name[i] - L'0');
+        if (pid > 0xFFFFFFFFull) return 0;
+    }
+    return static_cast<unsigned long>(pid);
+}
+
 std::string merge_classlists(const std::vector<std::string>& lists) {
     std::string out;
     std::unordered_set<std::string> seen;

@@ -222,8 +222,12 @@ EGLSurface create_window_surface(EGLDisplay dpy, EGLConfig config, const void* w
         std::fprintf(stderr, "[win.apk] GL: the app's window surface (%dx%d) failed (0x%x)\n", w, h, eglGetError());
         return s;
     }
-    std::fprintf(stderr, "[win.apk] GL: the app's window surface is a %dx%d pbuffer, showing %dx%d\n", side, side, w,
-                 h);
+    const bool texture = native_window_is_texture(window);
+    std::fprintf(stderr, "[win.apk] GL: the app's window surface is a %dx%d pbuffer, showing %dx%d%s\n", side, side, w,
+                 h, texture ? " (a SurfaceTexture's window: its frames go to the stream)" : "");
+    // The surface holds its window, as Android's EGL surface does (a SurfaceTexture's window lets
+    // its stream go when nothing holds it).
+    native_window_acquire(window);
     std::lock_guard<std::mutex> hold(g_lock);
     g_window_surfaces[s] = WindowSurface{window, config, s, side};
     return s;
@@ -245,14 +249,17 @@ WINAPK_GUEST_ABI EGLSurface guest_eglCreatePlatformWindowSurfaceEXT(EGLDisplay d
 }
 
 WINAPK_GUEST_ABI EGLBoolean guest_eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
+    const void* window = nullptr;
     {
         std::lock_guard<std::mutex> hold(g_lock);
         auto it = g_window_surfaces.find(surface);
         if (it != g_window_surfaces.end()) {
             if (it->second.real != surface) eglDestroySurface(dpy, it->second.real);
+            if (!it->second.fixed) window = it->second.window;
             g_window_surfaces.erase(it);
         }
     }
+    if (window) native_window_release(window);
     return eglDestroySurface(dpy, surface);
 }
 
@@ -344,10 +351,21 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     using clock = std::chrono::steady_clock;
     thread_local std::vector<uint32_t> argb;
     thread_local long long frames = 0, read_ns = 0, present_ns = 0;
+    // A SurfaceTexture's window queues the frame on its stream, alpha and all (a TextureView draws
+    // it over the views under it); the screen's is the guest layer.
+    const bool texture = native_window_is_texture(ws.window);
     const auto t0 = clock::now();
-    gl_read_current(&argb, w, h);
+    if (texture) {
+        gl_read_current_with_alpha(&argb, w, h);
+    } else {
+        gl_read_current(&argb, w, h);
+    }
     const auto t1 = clock::now();
-    guest_frame_present(argb.data(), w, h);
+    if (texture) {
+        native_window_texture_frame(ws.window, argb.data(), w, h);
+    } else {
+        guest_frame_present(argb.data(), w, h);
+    }
     const auto t2 = clock::now();
     read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
     present_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count();
@@ -580,7 +598,10 @@ void surface_view_window_destroyed(void* surface) {
 
 bool guest_window_surface_held() {
     std::lock_guard<std::mutex> hold(g_lock);
-    return !g_window_surfaces.empty();
+    for (const auto& [handle, ws] : g_window_surfaces) {
+        if (!native_window_is_texture(ws.window)) return true;  // a SurfaceTexture's is not on the screen
+    }
+    return false;
 }
 
 void* guest_gl_resolve(const char* name) {

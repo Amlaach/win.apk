@@ -653,7 +653,18 @@ final class WinNTFileSystem extends FileSystem {
     @Override
     public boolean delete(File f) {
         try {
-            return delete0(host(f));
+            File h = host(f);
+            if (delete0(h)) return true;
+            // Win.apk: unlink(2) does not look at the file's own mode, and DeleteFile refuses a
+            // read-only file (File.setReadOnly, or a chmod without owner-write: the java.base
+            // overlay's sun.nio.fs.WinApkPosixFileAttributeView). Its read-only attribute is
+            // cleared and the delete tried again; when that fails too it is put back.
+            int ba = getBooleanAttributes(f);
+            if ((ba & BA_EXISTS) == 0 || (ba & BA_DIRECTORY) != 0 || checkAccess(f, ACCESS_WRITE)) return false;
+            if (!setPermission0(h, ACCESS_WRITE, true, false)) return false;
+            if (delete0(h)) return true;
+            setReadOnly0(h);
+            return false;
         } finally {
         }
     }

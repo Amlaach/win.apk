@@ -266,6 +266,9 @@ public final class NativeCocoa {
     /** Win.apk: the app's package and its data directory on the host, which
      *  /data/user/0/&lt;package&gt; then names for native code and java.io/java.nio. */
     public static native void setAppData(String packageName, String hostDataDir);
+    /** Win.apk: the app's uid (Process.myUid()) for the guest shim's getuid and the
+     *  owner its stat gives the app's files. */
+    public static native void setAppUid(int uid);
     /** The bionic shim's synthesized host file for a /proc path, or null.
      *  Installed into java.io.FileReader by Boot so Java /proc reads match
      *  native ones. */

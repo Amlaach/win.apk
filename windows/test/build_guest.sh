@@ -76,6 +76,9 @@ link_lib INTERPOSE libwinapk_link_interpose
 link_lib USER libwinapk_link_user -L"$LINK" -L"$STUBS" -lwinapk_link_interpose -lc -ldl
 link_lib LATE libwinapk_link_late -L"$LINK" -L"$STUBS" -lc -lwinapk_link_interpose
 link_lib PLAIN libwinapk_link_plain -L"$STUBS" -lc
+# android_dlopen_ext's test: the library, and an "APK" holding it at a page-aligned offset.
+link_lib DLEXT libwinapk_link_dlext
+{ head -c 8192 /dev/zero; cat "$LINK/libwinapk_link_dlext.so"; head -c 100 /dev/zero; } > "$LINK/dlext_container.bin"
 # A packed library: the export's name scrambled in .dynstr (and only there) after
 # linking, to upper case; the hash tables keep the real name's hash.
 # Two of it: one with DT_GNU_HASH (lld's default), one with DT_HASH as the packer
@@ -107,6 +110,21 @@ PY
 # NDK build for minSdk 29 or later uses.
 "$CC" "${COMMON[@]}" -fno-emulated-tls -Wl,-soname,libwinapk_bionic_guest.so \
     -o "$OUT/libwinapk_bionic_guest.so" "$HERE/guest/bionic_guest.c" -L"$STUBS" -Wl,--no-as-needed -lz
+
+# Raw system calls in x86_64 code (winapk-syscall-test): SYSCALL instructions in
+# a constructor, in exported functions and in code written at run time. With an
+# unwind table (.eh_frame_hdr), as an NDK build has: the scan's list of the
+# functions reached only through a pointer.
+"$CC" "${COMMON[@]}" -funwind-tables -Wl,--eh-frame-hdr -Wl,-soname,libwinapk_syscall_guest.so \
+    -o "$OUT/libwinapk_syscall_guest.so" "$HERE/guest/syscall_guest.c"
+# Its company: code written at run time as a JIT writes it, with no SYSCALL
+# (jit_guest.c), and ordinary compiled code with none either, which the loader
+# must leave byte for byte as in the file (arm64_isa.c built for x86_64,
+# without the stack protector, whose guard loads the loader rewrites).
+"$CC" "${COMMON[@]}" -Wl,-soname,libwinapk_jit_guest.so \
+    -o "$OUT/libwinapk_jit_guest.so" "$HERE/guest/jit_guest.c"
+"$CC" "${COMMON[@]}" -fno-stack-protector -Wl,-soname,libwinapk_plain_guest.so \
+    -o "$OUT/libwinapk_plain_guest.so" "$HERE/guest/arm64_isa.c"
 
 # The arm64 engines' test libraries (winapk-arm64-test).
 # arm64_isa.c three ways (the test compares each against the same code built
@@ -181,4 +199,5 @@ echo "[build_guest] $OUT/libwinapk_poc_guest.so"
 echo "[build_guest] $OUT/libwinapk_poc_guest_packed.so"
 echo "[build_guest] $LINK/libwinapk_link_{root,mid,base,plugin,interpose,user,late,plain,packed,packed_sysv}.so"
 echo "[build_guest] $OUT/libwinapk_bionic_guest.so"
+echo "[build_guest] $OUT/libwinapk_{syscall,jit,plain}_guest.so"
 echo "[build_guest] $ARM64_OUT/libwinapk_arm64_{isa_O2,isa_O3,isa_lse,bridge,flow,unload,rebased,patch_*,fuzz,bench}.so"

@@ -10,7 +10,9 @@
 #include "bionic_internal.h"
 
 #include "winapk/arm64_guest.h"
+#include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/x86_syscall.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -680,12 +682,16 @@ struct SharedView {
 std::map<uintptr_t, SharedView> g_views;  // under g_maps_lock
 
 // A view of `len` bytes of the file `fd` has open, from `off`, or null to fall
-// back to a private copy: an exec or MAP_FIXED mapping, a descriptor without
+// back to a private copy: a private exec or a MAP_FIXED mapping, a descriptor without
 // a file, a range past the file's last page (Linux maps it and faults on
 // access; a section cannot be larger than the file without growing it), an
 // empty file (no section), or a read-only file asked for writing.
-void* map_shared_view(size_t len, int prot, int fd, int64_t off) {
-    if ((prot & 4) || off < 0 || fd_object(fd)) return nullptr;
+//
+// An executable MAP_SHARED view is made too when the file allows it (memfd_create's do): a JIT that maps
+// one anonymous file twice, writable and executable, writes code through the one and runs it through the
+// other, which a private copy would never show it. A private executable mapping stays a copy.
+void* map_shared_view(size_t len, int prot, int fd, int64_t off, bool shared) {
+    if (((prot & 4) && !shared) || off < 0 || fd_object(fd)) return nullptr;
     const intptr_t h = _get_osfhandle(fd);
     if (h == -1) return nullptr;
     const HANDLE file = reinterpret_cast<HANDLE>(h);
@@ -697,14 +703,17 @@ void* map_shared_view(size_t len, int prot, int fd, int64_t off) {
     GetSystemInfo(&si);
     const uint64_t base = static_cast<uint64_t>(off) & ~(static_cast<uint64_t>(si.dwAllocationGranularity) - 1);
     const size_t delta = static_cast<size_t>(static_cast<uint64_t>(off) - base);
-    const bool write = prot & 2;
-    // Size 0: the section is the file as it is now, so the file does not grow.
-    const HANDLE section = CreateFileMappingW(file, nullptr, write ? PAGE_READWRITE : PAGE_READONLY, 0, 0, nullptr);
+    const bool write = prot & 2, exec = prot & 4;
+    // Size 0: the section is the file as it is now, so the file does not grow. An executable section
+    // needs a file opened for execution; one that is not gets no view (and a copy instead).
+    const DWORD page = exec ? (write ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ) : (write ? PAGE_READWRITE : PAGE_READONLY);
+    const HANDLE section = CreateFileMappingW(file, nullptr, page, 0, 0, nullptr);
     if (!section) return nullptr;
     // To the section's end when the range reaches into the last page: a view
     // covers whole pages, so its tail past the file reads as zeros, as on Linux.
     const bool to_end = static_cast<uint64_t>(off) + len > static_cast<uint64_t>(size.QuadPart);
-    void* view = MapViewOfFile(section, write ? FILE_MAP_WRITE : FILE_MAP_READ, static_cast<DWORD>(base >> 32),
+    const DWORD access = (write ? FILE_MAP_WRITE : FILE_MAP_READ) | (exec ? FILE_MAP_EXECUTE : 0);
+    void* view = MapViewOfFile(section, access, static_cast<DWORD>(base >> 32),
                                static_cast<DWORD>(base), to_end ? 0 : delta + len);
     CloseHandle(section);  // the view keeps the section alive
     if (!view) return nullptr;
@@ -877,6 +886,9 @@ int protect_range(void* addr, size_t len, int prot) {
         }
         p = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     }
+    // x86_64 guest code asked to be executable runs only once its SYSCALL instructions are found
+    // (x86_syscall.h): until its first run it gets everything else it asked for.
+    prot = winapk::x86::exec_protection(addr, len, prot);
     const DWORD want = win_protect(prot);
     for (uintptr_t p = lo; p < hi;) {
         MEMORY_BASIC_INFORMATION mbi;
@@ -922,7 +934,7 @@ WINAPK_GUEST_ABI void* g_mmap(void* addr, size_t len, int prot, int flags, int f
     // reserved; a copy taken at mmap kept the new, empty file ("Invalid top
     // array size (ref: 128, array size: 0)").
     if (((flags & 3) == 1 || ((flags & 3) == 2 && !(prot & 2))) && !anonymous) {
-        if (void* v = fixed ? map_fixed_view(addr, len, prot, fd, off) : map_shared_view(len, prot, fd, off)) return v;
+        if (void* v = fixed ? map_fixed_view(addr, len, prot, fd, off) : map_shared_view(len, prot, fd, off, (flags & 3) == 1)) return v;
     }
     void* p = nullptr;
     if (fixed && map_in_place(addr, len, prot != 0 || !anonymous)) {
@@ -972,6 +984,7 @@ WINAPK_GUEST_ABI void* g_mmap(void* addr, size_t len, int prot, int flags, int f
     return p;
 }
 WINAPK_GUEST_ABI int g_munmap(void* addr, size_t len) {
+    winapk::x86::forget(addr, len);
     std::lock_guard<std::mutex> hold(g_maps_lock);
     const auto a = reinterpret_cast<uintptr_t>(addr);
     if (auto v = g_views.find(a); v != g_views.end()) {
@@ -1344,8 +1357,9 @@ WINAPK_GUEST_ABI int g_clearenv() {
 // ---- process identity and limits ------------------------------------------------------------
 WINAPK_GUEST_ABI int g_getpid() { return static_cast<int>(GetCurrentProcessId()); }
 WINAPK_GUEST_ABI int g_getppid() { return 1; }
-// An app's uid: AID_APP_START (10000) and up; the same for every id here.
-WINAPK_GUEST_ABI uint32_t g_getuid() { return 10100; }
+// An app's uid: android.os.Process.myUid(), which Boot gives the shim (set_app_uid); the same
+// for every id here, and the owner of the app's files (stat).
+WINAPK_GUEST_ABI uint32_t g_getuid() { return app_uid(); }
 // kill(getpid()) and the process-group forms land on the calling thread, as
 // a process-directed signal lands on whichever thread does not block it.
 // Other processes are not the app's to signal here.
@@ -1469,8 +1483,26 @@ WINAPK_GUEST_ABI void g_atrace_set_counter(const char*, int64_t) {}
 struct GuestRlimit {
     uint64_t cur, max;
 };
+// Whether the kernel could write [p, p + n) for a call: every page committed and writable. Linux
+// answers EFAULT for memory the process cannot write, where a write from here would be an access
+// violation in the host. Chrome relies on it: base::AssertMemoryIsReadOnly passes a page of its
+// read-only protected_memory section to getrlimit and CHECKs that the call fails with EFAULT.
+bool user_writable(const void* p, size_t n) {
+    if (!p) return false;
+    const auto lo = reinterpret_cast<uintptr_t>(p);
+    const uintptr_t hi = lo + n;
+    for (uintptr_t at = lo; at < hi;) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return false;
+        const DWORD w = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!(mbi.Protect & w) || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+        at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    return true;
+}
 // RLIMIT_STACK 3, RLIMIT_NOFILE 7; anything else is unlimited.
 WINAPK_GUEST_ABI int g_getrlimit(int resource, GuestRlimit* r) {
+    if (!user_writable(r, sizeof *r)) return *guest_errno() = kEFAULT, -1;
     const uint64_t kInfinity = ~uint64_t{0};
     r->cur = r->max = kInfinity;
     if (resource == 3) r->cur = r->max = 8 * 1024 * 1024;
@@ -1479,7 +1511,7 @@ WINAPK_GUEST_ABI int g_getrlimit(int resource, GuestRlimit* r) {
 }
 WINAPK_GUEST_ABI int g_setrlimit(int, const GuestRlimit*) { return 0; }
 WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimit* old) {
-    if (old) g_getrlimit(resource, old);
+    if (old && g_getrlimit(resource, old) != 0) return -1;
     return 0;
 }
 
@@ -1518,8 +1550,142 @@ WINAPK_GUEST_ABI int g_uname(GuestUtsname* u) {
     std::strcpy(u->domainname, "(none)");
     return 0;
 }
-// getauxval: AT_PAGESZ 6, AT_HWCAP 16, AT_HWCAP2 26; the rest is 0.
-WINAPK_GUEST_ABI uint64_t g_getauxval(uint64_t type) { return type == 6 ? 4096 : 0; }
+// getauxval: the process's auxiliary vector as x86_64 code sees it (winapk::process_auxv, which
+// /proc/self/auxv holds too; an arm64 library's import binds to arm64_abi.cpp's); 0 and ENOENT for a
+// type it does not have, as bionic.
+WINAPK_GUEST_ABI uint64_t g_getauxval(uint64_t type) {
+    static const std::string auxv = winapk::process_auxv();
+    uint64_t v = 0;
+    if (winapk::auxv_value(auxv, type, &v)) return v;
+    *guest_errno() = kENOENT;
+    return 0;
+}
+
+// ---- __stack_chk_guard ---------------------------------------------------------------------
+// Bionic's global stack protector guard, set at start from AT_RANDOM's first eight bytes
+// (libc_init_common.cpp, __libc_init_globals). x86_64 and arm64 compilers read the guard from the
+// thread's TLS slot instead; the global is for code built with -mstack-protector-guard=global and
+// for code that reads it to check it is set, as packers do. It was bound to zeroed memory.
+uint64_t g_stack_chk_guard = [] {
+    uint64_t random = 0, guard = 0;
+    if (winapk::auxv_value(winapk::process_auxv(), 25 /* AT_RANDOM */, &random) && random) {
+        std::memcpy(&guard, reinterpret_cast<const void*>(random), sizeof guard);
+    }
+    return guard;
+}();
+
+// ---- <fenv.h> -------------------------------------------------------------------------------
+// Bionic's x86_64 fenv (FreeBSD's amd64 one): the x87 unit and SSE's MXCSR both hold the flags,
+// masks and rounding mode, and each call reads or sets both. The values are Linux's, which are
+// the hardware's bits: FE_INVALID 0x01 ... FE_INEXACT 0x20, rounding 0x000/0x400/0x800/0xc00 in
+// the x87 control word (MXCSR's the same, three bits higher).
+struct GuestFenv {           // bionic's fenv_t on x86_64, 32 bytes
+    struct {
+        uint32_t control, status, tag;
+        char other[16];
+    } x87;
+    uint32_t mxcsr;
+};
+static_assert(sizeof(GuestFenv) == 32);
+constexpr uint32_t kFeAllExcept = 0x3f;
+constexpr uint32_t kFeRoundMask = 0xc00;
+constexpr int kMxcsrRoundShift = 3;   // MXCSR's RC is bits 13-14, the x87 control word's 10-11
+constexpr int kMxcsrMaskShift = 7;    // MXCSR's exception masks are bits 7-12
+
+// FE_DFL_ENV is &__fe_dfl_env: the state a thread starts with.
+GuestFenv g_fe_dfl_env = {{0x037f, 0, 0xffff, {}}, 0x1f80};
+
+uint32_t read_mxcsr() { return _mm_getcsr(); }
+void write_mxcsr(uint32_t v) { _mm_setcsr(v); }
+void x87_getenv(GuestFenv* e) { __asm__ volatile("fnstenv %0" : "=m"(e->x87)); }
+void x87_setenv(const GuestFenv* e) { __asm__ volatile("fldenv %0" : : "m"(e->x87)); }
+uint16_t x87_status() {
+    uint16_t s;
+    __asm__ volatile("fnstsw %0" : "=am"(s));
+    return s;
+}
+uint16_t x87_control() {
+    uint16_t c;
+    __asm__ volatile("fnstcw %0" : "=m"(c));
+    return c;
+}
+void x87_set_control(uint16_t c) { __asm__ volatile("fldcw %0" : : "m"(c)); }
+
+WINAPK_GUEST_ABI int g_fetestexcept(int excepts) {
+    return static_cast<int>((x87_status() | read_mxcsr()) & static_cast<uint32_t>(excepts) & kFeAllExcept);
+}
+WINAPK_GUEST_ABI int g_fegetexceptflag(uint32_t* flagp, int excepts) {
+    *flagp = static_cast<uint32_t>(g_fetestexcept(excepts));
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fesetexceptflag(const uint32_t* flagp, int excepts) {
+    const uint32_t e = static_cast<uint32_t>(excepts) & kFeAllExcept;
+    GuestFenv env;
+    x87_getenv(&env);
+    env.x87.status = (env.x87.status & ~e) | (*flagp & e);
+    x87_setenv(&env);
+    write_mxcsr((read_mxcsr() & ~e) | (*flagp & e));
+    return 0;
+}
+WINAPK_GUEST_ABI int g_feclearexcept(int excepts) {
+    const uint32_t none = 0;
+    return g_fesetexceptflag(&none, excepts);
+}
+WINAPK_GUEST_ABI int g_feraiseexcept(int excepts) {
+    const uint32_t e = static_cast<uint32_t>(excepts) & kFeAllExcept;
+    g_fesetexceptflag(&e, excepts);
+    __asm__ volatile("fwait");
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fegetround() { return x87_control() & kFeRoundMask; }
+WINAPK_GUEST_ABI int g_fesetround(int round) {
+    if (static_cast<uint32_t>(round) & ~kFeRoundMask) return -1;
+    x87_set_control(static_cast<uint16_t>((x87_control() & ~kFeRoundMask) | round));
+    write_mxcsr((read_mxcsr() & ~(kFeRoundMask << kMxcsrRoundShift)) |
+                (static_cast<uint32_t>(round) << kMxcsrRoundShift));
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fegetenv(GuestFenv* envp) {
+    x87_getenv(envp);
+    envp->mxcsr = read_mxcsr();
+    x87_set_control(static_cast<uint16_t>(envp->x87.control));  // fnstenv masked every exception
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fesetenv(const GuestFenv* envp) {
+    x87_setenv(envp);
+    write_mxcsr(envp->mxcsr);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_feholdexcept(GuestFenv* envp) {
+    g_fegetenv(envp);
+    GuestFenv held = *envp;
+    held.x87.status &= ~kFeAllExcept;
+    held.x87.control |= kFeAllExcept;
+    held.mxcsr = (held.mxcsr & ~kFeAllExcept) | (kFeAllExcept << kMxcsrMaskShift);
+    g_fesetenv(&held);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_feupdateenv(const GuestFenv* envp) {
+    const int raised = g_fetestexcept(kFeAllExcept);
+    g_fesetenv(envp);
+    return g_feraiseexcept(raised);
+}
+// The GNU extensions bionic has: which exceptions trap (unmasked), returning the old set.
+WINAPK_GUEST_ABI int g_fegetexcept() { return ~x87_control() & kFeAllExcept; }
+WINAPK_GUEST_ABI int g_feenableexcept(int excepts) {
+    const uint32_t e = static_cast<uint32_t>(excepts) & kFeAllExcept;
+    const int old = g_fegetexcept();
+    x87_set_control(static_cast<uint16_t>(x87_control() & ~e));
+    write_mxcsr(read_mxcsr() & ~(e << kMxcsrMaskShift));
+    return old;
+}
+WINAPK_GUEST_ABI int g_fedisableexcept(int excepts) {
+    const uint32_t e = static_cast<uint32_t>(excepts) & kFeAllExcept;
+    const int old = g_fegetexcept();
+    x87_set_control(static_cast<uint16_t>(x87_control() | e));
+    write_mxcsr(read_mxcsr() | (e << kMxcsrMaskShift));
+    return old;
+}
 
 // ---- randomness ---------------------------------------------------------------------------
 WINAPK_GUEST_ABI void g_arc4random_buf(void* buf, size_t n) {
@@ -1649,9 +1815,12 @@ WINAPK_GUEST_ABI int64_t g_syscall(int64_t nr, int64_t a, int64_t b, int64_t c, 
             if (a == 0) return 0;
             *guest_errno() = kENOSYS;
             return -1;
-        default:
-            *guest_errno() = kENOSYS;
-            return -1;
+        default: {
+            // The rest by the shim's functions under x86_64's numbering (x86_syscall.cpp), which a raw
+            // SYSCALL instruction in guest code reaches as well.
+            const int64_t args[6] = {a, b, c, d, e, f};
+            return winapk::x86::other_syscall(nr, args);
+        }
     }
 }
 
@@ -2864,6 +3033,22 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("getpagesize", g_getpagesize),
     WINAPK_SHIM("uname", g_uname),
     WINAPK_SHIM("getauxval", g_getauxval),
+    {"__stack_chk_guard", &g_stack_chk_guard},
+    {"__fe_dfl_env", &g_fe_dfl_env},
+    WINAPK_SHIM("fetestexcept", g_fetestexcept),
+    WINAPK_SHIM("feclearexcept", g_feclearexcept),
+    WINAPK_SHIM("feraiseexcept", g_feraiseexcept),
+    WINAPK_SHIM("fegetexceptflag", g_fegetexceptflag),
+    WINAPK_SHIM("fesetexceptflag", g_fesetexceptflag),
+    WINAPK_SHIM("fegetround", g_fegetround),
+    WINAPK_SHIM("fesetround", g_fesetround),
+    WINAPK_SHIM("fegetenv", g_fegetenv),
+    WINAPK_SHIM("fesetenv", g_fesetenv),
+    WINAPK_SHIM("feholdexcept", g_feholdexcept),
+    WINAPK_SHIM("feupdateenv", g_feupdateenv),
+    WINAPK_SHIM("fegetexcept", g_fegetexcept),
+    WINAPK_SHIM("feenableexcept", g_feenableexcept),
+    WINAPK_SHIM("fedisableexcept", g_fedisableexcept),
     WINAPK_SHIM("arc4random", g_arc4random),
     WINAPK_SHIM("arc4random_buf", g_arc4random_buf),
     WINAPK_SHIM("arc4random_uniform", g_arc4random_uniform),
