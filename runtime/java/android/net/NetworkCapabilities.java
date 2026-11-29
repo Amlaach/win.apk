@@ -75,10 +75,42 @@ public class NetworkCapabilities {
     /** AOSP getSignalStrength() returns this when no RSSI is known. */
     public static final int SIGNAL_STRENGTH_UNSPECIFIED = Integer.MIN_VALUE;
 
-    public NetworkCapabilities() {}
-    public NetworkCapabilities(NetworkCapabilities other) {}
+    // A network described in full (WifiNetworkRequests: a WifiNetworkSpecifier's local-only Wi-Fi network),
+    // not the host's default network that every other instance answers for.
+    private final boolean mExplicit;
+    private final long mCapabilities;
+    private final long mTransports;
+    private final NetworkSpecifier mSpecifier;
+    private final TransportInfo mTransportInfo;
+
+    public NetworkCapabilities() { this(false, 0, 0, null, null); }
+    public NetworkCapabilities(NetworkCapabilities other) {
+        this(other != null && other.mExplicit, other == null ? 0 : other.mCapabilities,
+                other == null ? 0 : other.mTransports, other == null ? null : other.mSpecifier,
+                other == null ? null : other.mTransportInfo);
+    }
+    /** A network with exactly these NET_CAPABILITY_* and TRANSPORT_* bits. */
+    NetworkCapabilities(long capabilities, long transports, NetworkSpecifier specifier, TransportInfo info) {
+        this(true, capabilities, transports, specifier, info);
+    }
+    private NetworkCapabilities(boolean explicit, long capabilities, long transports, NetworkSpecifier specifier,
+            TransportInfo info) {
+        mExplicit = explicit;
+        mCapabilities = capabilities;
+        mTransports = transports;
+        mSpecifier = specifier;
+        mTransportInfo = info;
+    }
+
+    private static int[] bits(long mask) {
+        int[] out = new int[Long.bitCount(mask)];
+        int i = 0;
+        for (int b = 0; b < 64; b++) if ((mask & (1L << b)) != 0) out[i++] = b;
+        return out;
+    }
 
     public boolean hasCapability(int capability) {
+        if (mExplicit) return capability >= 0 && capability < 64 && (mCapabilities & (1L << capability)) != 0;
         switch (capability) {
             case NET_CAPABILITY_NOT_METERED:
                 // The host's answer (Windows: the connection's cost), not a claim.
@@ -103,9 +135,11 @@ public class NetworkCapabilities {
     }
     /** The host's real default-route transport, not a constant. */
     public boolean hasTransport(int transportType) {
+        if (mExplicit) return transportType >= 0 && transportType < 64 && (mTransports & (1L << transportType)) != 0;
         return transportType == macapkTransport();
     }
     public int[] getCapabilities() {
+        if (mExplicit) return bits(mCapabilities);
         // The set hasCapability() reports true for, in ascending order.
         if (MacApkHostNetwork.get().metered) {
             return new int[] {
@@ -126,7 +160,9 @@ public class NetworkCapabilities {
             NET_CAPABILITY_NOT_VCN_MANAGED
         };
     }
-    public int[] getTransportTypes() { return new int[] { macapkTransport() }; }
+    public int[] getTransportTypes() {
+        return mExplicit ? bits(mTransports) : new int[] { macapkTransport() };
+    }
 
     /** Mac.apk-internal: the transport carrying the host's default route. */
     static int macapkTransport() {
@@ -142,13 +178,13 @@ public class NetworkCapabilities {
     public int getSignalStrength() { return SIGNAL_STRENGTH_UNSPECIFIED; }
 
     /** AOSP getTransportInfo(): transport-specific info object (e.g. WifiInfo)
-     *  or null. We model an opaque WIFI transport with no extra info -> null,
-     *  the legal "no transport info" return. */
-    public TransportInfo getTransportInfo() { return null; }
+     *  or null. The default network carries none (the legal "no transport
+     *  info" return); a specifier's Wi-Fi network carries its WifiInfo. */
+    public TransportInfo getTransportInfo() { return mTransportInfo; }
 
     /** AOSP getNetworkSpecifier(): the specifier the request/network was
      *  matched on, or null for the default network (which carries none). */
-    public NetworkSpecifier getNetworkSpecifier() { return null; }
+    public NetworkSpecifier getNetworkSpecifier() { return mSpecifier; }
 
     /** AOSP getOwnerUid(): the UID that owns this network (e.g. a VPN app), or
      *  Process.INVALID_UID (-1) when there is no owner. Our network has no

@@ -1357,8 +1357,9 @@ WINAPK_GUEST_ABI int g_clearenv() {
 // ---- process identity and limits ------------------------------------------------------------
 WINAPK_GUEST_ABI int g_getpid() { return static_cast<int>(GetCurrentProcessId()); }
 WINAPK_GUEST_ABI int g_getppid() { return 1; }
-// An app's uid: AID_APP_START (10000) and up; the same for every id here.
-WINAPK_GUEST_ABI uint32_t g_getuid() { return 10100; }
+// An app's uid: android.os.Process.myUid(), which Boot gives the shim (set_app_uid); the same
+// for every id here, and the owner of the app's files (stat).
+WINAPK_GUEST_ABI uint32_t g_getuid() { return app_uid(); }
 // kill(getpid()) and the process-group forms land on the calling thread, as
 // a process-directed signal lands on whichever thread does not block it.
 // Other processes are not the app's to signal here.

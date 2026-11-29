@@ -1,6 +1,7 @@
-// bluetooth_util.h -- the pure parts of the Bluetooth host (native_bluetooth.cpp):
-// addresses and UUIDs between their Android text forms and Windows' binary
-// ones, the advertisement bytes an LE scan result carries and when it is
+// bluetooth_util.h -- the pure parts of the Bluetooth host (native_bluetooth.cpp,
+// native_bluetooth_classic.cpp): addresses and UUIDs between their Android text
+// forms and Windows' binary ones, the service classes an SDP record names, the
+// advertisement bytes an LE scan result carries and when it is
 // reported (an advertisement joined with its scan response), and the IIDs of
 // WinRT's parameterized interfaces (IVectorView<T>, TypedEventHandler<S, A>,
 // AsyncOperationCompletedHandler<T>), which no header provides and which are
@@ -191,6 +192,81 @@ inline std::string address_text(uint64_t a) {
                   static_cast<unsigned>((a >> 32) & 0xFF), static_cast<unsigned>((a >> 24) & 0xFF),
                   static_cast<unsigned>((a >> 16) & 0xFF), static_cast<unsigned>((a >> 8) & 0xFF),
                   static_cast<unsigned>(a & 0xFF));
+    return out;
+}
+
+// ---- SDP records ---------------------------------------------------------------
+
+// The service class UUIDs an SDP service record names (its ServiceClassIDList,
+// attribute 0x0001), in order: what Android's getUuids reports for a device,
+// one record's classes after another's. `record` is the record as Winsock's
+// SDP search returns it (WSAQUERYSET's lpBlob): a data element sequence of
+// attribute id / value pairs (Bluetooth Core 5.4, Vol 3, Part B, 3: a header
+// byte of type << 3 | size index, then the size for indexes 5-7, then the
+// data; UUIDs big-endian, 16- and 32-bit ones in the base UUID). A malformed
+// record yields what was read before the fault.
+inline std::vector<Guid> sdp_service_classes(const uint8_t* record, size_t size) {
+    enum : uint8_t { kUint = 1, kUuid = 3, kSequence = 6 };
+    struct Element {
+        uint8_t type = 0;
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+    };
+    // One element at p (before end): its type and data; false when it runs past end.
+    auto element = [](const uint8_t*& p, const uint8_t* end, Element* out) {
+        if (p >= end) return false;
+        const uint8_t header = *p++;
+        out->type = header >> 3;
+        const uint8_t index = header & 7;
+        size_t n = 0;
+        if (out->type == 0) {
+            n = 0;  // nil
+        } else if (index < 5) {
+            n = size_t{1} << index;
+        } else {
+            const size_t width = size_t{1} << (index - 5);
+            if (static_cast<size_t>(end - p) < width) return false;
+            for (size_t i = 0; i < width; ++i) n = (n << 8) | *p++;
+        }
+        if (static_cast<size_t>(end - p) < n) return false;
+        out->data = p;
+        out->size = n;
+        p += n;
+        return true;
+    };
+    auto big_endian = [](const uint8_t* d, size_t n) {
+        uint32_t v = 0;
+        for (size_t i = 0; i < n; ++i) v = (v << 8) | d[i];
+        return v;
+    };
+    std::vector<Guid> out;
+    const uint8_t* p = record;
+    const uint8_t* end = record + size;
+    Element e;
+    if (!element(p, end, &e) || e.type != kSequence) return out;
+    p = e.data;
+    end = e.data + e.size;
+    while (p < end) {
+        Element id, value;
+        if (!element(p, end, &id) || !element(p, end, &value)) break;
+        if (id.type != kUint || id.size != 2 || big_endian(id.data, 2) != 0x0001 || value.type != kSequence) continue;
+        const uint8_t* q = value.data;
+        const uint8_t* q_end = value.data + value.size;
+        Element uuid;
+        while (q < q_end && element(q, q_end, &uuid)) {
+            if (uuid.type != kUuid) continue;
+            if (uuid.size == 2 || uuid.size == 4) {
+                out.push_back(bluetooth_uuid(big_endian(uuid.data, uuid.size)));
+            } else if (uuid.size == 16) {
+                Guid g;
+                g.data1 = big_endian(uuid.data, 4);
+                g.data2 = static_cast<uint16_t>(big_endian(uuid.data + 4, 2));
+                g.data3 = static_cast<uint16_t>(big_endian(uuid.data + 6, 2));
+                std::memcpy(g.data4, uuid.data + 8, 8);
+                out.push_back(g);
+            }
+        }
+    }
     return out;
 }
 

@@ -4,8 +4,9 @@
 // (com.macapk.loader.HostRadios; Win.apk does): its name, whether it is on,
 // and the paired devices. A host that also talks to devices
 // (com.macapk.loader.HostBluetooth; Win.apk) gets the RFCOMM server sockets
-// here and the LE scanner; classic discovery (startDiscovery), the profiles
-// (A2DP, headset...) and LE advertising still answer "not possible". With no
+// here and the LE scanner, and classic discovery (startDiscovery:
+// BluetoothClassicService, on com.macapk.loader.HostBluetoothClassic); the
+// profiles (A2DP, headset...) and LE advertising still answer "not possible". With no
 // radio -- or on a host that does not report one (the Mac) --
 // getDefaultAdapter() is null, AOSP's answer for a device without Bluetooth,
 // which real apps handle.
@@ -32,8 +33,10 @@ public class BluetoothAdapter {
     }
     public boolean enable()          { return false; }
     public boolean disable()         { return false; }
-    public boolean isDiscovering()   { return false; }
-    public boolean cancelDiscovery() { return false; }
+    /** AOSP: whether discovery runs; SecurityException without BLUETOOTH_SCAN. */
+    public boolean isDiscovering()   { return BluetoothClassicService.isDiscovering(); }
+    /** AOSP: ends discovery (DISCOVERY_FINISHED); true when the adapter is on. */
+    public boolean cancelDiscovery() { return BluetoothClassicService.cancelDiscovery(); }
     public boolean setName(String name) { return false; }
 
     public static final int STATE_OFF         = 10;
@@ -94,12 +97,12 @@ public class BluetoothAdapter {
         return address != null && address.matches("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}");
     }
 
-    // No radio: discovery never starts and no devices are ever bonded. These
-    // mirror the AOSP signatures so apps that obtain a non-null adapter (e.g.
-    // via BluetoothManager.getAdapter in a future Bluetooth-bridged build)
-    // degrade gracefully instead of hitting NoSuchMethodError. getRemoteDevice
-    // is pure address-to-handle math (no hardware) so it returns a real handle.
-    public boolean startDiscovery() { return false; }
+    /** AOSP: a ~12 s inquiry for classic devices, reported by
+     *  DISCOVERY_STARTED, ACTION_FOUND for each device and DISCOVERY_FINISHED
+     *  (BluetoothClassicService). False with the adapter off or, unless the
+     *  app scans neverForLocation, without the location permission its target
+     *  asks for; SecurityException without BLUETOOTH_SCAN. */
+    public boolean startDiscovery() { return BluetoothClassicService.startDiscovery(); }
     public int getScanMode() { return SCAN_MODE_NONE; }
 
     /** AOSP: the paired devices, empty while the adapter is off; with it on,
