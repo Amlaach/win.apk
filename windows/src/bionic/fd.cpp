@@ -23,6 +23,7 @@
 // Regular files are always ready, as on Linux.
 
 #include "bionic_internal.h"
+#include "winapk/fd_transfer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -324,10 +325,123 @@ private:
 std::mutex g_fifo_lock;
 std::map<std::wstring, std::weak_ptr<FifoBuffer>> g_fifos;  // by the FIFO's full path, lower case
 
-// ---- eventfd ---------------------------------------------------------------------------
+// ---- eventfd -------------------------------------------------------------------------------
+// In one process the counter is a member and a change wakes the waits through fd_notify. An eventfd
+// sent to another process (fd_transfer.h: Chromium's mojo hands its peer one with each shared-memory
+// channel upgrade) moves its counter into a section both map (SharedEvent), and a write must wake a
+// wait in the other process too, which WaitOnAddress cannot. So each process holding it has a loopback
+// datagram socket of its own, its port in the section; a write adds to the counter and sends each port a
+// byte. The socket is the object's poll_socket: a wait that includes it sleeps in WSAPoll (fd.cpp's socket
+// waits) and wakes on the byte; ready() drains the bytes and reads the counter.
+struct SharedEventState {
+    volatile LONG64 count;
+    volatile LONG semaphore;
+    volatile LONG ports[30];  // the waiting processes' loopback ports; 0 = free
+};
+
+class SharedEvent {
+public:
+    static constexpr int kSlots = 30;
+    // A new section holding `initial`, or an existing one (`section`, now ours).
+    static std::unique_ptr<SharedEvent> make(HANDLE section, uint64_t initial, bool semaphore) {
+        const bool fresh = section == nullptr;
+        if (fresh) section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, nullptr);
+        if (!section) return nullptr;
+        auto* st = static_cast<SharedEventState*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedEventState)));
+        if (!st) {
+            CloseHandle(section);
+            return nullptr;
+        }
+        if (fresh) {
+            st->count = static_cast<LONG64>(initial);
+            st->semaphore = semaphore ? 1 : 0;
+        }
+        std::unique_ptr<SharedEvent> e(new SharedEvent(section, st));
+        if (!e->listen()) return nullptr;
+        return e;
+    }
+    ~SharedEvent() {
+        if (slot_ >= 0) InterlockedExchange(&st_->ports[slot_], 0);
+        if (sock_ != INVALID_SOCKET) closesocket(sock_);
+        UnmapViewOfFile(st_);
+        CloseHandle(section_);
+    }
+    HANDLE section() const { return section_; }
+    SOCKET socket() const { return sock_; }
+    bool semaphore() const { return st_->semaphore != 0; }
+    // The bytes other processes' writes sent: how many arrived (edges for EPOLLET).
+    uint32_t drain() {
+        char buf[64];
+        uint32_t n = 0;
+        while (::recv(sock_, buf, sizeof(buf), 0) > 0) ++n;
+        return n;
+    }
+    uint64_t count() const { return static_cast<uint64_t>(st_->count); }
+    // eventfd's read: the whole count (or 1 as a semaphore) taken atomically; 0 when there is none.
+    uint64_t take() {
+        for (;;) {
+            const LONG64 c = st_->count;
+            if (c <= 0) return 0;
+            const LONG64 v = st_->semaphore ? 1 : c;
+            if (InterlockedCompareExchange64(&st_->count, c - v, c) == c) return static_cast<uint64_t>(v);
+        }
+    }
+    void add(uint64_t v) {
+        InterlockedExchangeAdd64(&st_->count, static_cast<LONG64>(v));
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        for (int i = 0; i < kSlots; ++i) {
+            const LONG port = st_->ports[i];
+            if (!port) continue;
+            to.sin_port = htons(static_cast<u_short>(port));
+            const char b = 1;
+            ::sendto(sock_, &b, 1, 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+        }
+    }
+    void wait(DWORD ms) {
+        WSAPOLLFD p{sock_, POLLRDNORM, 0};
+        WSAPoll(&p, 1, static_cast<INT>(ms));
+    }
+
+private:
+    SharedEvent(HANDLE section, SharedEventState* st) : section_(section), st_(st) {}
+    bool listen() {
+        static const bool started = [] {
+            WSADATA d;
+            return WSAStartup(MAKEWORD(2, 2), &d) == 0;
+        }();
+        (void)started;
+        sock_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock_ == INVALID_SOCKET) return false;
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(a);
+        u_long nb = 1;
+        if (::bind(sock_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
+            getsockname(sock_, reinterpret_cast<sockaddr*>(&a), &len) != 0 || ioctlsocket(sock_, FIONBIO, &nb) != 0) {
+            return false;
+        }
+        for (int i = 0; i < kSlots; ++i) {
+            if (InterlockedCompareExchange(&st_->ports[i], ntohs(a.sin_port), 0) == 0) {
+                slot_ = i;
+                return true;
+            }
+        }
+        return true;  // no slot: this process's writes still count, it is not woken by others'
+    }
+    HANDLE section_;
+    SharedEventState* st_;
+    SOCKET sock_ = INVALID_SOCKET;
+    int slot_ = -1;
+};
+
 class EventFd final : public FdObject {
 public:
     EventFd(uint64_t initial, bool semaphore) : count_(initial), semaphore_(semaphore) {}
+    explicit EventFd(std::unique_ptr<SharedEvent> shared)
+        : count_(0), semaphore_(shared->semaphore()), shared_(std::move(shared)) {}
     int64_t read(void* buf, size_t n) override {
         if (n < 8) {
             *guest_errno() = kEINVAL;
@@ -337,9 +451,15 @@ public:
             const uint32_t seen = g_generation.load();
             {
                 std::lock_guard<std::mutex> hold(lock_);
-                if (count_ > 0) {
-                    const uint64_t v = semaphore_ ? 1 : count_;
+                uint64_t v = 0;
+                if (shared_) {
+                    shared_->drain();
+                    v = shared_->take();
+                } else if (count_ > 0) {
+                    v = semaphore_ ? 1 : count_;
                     count_ -= v;
+                }
+                if (v) {
                     std::memcpy(buf, &v, 8);
                     fd_notify();
                     return 8;
@@ -349,7 +469,15 @@ public:
                 *guest_errno() = kEAGAIN;
                 return -1;
             }
-            if (!wait_restartable(seen, INFINITE)) return -1;
+            if (SharedEvent* s = shared()) {
+                s->wait(100);  // another process's write wakes the socket; a signal is seen within the slice
+                if (signal_take_posted() == WaitEnd::kInterrupted) {
+                    *guest_errno() = kEINTR;
+                    return -1;
+                }
+            } else if (!wait_restartable(seen, INFINITE)) {
+                return -1;
+            }
         }
     }
     int64_t write(const void* buf, size_t n) override {
@@ -360,7 +488,8 @@ public:
         }
         {
             std::lock_guard<std::mutex> hold(lock_);
-            count_ += v;  // the counter cannot reach UINT64_MAX in practice
+            if (shared_) shared_->add(v);
+            else count_ += v;  // the counter cannot reach UINT64_MAX in practice
         }
         // Every write is a new edge, as on Linux: mio's waker writes and never
         // reads, and expects an event per write.
@@ -370,15 +499,55 @@ public:
     }
     short ready(short events) override {
         std::lock_guard<std::mutex> hold(lock_);
-        return static_cast<short>(((events & kPollIn) && count_ > 0 ? kPollIn : 0) | (events & kPollOut));
+        bool readable;
+        if (shared_) {
+            // Another process's writes are edges too.
+            if (const uint32_t arrived = shared_->drain()) writes_.fetch_add(arrived);
+            readable = shared_->count() > 0;
+        } else {
+            readable = count_ > 0;
+        }
+        return static_cast<short>(((events & kPollIn) && readable ? kPollIn : 0) | (events & kPollOut));
     }
     uint32_t in_edges() const override { return writes_.load(); }
+    uintptr_t poll_socket() const override {
+        std::lock_guard<std::mutex> hold(lock_);
+        return shared_ ? static_cast<uintptr_t>(shared_->socket()) : kNoSocket;
+    }
+    // The counter moves into a section the receiver maps too (SharedEvent), once; the section's handle
+    // leaves, duplicated.
+    bool export_to(FdTransfer* out) override {
+        std::lock_guard<std::mutex> hold(lock_);
+        if (!shared_) {
+            shared_ = SharedEvent::make(nullptr, count_, semaphore_);
+            if (!shared_) {
+                *guest_errno() = kENOMEM;
+                return false;
+            }
+            count_ = 0;
+        }
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), shared_->section(), GetCurrentProcess(), &copy, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS)) {
+            *guest_errno() = kEBADF;
+            return false;
+        }
+        out->kind = FdTransfer::kEventFd;
+        out->handle = copy;
+        out->state.assign(1, nonblocking ? 1 : 0);
+        return true;
+    }
 
 private:
-    std::mutex lock_;
+    SharedEvent* shared() {
+        std::lock_guard<std::mutex> hold(lock_);
+        return shared_.get();
+    }
+    mutable std::mutex lock_;
     uint64_t count_;
     std::atomic<uint32_t> writes_{0};
     bool semaphore_;
+    std::unique_ptr<SharedEvent> shared_;
 };
 
 // ---- timerfd ----------------------------------------------------------------------------
@@ -1214,6 +1383,18 @@ void fd_notify() {
     g_generation.fetch_add(1);
     WakeByAddressAll(&g_generation);
     if (g_sleepers.load() > 0) wake_sleepers();  // the waits asleep in WSAPoll
+}
+
+// An eventfd another process sent (fd_transfer.h): its counter's section, now ours.
+int eventfd_import(const FdTransfer& t) {
+    auto shared = SharedEvent::make(static_cast<HANDLE>(t.handle), 0, false);
+    if (!shared) {
+        *guest_errno() = kENOMEM;
+        return -1;
+    }
+    auto e = std::make_shared<EventFd>(std::move(shared));
+    e->nonblocking = !t.state.empty() && t.state[0] != 0;
+    return fd_install(std::move(e));
 }
 
 ShimTable fd_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }

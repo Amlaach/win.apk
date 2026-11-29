@@ -135,7 +135,16 @@ public final class BinderTransportTest {
     // ---- the transport ---------------------------------------------------------------
 
     static final int ECHO = 1, ONEWAY = 2, COUNT = 3, CALLBACK = 4, SAME = 5, FD = 6, DIE = 7, RESOLVER = 8,
-            HOME = 9, MESSENGER = 10;
+            HOME = 9, MESSENGER = 10, SOCKET = 11;
+
+    // Descriptors that are not files, through the Bionic shim (winapk-binder-test binds these): a
+    // socketpair, an ASharedMemory region holding a string with its protection narrowed, sendmsg and
+    // recvmsg with SCM_RIGHTS (recvWithFd answers "<bytes>|<region text>|prot=<mask>").
+    static native int[] socketPair();
+    static native int region(String text, int prot);
+    static native String regionText(int fd);
+    static native int sendWithFd(int sock, String bytes, int fd);
+    static native String recvWithFd(int sock);
 
     /** A Handler on a new thread running its own Looper. */
     static Handler looperThread(String name, Handler.Callback cb) throws InterruptedException {
@@ -230,6 +239,19 @@ public final class BinderTransportTest {
                             ParcelFileDescriptor out = ParcelFileDescriptor.open(mine,
                                     ParcelFileDescriptor.MODE_READ_ONLY);
                             reply.writeFileDescriptor(out.getFileDescriptor());
+                            return true;
+                        }
+                        case SOCKET: {
+                            // A socketpair end and a region, each as a ParcelFileDescriptor: read what
+                            // the parent wrote before it sent the end, send a region of our own back
+                            // over it (SCM_RIGHTS), and say what the region that came over Binder holds.
+                            ParcelFileDescriptor end = data.readFileDescriptor();
+                            ParcelFileDescriptor theirs = data.readFileDescriptor();
+                            int sock = end != null ? end.detachFd() : -1;
+                            reply.writeString(sock >= 0 ? recvWithFd(sock) : "no socket");
+                            reply.writeString(theirs != null ? regionText(theirs.getFd()) : "no region");
+                            int mine = region("from the child", 1);   // PROT_READ
+                            reply.writeInt(sock >= 0 ? sendWithFd(sock, "R", mine) : -1);
                             return true;
                         }
                         case RESOLVER:
@@ -377,6 +399,28 @@ public final class BinderTransportTest {
         }
         check("an fd in a reply arrives as a new fd here", "written by the child".equals(readHere),
                 String.valueOf(readHere));
+
+        // A socketpair end and a shared-memory region cross as what they are (winapk/fd_transfer.h): the
+        // end carries what was written before it left, and SCM_RIGHTS from the other process; the
+        // region keeps its bytes and its protection mask.
+        int[] sv = socketPair();
+        int sentRegion = region("from the parent", 1);   // PROT_READ
+        check("a socketpair and a region through the shim", sv[0] >= 0 && sv[1] >= 0 && sentRegion >= 0,
+                sv[0] + "," + sv[1] + "," + sentRegion);
+        int early = sendWithFd(sv[0], "before", -1);
+        d = Parcel.obtain(); r = Parcel.obtain();
+        d.writeFileDescriptor(ParcelFileDescriptor.fromFd(sv[1]).getFileDescriptor());
+        d.writeFileDescriptor(ParcelFileDescriptor.fromFd(sentRegion).getFileDescriptor());
+        svc.transact(SOCKET, d, r, 0);
+        String childRead = r.readString(), childRegion = r.readString();
+        int childSent = r.readInt();
+        check("a socketpair end crosses Binder and reads what was written before it left",
+                early == 6 && "before".equals(childRead), early + " / " + childRead);
+        check("a read-only region crosses Binder with its bytes and its protection mask",
+                "from the parent|prot=1".equals(childRegion), childRegion);
+        String overSocket = recvWithFd(sv[0]);
+        check("the other process sends a region back over the end with SCM_RIGHTS",
+                childSent == 1 && "R|from the child|prot=1".equals(overSocket), childSent + " / " + overSocket);
 
         CountDownLatch died = new CountDownLatch(1);
         svc.linkToDeath(() -> { died.countDown(); }, 0);

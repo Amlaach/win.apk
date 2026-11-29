@@ -23,6 +23,8 @@
 
 #include "host_natives.h"
 #include "java_io_open.h"
+#include "winapk/guest_abi.h"
+#include "winapk/mini_bionic.h"
 #include "winapk/package_events.h"
 
 #include <cstdio>
@@ -75,7 +77,99 @@ jlong JNICALL Os_handleForFd(JNIEnv*, jclass, jint fd) {
     return reinterpret_cast<jlong>(copy);
 }
 void JNICALL Os_closeHandle(JNIEnv*, jclass, jlong handle) { CloseHandle(reinterpret_cast<HANDLE>(handle)); }
-jint JNICALL Os_close(JNIEnv*, jclass, jint fd) { return _close(fd) == 0 ? 0 : -9; }
+// A shim function by name, as guest code binds it (host/native_os.cpp does the same).
+template <typename F>
+F shim(const char* name) {
+    return reinterpret_cast<F>(winapk::mini_bionic_resolve(name));
+}
+int guest_errno() { return *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")(); }
+// close and dup through the Bionic shim, as the runtime's: a descriptor may be one of its objects (a
+// socketpair end), which the CRT does not know.
+jint JNICALL Os_close(JNIEnv*, jclass, jint fd) {
+    return shim<int(WINAPK_GUEST_ABI*)(int)>("close")(fd) == 0 ? 0 : -guest_errno();
+}
+jint JNICALL Os_dup(JNIEnv*, jclass, jint fd) {
+    const int r = shim<int(WINAPK_GUEST_ABI*)(int)>("dup")(fd);
+    return r < 0 ? -guest_errno() : r;
+}
+
+// BinderTransportTest's descriptors that are not files, made and used as guest code does through the
+// shim: a socketpair, an ASharedMemory region, SCM_RIGHTS (winapk/fd_transfer.h across processes).
+struct GuestIovec {
+    void* base;
+    size_t len;
+};
+struct GuestMsghdr {
+    void* name;
+    uint32_t namelen;
+    GuestIovec* iov;
+    size_t iovlen;
+    void* control;
+    size_t controllen;
+    int flags;
+};
+struct GuestCmsgFd {
+    size_t len;
+    int level, type;
+    int fd, pad;
+};
+std::string jutf(JNIEnv* env, jstring s) {
+    const char* c = s ? env->GetStringUTFChars(s, nullptr) : nullptr;
+    std::string out = c ? c : "";
+    if (c) env->ReleaseStringUTFChars(s, c);
+    return out;
+}
+jintArray JNICALL Shim_socketPair(JNIEnv* env, jclass) {
+    int sv[2] = {-1, -1};
+    shim<int(WINAPK_GUEST_ABI*)(int, int, int, int*)>("socketpair")(1, 1, 0, sv);  // AF_UNIX, SOCK_STREAM
+    jintArray a = env->NewIntArray(2);
+    env->SetIntArrayRegion(a, 0, 2, sv);
+    return a;
+}
+// A 4096-byte region holding `text`, its protection narrowed to `prot`.
+jint JNICALL Shim_region(JNIEnv* env, jclass, jstring text, jint prot) {
+    const std::string t = jutf(env, text);
+    const int fd = shim<int(WINAPK_GUEST_ABI*)(const char*, size_t)>("ASharedMemory_create")("test", 4096);
+    if (fd < 0) return -1;
+    shim<int64_t(WINAPK_GUEST_ABI*)(int, const void*, size_t)>("write")(fd, t.c_str(), t.size() + 1);
+    shim<int(WINAPK_GUEST_ABI*)(int, int)>("ASharedMemory_setProt")(fd, prot);
+    return fd;
+}
+// What a region holds, mapped (MAP_SHARED, PROT_READ), and its protection mask: "<text>|prot=<mask>".
+jstring JNICALL Shim_regionText(JNIEnv* env, jclass, jint fd) {
+    auto* mmap = shim<void*(WINAPK_GUEST_ABI*)(void*, size_t, int, int, int, int64_t)>("mmap");
+    auto* munmap = shim<int(WINAPK_GUEST_ABI*)(void*, size_t)>("munmap");
+    const int prot = shim<int(WINAPK_GUEST_ABI*)(int, int, void*)>("ioctl")(fd, 0x7706, nullptr);  // ASHMEM_GET_PROT_MASK
+    void* p = mmap(nullptr, 4096, 1, 1, fd, 0);
+    std::string out = p != reinterpret_cast<void*>(-1) ? static_cast<const char*>(p) : "(no mapping)";
+    if (p != reinterpret_cast<void*>(-1)) munmap(p, 4096);
+    out += "|prot=" + std::to_string(prot);
+    return env->NewStringUTF(out.c_str());
+}
+jint JNICALL Shim_sendWithFd(JNIEnv* env, jclass, jint sock, jstring bytes, jint fd) {
+    const std::string b = jutf(env, bytes);
+    GuestIovec v{const_cast<char*>(b.data()), b.size()};
+    GuestCmsgFd c{sizeof(size_t) + 3 * sizeof(int), 1, 1, fd, 0};  // SOL_SOCKET, SCM_RIGHTS
+    GuestMsghdr m{nullptr, 0, &v, 1, fd >= 0 ? &c : nullptr, fd >= 0 ? sizeof(c) : 0, 0};
+    const int64_t r = shim<int64_t(WINAPK_GUEST_ABI*)(int, const GuestMsghdr*, int)>("sendmsg")(sock, &m, 0);
+    return static_cast<jint>(r < 0 ? -guest_errno() : r);
+}
+// One recvmsg: the bytes, and with a descriptor "|" and what Shim_regionText says of it.
+jstring JNICALL Shim_recvWithFd(JNIEnv* env, jclass cls, jint sock) {
+    char buf[256] = {0};
+    GuestIovec v{buf, sizeof(buf) - 1};
+    GuestCmsgFd c{0, 0, 0, -1, 0};
+    GuestMsghdr m{nullptr, 0, &v, 1, &c, sizeof(c), 0};
+    const int64_t r = shim<int64_t(WINAPK_GUEST_ABI*)(int, GuestMsghdr*, int)>("recvmsg")(sock, &m, 0);
+    if (r < 0) return env->NewStringUTF(("errno " + std::to_string(guest_errno())).c_str());
+    std::string out(buf, static_cast<size_t>(r));
+    if (m.controllen >= sizeof(size_t) + 3 * sizeof(int) && c.type == 1 && c.fd >= 0) {
+        jstring t = Shim_regionText(env, cls, c.fd);
+        out += "|" + jutf(env, t);
+        shim<int(WINAPK_GUEST_ABI*)(int)>("close")(c.fd);
+    }
+    return env->NewStringUTF(out.c_str());
+}
 // NativeLog.print, which the framework's logging ends in: to stderr.
 void JNICALL Log_print(JNIEnv* env, jclass, jint, jstring tag, jstring msg) {
     const char* t = tag ? env->GetStringUTFChars(tag, nullptr) : nullptr;
@@ -90,8 +184,18 @@ const winapk::host::HostMethod kOs[] = {
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "handleForFd", "(I)J", Os_handleForFd),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "closeHandle", "(J)V", Os_closeHandle),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "close", "(I)I", Os_close),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "dup", "(I)I", Os_dup),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLog", "print", "(ILjava/lang/String;Ljava/lang/String;)V",
                        Log_print),
+};
+
+const winapk::host::HostMethod kShimTest[] = {
+    WINAPK_HOST_NATIVE("com.macapk.loader.BinderTransportTest", "socketPair", "()[I", Shim_socketPair),
+    WINAPK_HOST_NATIVE("com.macapk.loader.BinderTransportTest", "region", "(Ljava/lang/String;I)I", Shim_region),
+    WINAPK_HOST_NATIVE("com.macapk.loader.BinderTransportTest", "regionText", "(I)Ljava/lang/String;", Shim_regionText),
+    WINAPK_HOST_NATIVE("com.macapk.loader.BinderTransportTest", "sendWithFd", "(ILjava/lang/String;I)I",
+                       Shim_sendWithFd),
+    WINAPK_HOST_NATIVE("com.macapk.loader.BinderTransportTest", "recvWithFd", "(I)Ljava/lang/String;", Shim_recvWithFd),
 };
 
 bool bind(JNIEnv* env, const winapk::host::HostMethod* m, size_t n) {
@@ -167,6 +271,8 @@ int wmain(int argc, wchar_t** argv) {
     std::string main_class = utf8(argv[2]);
     for (char& c : main_class)
         if (c == '.') c = '/';
+    if (main_class == "com/macapk/loader/BinderTransportTest" && !bind(env, kShimTest, sizeof kShimTest / sizeof kShimTest[0]))
+        return fail("binding the shim test natives");
     jclass k = env->FindClass(main_class.c_str());
     jmethodID main = k ? env->GetStaticMethodID(k, "main", "([Ljava/lang/String;)V") : nullptr;
     if (!main) {
