@@ -23,6 +23,16 @@
 //
 // A child's status is Linux's: exit code << 8; a child ended by kill() is that signal; one ended
 // by an exception (an access violation, a fail-fast) is SIGSEGV, or SIGABRT for a fail-fast.
+//
+// The programs an app starts are its process group, as on Android, where the activity manager
+// kills an app's whole process group when the app's process dies (ProcessList.killProcessGroup):
+// here a Windows job object the app's process holds, with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+// (app_process_group). The app's process is not in it (the system broker and the AOT worker it
+// starts outlive it, as they must); every program it starts joins it first thing (--app-job,
+// join_app_process_group), and a program's own programs are born in it. So a program lives as long
+// as the app, whatever program started it (a helper that starts a daemon and exits leaves the
+// daemon running, as Android does), and none outlives the app, however the app ends: when its
+// process ends, its handle closes and Windows ends the job's processes.
 
 #include "bionic_internal.h"
 #include "winapk/guest_abi.h"
@@ -31,6 +41,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -296,6 +307,8 @@ int spawn(const std::string& path, const std::wstring& host, char* const* argv, 
     std::wstring cmd = quote(exec) + L" --exec --android-root " + quote(android_root());
     if (!app_package().empty()) cmd += L" --app " + quote(wide(app_package())) + L" " + quote(app_data_dir());
     cmd += L" --uid " + std::to_wstring(app_uid());
+    const std::string group = winapk::app_process_group();
+    if (!group.empty()) cmd += L" --app-job " + quote(wide(group));
     for (char* const* e = envp; e && *e; ++e) cmd += L" --env " + quote(wide(*e));
     cmd += L" -- " + quote(host);
     for (char* const* a = argv; a && *a; ++a) cmd += L" " + quote(wide(*a));
@@ -648,3 +661,92 @@ bool child_kill(int pid, int sig, int* result) {
 ShimTable process_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 }  // namespace winapk::bionic
+
+// ---- the app's process group ---------------------------------------------------------------------
+
+namespace winapk {
+
+namespace {
+
+std::mutex g_group_lock;
+bool g_group_joined = false;  // a program (--exec): its group is the app's, never one of its own
+std::string g_group;          // "<app pid>:<job handle in the app>", or empty
+
+DWORD WINAPI end_with_app(void* app) {
+    WaitForSingleObject(static_cast<HANDLE>(app), INFINITE);
+    TerminateProcess(GetCurrentProcess(), 128 + 9);  // as SIGKILL leaves it
+    return 0;
+}
+
+}  // namespace
+
+std::string app_process_group() {
+    std::lock_guard<std::mutex> hold(g_group_lock);
+    if (g_group_joined || !g_group.empty()) return g_group;
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);  // not inheritable: only this process holds it
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+        std::fprintf(stderr, "[win.apk] no job object for the app's programs (error %lu): one may outlive the app\n",
+                     static_cast<unsigned long>(GetLastError()));
+        if (job) CloseHandle(job);
+        g_group_joined = true;  // not again
+        return {};
+    }
+    // The handle stays open until the process ends; its closing is what ends the programs.
+    g_group = std::to_string(GetCurrentProcessId()) + ":" +
+              std::to_string(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(job)));
+    return g_group;
+}
+
+bool join_app_process_group(const std::string& group) {
+    std::lock_guard<std::mutex> hold(g_group_lock);
+    g_group_joined = true;
+    g_group = group;
+    if (group.empty()) return true;
+    const size_t colon = group.find(':');
+    if (colon == std::string::npos) return true;
+    const DWORD pid = static_cast<DWORD>(std::strtoul(group.c_str(), nullptr, 10));
+    const auto value = static_cast<uintptr_t>(std::strtoull(group.c_str() + colon + 1, nullptr, 10));
+    HANDLE app = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!app) return false;  // the app has ended: its group with it
+    // A process id is reused only after its process has ended, so a process created after this one
+    // is not the app that started it.
+    FILETIME ac{}, sc{}, x{}, k{}, u{};
+    if (!GetProcessTimes(app, &ac, &x, &k, &u) || !GetProcessTimes(GetCurrentProcess(), &sc, &x, &k, &u) ||
+        CompareFileTime(&ac, &sc) > 0 || WaitForSingleObject(app, 0) != WAIT_TIMEOUT) {
+        CloseHandle(app);
+        return false;
+    }
+    bool in = false;
+    DWORD error = 0;
+    HANDLE job = nullptr;
+    if (DuplicateHandle(app, reinterpret_cast<HANDLE>(value), GetCurrentProcess(), &job, 0, FALSE,
+                        DUPLICATE_SAME_ACCESS)) {
+        BOOL already = FALSE;
+        in = (IsProcessInJob(GetCurrentProcess(), job, &already) && already) ||
+             AssignProcessToJobObject(job, GetCurrentProcess());
+        if (!in) error = GetLastError();
+        // Only the app holds the job: had it ended since, this closing ends this process.
+        CloseHandle(job);
+    } else {
+        error = GetLastError();
+    }
+    if (in) {
+        CloseHandle(app);
+        return true;
+    }
+    if (WaitForSingleObject(app, 0) != WAIT_TIMEOUT) {
+        CloseHandle(app);
+        return false;
+    }
+    // Not in the job (a job this process may not join): it waits for the app itself.
+    std::fprintf(stderr, "[win.apk] a program not in the app's job (error %lu): it ends when the app does\n",
+                 static_cast<unsigned long>(error));
+    if (HANDLE w = CreateThread(nullptr, 64 << 10, end_with_app, app, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) {
+        CloseHandle(w);
+    }
+    return true;
+}
+
+}  // namespace winapk

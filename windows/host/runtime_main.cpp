@@ -1837,6 +1837,12 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         v.push_back("-Dwinapk.jdk=" + jvm_path(o.jdk));
         v.push_back("-Dwinapk.lib=" + jvm_path(o.lib));
     }
+    // The app's process group: the job its Android programs join, ProcessBuilder's as the shim's
+    // (jdk.internal.util.WinApkExec, src/bionic/process.cpp). Held by this process; they end with it.
+    {
+        const std::string group = winapk::app_process_group();
+        if (!group.empty()) v.push_back("-Dwinapk.app.job=" + group);
+    }
     // Guest code's "/data/...", "/sdcard/..." resolve under the same folder.
     winapk::set_android_root(utf8(android_root.wstring()).c_str());
     // java.io and java.nio take "/data/...", "/storage/emulated/0/..." for the
