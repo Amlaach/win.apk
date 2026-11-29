@@ -911,6 +911,34 @@ from its environment carries a setting from the launcher, serves a test, or
 turns on a log. [`windows/README.md`](../windows/README.md#environment-variables)
 lists every one.
 
+### Command-line flags for Chromium-based apps
+
+Chrome and other apps built on Chromium read their command-line flags from a
+file, as they do on a phone. Every build reads `/data/local/<name>-command-line`
+(Chrome's is `chrome-command-line`), a folder only root can write on a phone.
+The other spelling, under `/data/local/tmp`, is read only by a debuggable
+build or by the app set as the debug app with USB debugging on, and Win.apk
+reports neither. Win.apk's `/data/local` is a folder you own, so here you are
+root: put the file in `%LOCALAPPDATA%\Win.apk\android\data\local\` and start
+the app again.
+
+```bat
+mkdir "%LOCALAPPDATA%\Win.apk\android\data\local"
+echo chrome --single-process> "%LOCALAPPDATA%\Win.apk\android\data\local\chrome-command-line"
+```
+
+The first word is the program's name and is ignored; the rest are Chromium
+switches. Chrome writes the flags it read to its log
+(`cr_CommandLine: COMMAND-LINE FLAGS: [...] (from /data/local/chrome-command-line)`).
+The file is the device's, as on a phone: every app that reads that name sees
+it (Chrome's stable, beta, dev and canary builds all read
+`chrome-command-line`). Delete the file to go back.
+
+`--single-process` runs Chrome's renderer, GPU and utility code inside the
+browser's own process. Without it Chrome starts them as services declared
+`android:isolatedProcess`, each of which needs a process of its own, which
+Win.apk does not start yet.
+
 ## Troubleshooting
 
 Common problems, what the lines of a log mean, and how to report a problem
