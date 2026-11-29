@@ -154,6 +154,7 @@ constexpr UINT kSetupFetched = WM_APP + 22;   // lParam: new SetupFetch (apkeep'
 constexpr UINT kInstallSets = WM_APP + 23;    // lParam: new std::vector<InstallSet> (a batch's files as installs)
 constexpr UINT kQuitIfIdle = WM_APP + 24;     // maybe_quit found nothing left: end, if that is still so
 constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a file read before its install)
+constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -167,6 +168,7 @@ enum Cmd { kCmdOpen = 200, kCmdStop, kCmdInfo, kCmdRemove };
 HINSTANCE g_inst;
 HWND g_main;
 bool g_quitting = false;  // the library's window is being destroyed: the process is ending (maybe_quit)
+int g_forwarded_runs = 0;  // shortcuts' starts handed over (kRunForwarded) and not yet begun: they keep the process
 HFONT g_edit_font, g_mono_font;
 HBRUSH g_edit_brush, g_code_brush;
 float g_dpi = 96;
@@ -206,8 +208,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"All files", L"כל הקבצים"},
         {L"Install an Android app", L"התקנת אפליקציית Android"},
         {L"Installing {0}…", L"מתקין את {0}…"},
-        {L"{0} is still being installed.", L"{0} עדיין בהתקנה."},
-        {L"Remove {0}?", L"להסיר את {0}?"},
+            {L"Remove {0}?", L"להסיר את {0}?"},
         {L"Remove", L"הסרה"},
         {L"{0} was removed.", L"{0} הוסרה."},
         {L"Done", L"סיום"},
@@ -1308,6 +1309,17 @@ std::string launcher_error_line(const std::wstring& what, DWORD err) {
                         std::to_wstring(err) + L")\r\n");
 }
 
+// A line of the launcher's own at the end of `log` (an existing log, whose writer has ended).
+void append_log_line(const fs::path& log, const std::string& line) {
+    HANDLE f = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    const std::string text = line + "\r\n";
+    DWORD n = 0;
+    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
+    CloseHandle(f);
+}
+
 // The same line as a log of its own: `log` is replaced, since no runtime wrote it this time.
 void log_launcher_error(const fs::path& log, const std::wstring& what, DWORD err) {
     std::error_code ec;
@@ -1321,23 +1333,29 @@ void log_launcher_error(const fs::path& log, const std::wstring& what, DWORD err
     CloseHandle(f);
 }
 
-// The runtime ended with an NTSTATUS (0xC...): Windows ended it, often before it could write a line (a DLL
-// that does not load stops it before main). Appended to its log, after the runtime's own lines, with what the
-// status means when it is a known one.
+// How the runtime ended, when not cleanly, appended to its log after the runtime's own lines. An NTSTATUS
+// (0xC...): Windows ended it, often before it could write a line (a DLL that does not load stops it before
+// main), with what the status means when it is a known one. Any other code too: a process ended from outside
+// (TerminateProcess) writes nothing of its own, and its log would otherwise just stop.
 void log_runtime_status(const fs::path& log, DWORD code) {
-    if (log.empty() || code < 0xC0000000u) return;
-    const wchar_t* what = code == 0xC0000135u   ? L"a DLL it needs was not found"
-                          : code == 0xC0000139u ? L"a DLL it needs lacks a function (a mismatched DLL)"
-                          : code == 0xC000007Bu ? L"a DLL it needs is not a valid 64-bit image"
-                          : code == 0xC0000142u ? L"a DLL it needs failed to initialize"
-                          : code == 0xC0000005u ? L"an access violation"
-                          : code == 0xC00000FDu ? L"a stack overflow"
-                          : code == 0xC0000409u ? L"a fail-fast stop (a broken check or a stack buffer overrun)"
-                                                : L"ended by Windows";
-    wchar_t hex[16];
-    swprintf(hex, 16, L"0x%08lX", static_cast<unsigned long>(code));
-    const std::string line =
-        wide_to_utf8(L"[E] launcher: winapk-runtime.exe ended with " + std::wstring(hex) + L" (" + what + L")\r\n");
+    if (log.empty() || code == 0) return;
+    std::string line;
+    if (code < 0xC0000000u) {
+        line = "[I] launcher: winapk-runtime.exe ended with exit code " + std::to_string(code) + "\r\n";
+    } else {
+        const wchar_t* what = code == 0xC0000135u   ? L"a DLL it needs was not found"
+                              : code == 0xC0000139u ? L"a DLL it needs lacks a function (a mismatched DLL)"
+                              : code == 0xC000007Bu ? L"a DLL it needs is not a valid 64-bit image"
+                              : code == 0xC0000142u ? L"a DLL it needs failed to initialize"
+                              : code == 0xC0000005u ? L"an access violation"
+                              : code == 0xC00000FDu ? L"a stack overflow"
+                              : code == 0xC0000409u ? L"a fail-fast stop (a broken check or a stack buffer overrun)"
+                                                    : L"ended by Windows";
+        wchar_t hex[16];
+        swprintf(hex, 16, L"0x%08lX", static_cast<unsigned long>(code));
+        line = wide_to_utf8(L"[E] launcher: winapk-runtime.exe ended with " + std::wstring(hex) + L" (" + what +
+                            L")\r\n");
+    }
     HANDLE f = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
@@ -1501,16 +1519,35 @@ RunEnd finish_run(const std::wstring& name) {
     return end ? *end : RunEnd{false, true, true};
 }
 
+bool install_under_way(const std::wstring& name);
+
 // Runs the app and reports to the library's window: kRunReady when its window is up (the
 // handshake's event), then kRunExited. The splash waits for the first.
 DWORD WINAPI run_thread(void* param) {
     std::unique_ptr<RunJob> job(static_cast<RunJob*>(param));
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE ready = CreateEventW(&sa, TRUE, FALSE, nullptr);
+    // An install or update of the app under way, here or in another process (another launcher's install
+    // window, the install helper): the app starts once it is in, as the copy just installed, with the splash
+    // up meanwhile. Started now, its runtime would find the install holding the app's single-instance lock,
+    // take it for a running copy, wait for that copy's window and end: nothing would open. Stopping the
+    // splash ends the wait too.
+    const ULONGLONG t0 = GetTickCount64();
+    bool waited = false;
+    for (;;) {
+        AcquireSRWLockShared(&g_proc_lock);
+        const bool stop = g_runs.stop_requested(job->name);
+        ReleaseSRWLockShared(&g_proc_lock);
+        if (stop || !install_under_way(job->name)) break;
+        waited = true;
+        Sleep(200);
+    }
     AcquireSRWLockShared(&g_proc_lock);
     const bool stopped_early = g_runs.stop_requested(job->name);
     ReleaseSRWLockShared(&g_proc_lock);
     const fs::path log = stopped_early ? fs::path() : start_run_log(job->name);
+    // Said at the end of the log, once the run is over: the runtime's own output starts it afresh.
+    const long long waited_ms = waited ? static_cast<long long>(GetTickCount64() - t0) : -1;
     HANDLE p = stopped_early ? nullptr
                              : start_runtime(L"--apk \"" + job->apk.wstring() + L"\"", log, job->name, ready, job->env);
     DWORD code = 1;
@@ -1533,6 +1570,10 @@ DWORD WINAPI run_thread(void* param) {
         }
         WaitForSingleObject(p, INFINITE);
         GetExitCodeProcess(p, &code);
+        if (waited_ms >= 0 && !log.empty()) {
+            append_log_line(log, "[I] launcher: this start waited " + std::to_string(waited_ms) +
+                                     " ms for an install of the app to end");
+        }
         log_runtime_status(log, code);
         AcquireSRWLockExclusive(&g_proc_lock);
         g_runs.ended_with(job->name, code);
@@ -1770,6 +1811,15 @@ struct InstallClaim {
     InstallClaim(const InstallClaim&) = delete;
     InstallClaim& operator=(const InstallClaim&) = delete;
 };
+
+// Whether an install of `name` is under way or waiting for its turn: queued in this library (is_pending), or
+// holding its claim in any process of the session (this library's install thread, another launcher's install
+// window, the install helper). A start waits for it (run_thread).
+bool install_under_way(const std::wstring& name) {
+    if (is_pending(name)) return true;
+    const InstallClaim claim(name, false);
+    return claim.mutex && !claim.held;
+}
 
 // The install's record (android\data\app\.<name>.installed: the installed base.apk's path, in UTF-8), which
 // the runtime writes once it has installed the app from its library file (runtime_main.cpp, install_app).
@@ -4724,11 +4774,9 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     return true;
 }
 
+// The starting window shows at once; while an install of the app is under way, the app opens when it ends
+// (run_thread).
 void launch(const App& app) {
-    if (is_pending(app.name)) {
-        info(fmt(L"{0} is still being installed.", {app.label}), kInfo);
-        return;
-    }
     // An app with no launcher activity opens the activity chosen for it (see above).
     std::wstring start_cls;
     if (const std::vector<std::string> lines = package_of(app.name); has_no_launcher(lines)) {
@@ -4749,6 +4797,14 @@ void launch(const App& app) {
     }
     CloseHandle(CreateThread(nullptr, 0, run_thread, job, 0, nullptr));
     update_timer();
+}
+
+// A shortcut's app (Win.apk.exe --run <library apk>, here or handed over by another start): the library's
+// app of that name, or the file itself when the library does not list it.
+void open_shortcut_app(const fs::path& apk) {
+    const std::wstring name = apk.stem().wstring();
+    const App* app = find_app(name);
+    launch(app ? *app : App{name, label_of(name), apk});
 }
 
 void appops_forget(const std::string& pkg);
@@ -11012,6 +11068,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
             if (cds->dwData != kCopyOpen || cds->cbData < sizeof(wchar_t)) return FALSE;
             const std::wstring text(static_cast<const wchar_t*>(cds->lpData), cds->cbData / sizeof(wchar_t) - 1);
+            if (!text.empty() && text[0] == L'R') {
+                // A shortcut's app: started after this message returns, so a question it may ask (which activity
+                // to open) does not hold the start that sent it past its timeout, which would then start it too.
+                // Until then it keeps the process (work_keeps_process); one that is ending already refuses it, and
+                // the start that sent it opens the app itself.
+                const size_t nl = text.find(L'\n');
+                if (g_quitting || nl == std::wstring::npos || nl + 1 >= text.size()) return FALSE;
+                ++g_forwarded_runs;
+                PostMessageW(hwnd, kRunForwarded, 0, reinterpret_cast<LPARAM>(new std::wstring(text.substr(nl + 1))));
+                return TRUE;
+            }
             size_t at = text.find(L'\n');
             std::vector<fs::path> files;
             while (at != std::wstring::npos) {
@@ -11023,6 +11090,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             install_files(files);
             if (!text.empty() && text[0] == L'L') show_library(SW_SHOWDEFAULT);
             return TRUE;
+        }
+        case kRunForwarded: {
+            std::unique_ptr<std::wstring> apk(reinterpret_cast<std::wstring*>(lp));
+            --g_forwarded_runs;
+            open_shortcut_app(*apk);
+            maybe_quit();  // nothing came of it (a choice of activity cancelled): the hidden process may end
+            return 0;
         }
         case WM_ACTIVATEAPP:  // another program (an app's store, the install helper) may have changed the library
             if (wp && IsWindowVisible(hwnd) && !any_pending() && library_stamp() != g_library_stamp) refresh();
@@ -12939,10 +13013,13 @@ int permission_main(int argc, wchar_t** argv) {
 }
 
 // One Win.apk.exe serves the library, the install window and the splashes: another start hands
-// its files (or its wish to see the library) to it in a WM_COPYDATA, as one string of paths
-// separated by '\n', led by "L" for "show the library" or "F" for files only.
+// its files (or its wish to see the library, or a shortcut's app) to it in a WM_COPYDATA, as one string
+// of paths separated by '\n', led by "L" for "show the library", "F" for files only or "R" for the app
+// a shortcut opens (--run, its one path). A shortcut's start that ran on its own beside the library would
+// be a second launcher, whose app's runtime the first one's end_background_work would end while its
+// window is not up yet (the first launcher closing as the app starts).
 
-bool forward_to_running(bool show_library, const std::vector<fs::path>& files) {
+bool forward_to_running(wchar_t kind, const std::vector<fs::path>& files) {
     // Explorer starts one process per selected file, all at once: the first takes the mutex and makes the
     // window, the others wait for that window to hand their file over.
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\WinApk-launcher");
@@ -12953,7 +13030,7 @@ bool forward_to_running(bool show_library, const std::vector<fs::path>& files) {
         other = FindWindowW(L"WinApkLibrary", nullptr);
     }
     if (!other) return false;  // keep the mutex (leaked on purpose) for as long as this process serves
-    std::wstring text = show_library ? L"L" : L"F";
+    std::wstring text(1, kind);
     for (const fs::path& f : files) text += L"\n" + fs::absolute(f).wstring();
     DWORD pid = 0;
     GetWindowThreadProcessId(other, &pid);
@@ -12984,15 +13061,19 @@ void show_library(int show) {
 // Whether `pid` runs a program of this install (its bin\, jre\, clang\...) other than Win.apk.exe
 // itself and the uninstaller: the runtime, and what it started (the framework archive's java, the
 // translation's clang).
-bool ours_to_end(DWORD pid) {
+fs::path process_image(DWORD pid) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return false;
+    if (!p) return {};
     wchar_t buf[MAX_PATH * 4];
     DWORD n = MAX_PATH * 4;
     const bool named = QueryFullProcessImageNameW(p, 0, buf, &n) != 0;
     CloseHandle(p);
-    if (!named) return false;
-    const fs::path image(std::wstring(buf, n));
+    return named ? fs::path(std::wstring(buf, n)) : fs::path();
+}
+
+bool ours_to_end(DWORD pid) {
+    const fs::path image = process_image(pid);
+    if (image.empty()) return false;
     const std::wstring file = image.filename().wstring();
     if (_wcsicmp(file.c_str(), exe_path().filename().c_str()) == 0 || _wcsnicmp(file.c_str(), L"unins", 5) == 0)
         return false;
@@ -13024,29 +13105,72 @@ std::set<DWORD> windowed_processes() {
 // Win.apk goes on with nothing on screen, so closing it is how the user stops it all (a phone stops
 // such work with the app's own Force stop). Each of these is cut off safely: a translation or a dump
 // goes on where it was next time, and the broker writes its files whole (a temporary file, then a
-// rename). A process with a window on screen is left alone (windowed_processes).
+// rename). A process with a window on screen is left alone (windowed_processes), and so is what another
+// Win.apk.exe of this install started, itself or through what it started: that launcher is alive and ends
+// its own when it ends. Without that, a launcher closing would end another's app while its window is not
+// up yet (an app started from its shortcut as the library closes, before --run was handed to the library).
 void end_background_work() {
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
     const std::set<DWORD> windowed = windowed_processes();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W pe{sizeof(pe)};
-    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+    std::vector<PROCESSENTRY32W> all;
+    {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) all.push_back(pe);
+    }
+    CloseHandle(snap);
+    // A process's creation time, 0 when it cannot be asked: a parent id names the parent only if that process
+    // started before its child (ids are reused once a process is gone).
+    auto started = [](DWORD pid) -> uint64_t {
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return 0;
+        FILETIME created{}, exited{}, kernel{}, user{};
+        const bool ok = GetProcessTimes(p, &created, &exited, &kernel, &user) != 0;
+        CloseHandle(p);
+        return ok ? (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime : 0;
+    };
+    std::map<DWORD, DWORD> parent_of;
+    std::set<DWORD> other_launchers;  // this install's other Win.apk.exe processes
+    for (const PROCESSENTRY32W& e : all) {
+        parent_of[e.th32ProcessID] = e.th32ParentProcessID;
+        if (e.th32ProcessID != GetCurrentProcessId() && _wcsicmp(e.szExeFile, exe_path().filename().c_str()) == 0) {
+            const fs::path image = process_image(e.th32ProcessID);
+            if (!image.empty() && _wcsicmp(image.c_str(), exe_path().c_str()) == 0)
+                other_launchers.insert(e.th32ProcessID);
+        }
+    }
+    auto another_launchers = [&](DWORD pid) {
+        uint64_t child = started(pid);
+        for (int depth = 0; depth < 8 && child; ++depth) {
+            const auto it = parent_of.find(pid);
+            if (it == parent_of.end()) return false;
+            const DWORD parent = it->second;
+            const uint64_t when = started(parent);
+            if (!when || when > child) return false;  // gone, or a later process with a reused id
+            if (other_launchers.count(parent)) return true;
+            pid = parent;
+            child = when;
+        }
+        return false;
+    };
+    for (const PROCESSENTRY32W& e : all) {
         DWORD theirs = 0;
-        if (pe.th32ProcessID == GetCurrentProcessId() || windowed.count(pe.th32ProcessID) ||
-            !ProcessIdToSessionId(pe.th32ProcessID, &theirs) || theirs != session || !ours_to_end(pe.th32ProcessID))
+        if (e.th32ProcessID == GetCurrentProcessId() || windowed.count(e.th32ProcessID) ||
+            !ProcessIdToSessionId(e.th32ProcessID, &theirs) || theirs != session || !ours_to_end(e.th32ProcessID) ||
+            another_launchers(e.th32ProcessID))
             continue;
-        if (HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID)) {
+        if (HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, e.th32ProcessID)) {
             TerminateProcess(p, 1);
             CloseHandle(p);
         }
     }
-    CloseHandle(snap);
 }
 
 // What keeps the process when the library is not shown, besides an app's window it did not start
-// (windowed_processes): an install window, a splash, a file being read before its install, an app it started (to
+// (windowed_processes): an install window, a splash, a shortcut's start handed over and not yet begun
+// (g_forwarded_runs), a file being read before its install, an app it started (to
 // report how it ended), the log or Threads window, a maintenance window it opened (until kMaintenanceEnded, and only
 // when the user did not close the library: maintenance.h, wait_for_window; otherwise the process ends now and
 // end_background_work ends the window too), and a download the user started: Win.apk's update (whose installer then
@@ -13054,6 +13178,7 @@ void end_background_work() {
 // the library closed.
 bool work_keeps_process() {
     return g_install_wnd || g_log_wnd || g_debug_wnd || !g_splashes.empty() || any_runs() || any_pending() ||
+           g_forwarded_runs > 0 ||
            probes_pending() || mw::wait_for_window(g_maintenance != nullptr, g_closed_by_user) ||
            g_update.downloading() || g_store_setup.busy();
 }
@@ -13137,10 +13262,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"app-not-responding") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
+        // The library's process, when there is one, opens it (forward_to_running says why).
+        if (forward_to_running(L'R', {run_apk})) {
+            LocalFree(argv);
+            OleUninitialize();
+            return 0;
+        }
     } else if (!permission) {
         for (int i = 1; i < argc; ++i)
             if (is_app_file(argv[i])) files.emplace_back(argv[i]);
-        if (forward_to_running(files.empty(), files)) {
+        if (forward_to_running(files.empty() ? L'L' : L'F', files)) {
             LocalFree(argv);
             OleUninitialize();
             return 0;
@@ -13214,10 +13345,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                     CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, inst, nullptr);
 
     if (!run_apk.empty()) {
-        // A shortcut: the app, with its splash; nothing else unless it fails.
-        const std::wstring name = run_apk.stem().wstring();
-        const App* app = find_app(name);
-        launch(app ? *app : App{name, label_of(name), run_apk});
+        open_shortcut_app(run_apk);  // a shortcut: the app, with its splash; nothing else unless it fails
     } else if (!files.empty()) {
         // Opened from Explorer, or dropped on the program: only the install window.
         install_files(files);

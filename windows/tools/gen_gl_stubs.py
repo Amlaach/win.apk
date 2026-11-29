@@ -142,6 +142,18 @@ FUNCTIONLESS = {
     "GL_OES_compressed_ETC2_sRGB8_alpha8_texture", "GL_OES_compressed_ETC2_sRGB8_texture",
 }
 
+# Extensions whose own block in the header declares no function, because the
+# header declares their functions under the extension that combines them: the
+# EGL registry's EXT_device_base is EXT_device_enumeration plus EXT_device_query,
+# and eglext.h puts all four functions in its block. Their functions, by their
+# specs. Without this a guest was told EGL_EXT_device_query with no
+# eglQueryDisplayAttribEXT to call: Chrome's GL bindings found the extension,
+# took a null pointer for the function and called it.
+SPLIT_FUNCTIONS = {
+    "EGL_EXT_device_enumeration": ["eglQueryDevicesEXT"],
+    "EGL_EXT_device_query": ["eglQueryDeviceAttribEXT", "eglQueryDeviceStringEXT", "eglQueryDisplayAttribEXT"],
+}
+
 DSA_ONLY = re.compile(r"gl(Named\w+|TextureStorage\w*EXT|TextureAttachMemoryNV|TexturePageCommitmentMemNV)")
 
 # Where an extension's name and its entry points are declared. On Android a
@@ -401,6 +413,7 @@ def main():
             if p != prefix:
                 continue
             for name, funcs in extensions(path, api, entry, p):
+                funcs = SPLIT_FUNCTIONS.get(name, funcs)
                 # The first header to declare an extension wins, as for functions.
                 if name in ok or not all(f in callable_names for f in funcs):
                     continue

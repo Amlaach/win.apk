@@ -50,7 +50,8 @@ app (its base and splits such as `config.arm64_v8a.apk`) install together
 when you drop them or choose them together, as `adb install-multiple`
 installs them. Win.apk refuses what Android refuses, with Android's reason
 in the log: a split on its own ("Full install must include a base package"),
-a base that declares its splits required without them
+a base that requires its splits without them, such as a Play app's
+`base.apk` without its `config.arm64_v8a` part
 (`INSTALL_FAILED_MISSING_SPLIT`), and parts of another app or another
 version. The app's install from before is then left as it was.
 
@@ -98,6 +99,11 @@ Installs run one at a time, in a small install window:
 - When it is done: **Open** starts the app, **Close** closes the window, and
   **Show in library** opens the library with the app selected. With several
   apps each one has its own **Open**.
+- An app opened while it is being installed or updated (its shortcut, its
+  tile) shows its starting window at once and opens when the install is done,
+  as the version just installed. A phone's launcher shows such an app's icon
+  greyed out with the install's progress and does not open it until the
+  install is done.
 - When it fails: one sentence on why, **Report a problem** under it (see
   [Reporting a problem](troubleshooting.md#reporting-a-problem)), **Show log** (the install
   log, in the window) and **Copy details** (the reason, Win.apk's version and
@@ -904,6 +910,34 @@ There are no switches that change how Win.apk behaves: what the runtime reads
 from its environment carries a setting from the launcher, serves a test, or
 turns on a log. [`windows/README.md`](../windows/README.md#environment-variables)
 lists every one.
+
+### Command-line flags for Chromium-based apps
+
+Chrome and other apps built on Chromium read their command-line flags from a
+file, as they do on a phone. Every build reads `/data/local/<name>-command-line`
+(Chrome's is `chrome-command-line`), a folder only root can write on a phone.
+The other spelling, under `/data/local/tmp`, is read only by a debuggable
+build or by the app set as the debug app with USB debugging on, and Win.apk
+reports neither. Win.apk's `/data/local` is a folder you own, so here you are
+root: put the file in `%LOCALAPPDATA%\Win.apk\android\data\local\` and start
+the app again.
+
+```bat
+mkdir "%LOCALAPPDATA%\Win.apk\android\data\local"
+echo chrome --single-process> "%LOCALAPPDATA%\Win.apk\android\data\local\chrome-command-line"
+```
+
+The first word is the program's name and is ignored; the rest are Chromium
+switches. Chrome writes the flags it read to its log
+(`cr_CommandLine: COMMAND-LINE FLAGS: [...] (from /data/local/chrome-command-line)`).
+The file is the device's, as on a phone: every app that reads that name sees
+it (Chrome's stable, beta, dev and canary builds all read
+`chrome-command-line`). Delete the file to go back.
+
+`--single-process` runs Chrome's renderer, GPU and utility code inside the
+browser's own process. Without it Chrome starts them as services declared
+`android:isolatedProcess`, each of which needs a process of its own, which
+Win.apk does not start yet.
 
 ## Troubleshooting
 

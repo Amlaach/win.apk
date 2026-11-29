@@ -112,8 +112,10 @@ PY
     -o "$OUT/libwinapk_bionic_guest.so" "$HERE/guest/bionic_guest.c" -L"$STUBS" -Wl,--no-as-needed -lz
 
 # Raw system calls in x86_64 code (winapk-syscall-test): SYSCALL instructions in
-# a constructor, in exported functions and in code written at run time.
-"$CC" "${COMMON[@]}" -Wl,-soname,libwinapk_syscall_guest.so \
+# a constructor, in exported functions and in code written at run time. With an
+# unwind table (.eh_frame_hdr), as an NDK build has: the scan's list of the
+# functions reached only through a pointer.
+"$CC" "${COMMON[@]}" -funwind-tables -Wl,--eh-frame-hdr -Wl,-soname,libwinapk_syscall_guest.so \
     -o "$OUT/libwinapk_syscall_guest.so" "$HERE/guest/syscall_guest.c"
 # Its company: code written at run time as a JIT writes it, with no SYSCALL
 # (jit_guest.c), and ordinary compiled code with none either, which the loader

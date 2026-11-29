@@ -652,7 +652,7 @@ WINAPK_GUEST_ABI int AMediaCodec_configure(Codec* c, MediaFormat* format, const 
     c->sample_rate = format->int32("sample-rate", &v) ? v : 0;
     c->channels = format->int32("channel-count", &v) ? v : 0;
     c->yuv = format->int32("color-format", &v) && v == kColorP010 ? vd::YuvLayout::kP010 : vd::YuvLayout::kI420;
-    c->surface = surface && surface == native_window_handle() ? surface : nullptr;
+    c->surface = surface && native_window_is_ours(surface) ? surface : nullptr;
     if (surface && !c->surface) log_once("AMediaCodec_configure: not the runtime's window; output to buffers", c->mime);
     c->csd0 = format->buffer("csd-0");
     c->csd1 = format->buffer("csd-1");
@@ -916,7 +916,14 @@ int release_output(Codec* c, size_t index, bool render) {
     }
     if (frame) {  // converted and shown outside the lock: the window takes its time
         std::vector<uint32_t> argb = vd::frame_argb(*frame);
-        if (!argb.empty()) guest_frame_present(argb.data(), frame->width, frame->height);
+        // A SurfaceTexture's window (a TextureView's) takes the picture on its stream; the screen's
+        // shows it as the guest layer.
+        if (argb.empty()) {
+        } else if (native_window_is_texture(c->surface)) {
+            native_window_texture_frame(c->surface, argb.data(), frame->width, frame->height);
+        } else {
+            guest_frame_present(argb.data(), frame->width, frame->height);
+        }
     }
     return kOk;
 }
@@ -932,7 +939,7 @@ WINAPK_GUEST_ABI int AMediaCodec_setOutputSurface(Codec* c, const void* surface)
     if (!c) return kErrInvalidObject;
     std::lock_guard<std::mutex> hold(c->lock);
     // Android allows switching between surfaces, not between a surface and buffers.
-    if (!c->surface || !surface || surface != native_window_handle()) return kErrInvalidOperation;
+    if (!c->surface || !surface || !native_window_is_ours(surface)) return kErrInvalidOperation;
     c->surface = surface;
     return kOk;
 }

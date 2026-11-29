@@ -148,7 +148,8 @@ public class AospAppLifecycleTest {
     static final List<String> platform = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> PLATFORM_EXPECTED = List.of("safety center true enabled false",
             "backup transport null enabled false", "mH callback saw the launch true",
-            "main tid is pid true, another thread's is not true");
+            "main tid is pid true, another thread's is not true",
+            "launch intent NEW_TASK true RESET_TASK_IF_NEEDED true");
     static final List<String> SLICES_EXPECTED = List.of("Slices.onCreate", "App.onCreate", "manager true",
             "pinned [content://" + SLICES + "/s]", "bound /s hi", "full access false");
 
@@ -285,6 +286,11 @@ public class AospAppLifecycleTest {
                 platform.add("mH callback saw the launch " + mhSaw);
                 platform.add("main tid is pid " + (android.os.Process.myTid() == android.os.Process.myPid())
                         + ", another thread's is not " + (other[0] != android.os.Process.myPid()));
+                // The home screen's start is a task's (Launcher3: NEW_TASK | RESET_TASK_IF_NEEDED); Chrome's
+                // first run starts itself again, and finishes, when the intent has no NEW_TASK.
+                int lf = getIntent().getFlags();
+                platform.add("launch intent NEW_TASK " + ((lf & Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+                        + " RESET_TASK_IF_NEEDED " + ((lf & Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) != 0));
                 startService(new Intent(this, Started.class).putExtra("s", "go"));
                 sendOrderedBroadcast(new Intent(STATIC).setPackage(PKG).putExtra("v", "m"), null,
                         new android.content.BroadcastReceiver() {
@@ -358,14 +364,17 @@ public class AospAppLifecycleTest {
 
         @Override protected void onSaveInstanceState(Bundle out) {
             super.onSaveInstanceState(out);
-            // Once First is stopped, the display changes size (a configuration change neither
-            // activity declares): Second, resumed, is relaunched now; First, stopped, only when it
-            // comes back (ensureActivityConfiguration skips an invisible activity). The relaunched
-            // Second finishes.
+            // Once First is stopped, the display turns and changes size (a configuration change
+            // neither activity declares): Second, resumed, is relaunched now; First, stopped, only
+            // when it comes back (ensureActivityConfiguration skips an invisible activity). The
+            // relaunched Second finishes. The orientation, since a change of size alone that crosses
+            // none of the app's size buckets is no reason to relaunch (SizeConfigurationBuckets).
             if (!resized) {
                 resized = true;
                 Configuration c = new Configuration(launchConfig);
-                c.screenWidthDp = 400;
+                c.screenWidthDp = 640;
+                c.screenHeightDp = 360;
+                c.orientation = Configuration.ORIENTATION_LANDSCAPE;
                 com.winapk.aospapp.AospAppHost.INSTANCE.configurationChanged(c);
             }
         }

@@ -121,9 +121,8 @@ void argb_from_rgba(const uint32_t* rgba, uint32_t* argb, int W, int H) {
     }
 }
 
-}  // namespace
-
-void gl_read_current(std::vector<uint32_t>* argb, int W, int H) {
+// The current draw surface's W x H pixels, glReadPixels' RGBA bytes, bottom row first.
+const std::vector<uint32_t>& read_rgba(int W, int H) {
     thread_local std::vector<uint32_t> rgba;
     rgba.resize(static_cast<size_t>(W) * H);
     // Whatever the app left bound stays its own: the frame is FBO 0, read
@@ -141,8 +140,28 @@ void gl_read_current(std::vector<uint32_t>* argb, int W, int H) {
     if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, align);
     if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(pbo));
     if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
+    return rgba;
+}
+
+}  // namespace
+
+void gl_read_current(std::vector<uint32_t>* argb, int W, int H) {
+    const std::vector<uint32_t>& rgba = read_rgba(W, H);
     argb->resize(rgba.size());
     argb_from_rgba(rgba.data(), argb->data(), W, H);
+}
+
+void gl_read_current_with_alpha(std::vector<uint32_t>* argb, int W, int H) {
+    const std::vector<uint32_t>& rgba = read_rgba(W, H);
+    argb->resize(rgba.size());
+    for (int y = 0; y < H; ++y) {
+        const uint32_t* src = rgba.data() + static_cast<size_t>(H - 1 - y) * W;
+        uint32_t* dst = argb->data() + static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x) {
+            const uint32_t p = src[x];  // bytes R, G, B, A
+            dst[x] = (p & 0xff000000u) | ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
+        }
+    }
 }
 
 void* gl_shared_display() { return init() ? g_display : nullptr; }

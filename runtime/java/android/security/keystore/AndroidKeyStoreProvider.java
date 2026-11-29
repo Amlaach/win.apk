@@ -115,10 +115,18 @@ public class AndroidKeyStoreProvider extends Provider {
         MacApkKeyStoreBackend.configure(dataDir);
     }
 
-    // Mirrors AOSP install(): register the provider once. Idempotent.
+    // Mirrors AOSP install(): register the provider once, and with it
+    // "AndroidKeyStoreBCWorkaround" -- the provider apps name for Cipher/Mac/
+    // Signature with AndroidKeyStore keys (flutter_secure_storage:
+    // Cipher.getInstance("RSA/ECB/PKCS1Padding", "AndroidKeyStoreBCWorkaround")).
+    // AOSP inserts it right after BC; here both are appended (lowest priority),
+    // so unqualified lookups never resolve to them. Idempotent.
     public static void install() {
         if (Security.getProvider(PROVIDER_NAME) == null) {
             Security.addProvider(new AndroidKeyStoreProvider());
+        }
+        if (Security.getProvider(AndroidKeyStoreBCWorkaroundProvider.PROVIDER_NAME) == null) {
+            Security.addProvider(new AndroidKeyStoreBCWorkaroundProvider());
         }
     }
 }

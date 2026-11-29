@@ -414,9 +414,7 @@
     {"EGL_EXT_create_context_robustness", ""}, \
     {"EGL_EXT_device_drm", ""}, \
     {"EGL_EXT_device_drm_render_node", ""}, \
-    {"EGL_EXT_device_enumeration", ""}, \
     {"EGL_EXT_device_openwf", ""}, \
-    {"EGL_EXT_device_query", ""}, \
     {"EGL_EXT_device_query_name", ""}, \
     {"EGL_EXT_device_type", ""}, \
     {"EGL_EXT_explicit_device", ""}, \

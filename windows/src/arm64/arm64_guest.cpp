@@ -985,6 +985,8 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
     return true;
 }
 
+uint64_t guest_return_address() { return t_state && t_state->depth > 0 ? t_state->cpu.x[30] : 0; }
+
 void* host_callable(void* fn) {
     if (!is_guest_code(fn)) return fn;
     static std::mutex lock;

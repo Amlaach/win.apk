@@ -445,6 +445,8 @@ jobs:
         run: ./build/winapk-exec-test.exe guest/winapk_exec_guest
       - name: Run the guest linker test
         run: ./build/winapk-linker-test.exe guest/link
+      - name: Run the libart.so stand-in test (the hook site of ART's LoadClass)
+        run: ./build/winapk-art-stand-in-test.exe
       - name: Run the raw system call test (SYSCALL in x86_64 guest code)
         run: ./build/winapk-syscall-test.exe guest
       - name: Run the crash report test (a guest handler declines, a minidump is written)
@@ -600,6 +602,17 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/appinstall-test)" com.winapk.tools.AppInstallTest \
             "$(cygpath -w "$RUNNER_TEMP/appinstall")" | tee appinstall-test.log
           grep -q "ALL PASSED" appinstall-test.log
+      - name: Run the in-memory DEX elements test
+        run: |
+          # DexPathList.makeInMemoryDexElements and its elements put into a loader's
+          # pathList.dexElements, as NetEase's protector hands an app's code over; the buffers
+          # are read at the first class; DexFile.getClassNameList(mCookie). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/inmemory-dex-test windows/test/java/InMemoryDexElementsTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/inmemory-dex-test)" InMemoryDexElementsTest \
+            | tee inmemory-dex-test.log
+          grep -q "ALL PASSED" inmemory-dex-test.log
       - name: Run the File.renameTo test
         run: |
           # A file renamed onto an existing one replaces it, as on Android
@@ -649,6 +662,15 @@ jobs:
             --add-exports java.base/jdk.internal.util=ALL-UNNAMED \
             -Dwinapk.android.root="$(cygpath -w "$RUNNER_TEMP")" \
             -cp "$(cygpath -w build/android-paths-test)" AndroidPathsTest
+      - name: Run the dynamic DEX cache dir test (converted jars under the data dir's host name)
+        run: |
+          # A DEX converted at run time goes to <data dir>/code_cache/macapk-dex by the data dir's
+          # host name (winapk.data.dir), where URLClassPath finds the jar, not under /data/user/0.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dyn-dex-dir-test windows/test/java/dalvik/system/DynDexCacheDirTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/dyn-dex-dir-test);$cp" dalvik.system.DynDexCacheDirTest 2>&1 | tee dyn-dex-dir-test.log
+          grep -q "ALL PASSED" dyn-dex-dir-test.log
       - name: Run the ProcessBuilder test (an Android program run by winapk-runtime --exec)
         run: |
           # ProcessBuilder on an app's ELF program goes through winapk-runtime.exe --exec
@@ -705,6 +727,35 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/notification-actions-test windows/test/java/com/macapk/loader/NotificationActionsTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/notification-actions-test)" \
             com.macapk.loader.NotificationActionsTest
+      - name: Run the unresolved catch type test
+        run: |
+          # A catch clause whose exception class is missing (an SDK R8 stripped) never matches, as on ART,
+          # for the app's converted jar, an in-memory DEX and DexFile.loadClass. Verification off, as the
+          # runtime runs (-Xverify:none): a verifier would fail the class over the missing catch type.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/unresolved-catch-test windows/test/java/UnresolvedCatchTypeTest.java
+          "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
+            -cp "$cp;$(cygpath -w build/unresolved-catch-test)" UnresolvedCatchTypeTest 2>&1 | tee unresolved-catch-test.log
+          grep -q "ALL PASSED" unresolved-catch-test.log
+      - name: Run the DEX converter's broken debug info test
+        run: |
+          # A method whose debug_info_off points past the DEX (a protector's in-memory DEX) converts.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bad-debug-info-test windows/test/java/com/macapk/dex/BadDebugInfoTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bad-debug-info-test)" com.macapk.dex.BadDebugInfoTest \
+            2>&1 | tee bad-debug-info-test.log
+          grep -q "ALL PASSED" bad-debug-info-test.log
+      - name: Run the isolated splits DEX test
+        run: |
+          # An app with android:isolatedSplits="true" (Chrome): its feature splits' DEX stays out of the
+          # base's classes.jar, as each has a class loader of its own on a device.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/isolated-splits-test windows/test/java/com/macapk/dex/IsolatedSplitsDexTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/isolated-splits-test)" com.macapk.dex.IsolatedSplitsDexTest             2>&1 | tee isolated-splits-test.log
+          grep -q "ALL PASSED" isolated-splits-test.log
       - name: Run the service discovery test
         run: |
           # NsdManager over a stand-in for Windows' DNS-SD, on a plain JVM: found and lost services,
@@ -756,7 +807,8 @@ jobs:
           # Framework methods that were stubs (windows/test/apicheck/Completeness.java
           # lists them) checked against what Android's do: AnimatorSet's interpolator,
           # View's clip bounds and the drawing cut to them, Process.getElapsedCpuTime
-          # and getUid/GidForName, ExpandableListView's packed positions.
+          # and getUid/GidForName, ExpandableListView's packed positions, Build's private
+          # property readers (getString/getLong/getStringList, reached by reflection).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           # In winapk-runtime (--java-test): the framework as compiled (build/java, Win.apk's own views and
           # resources, which these tests exercise) with AOSP's graphics bound, the only graphics it has.
@@ -774,6 +826,15 @@ jobs:
           "$JAVA_HOME/bin/javac" -d build/pbe-test windows/test/java/PbeProvidersTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/pbe-test)" PbeProvidersTest
+      - name: Run the AndroidKeyStoreBCWorkaround test
+        run: |
+          # The second provider AndroidKeyStoreProvider.install() registers, as on a device, which apps
+          # name for Cipher/Mac/Signature with AndroidKeyStore keys: flutter_secure_storage wraps its AES
+          # key with Cipher.getInstance("RSA/ECB/PKCS1Padding", "AndroidKeyStoreBCWorkaround") (and the
+          # OAEP form), plus AES/GCM, AES/CBC, HmacSHA256 and SHA256withECDSA with keystore keys.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar)" -d build/bcw-test             windows/test/java/KeyStoreBCWorkaroundTest.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")"             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/bcw-test)" KeyStoreBCWorkaroundTest
       - name: Run the DateTimeView test
         run: |
           # android.widget.DateTimeView (a notification template's time) as
@@ -923,6 +984,15 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/update-tests)" \
             com.macapk.loader.ProcessCrashesTest "$(cygpath -w "$RUNNER_TEMP")" | tee process-crashes-test.log
           grep -q "ALL PASSED" process-crashes-test.log
+      - name: Run the DexFile entries test
+        run: |
+          # dalvik.system.DexFile.entries() names classes with dots, as ART's DescriptorToDot does
+          # (ARouter's route scan keeps the names under its routes package and Class.forName's them).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dexfile-entries-test windows/test/java/DexFileEntriesTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/dexfile-entries-test)" DexFileEntriesTest             2>&1 | tee dexfile-entries-test.log
+          grep -q "ALL PASSED" dexfile-entries-test.log
       - name: Run the scan record test
         run: |
           # android.bluetooth.le.ScanRecord's parser over the advertising bytes

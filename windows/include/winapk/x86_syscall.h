@@ -29,14 +29,20 @@
 //     never changed, and never pays for it): memory the guest asks to make
 //     executable through mmap or mprotect is given everything it asked for but
 //     execution, and when it first runs, the handler decodes from the
-//     instruction that faulted, patches what it finds, and then makes the
-//     pages it decoded executable. A later mprotect to executable after the
-//     guest rewrote them starts that over.
+//     instruction that faulted and from every function the unwind table
+//     (.eh_frame_hdr) of the library holding it lists on a page it is about
+//     to open (an unpacked library's own, once written: the functions its
+//     code reaches only through pointers, a thread's start routine, a
+//     callback), patches what it finds, and then makes the pages it decoded
+//     executable. A later mprotect to executable after the guest rewrote them
+//     starts that over. The table is not read at load: a packed library's
+//     table may be whole while the code it lists is still packed.
 //
 // What differs from a device (docs/research/packers.md):
 //   * A guest that reads its own code back sees 0f 0b where it wrote 0f 05.
 //   * A SYSCALL reached only through an indirect jump into a page that was
-//     already executable is not found.
+//     already executable, in code no unwind table lists (hand-written
+//     assembly without CFI, code a JIT wrote), is not found.
 //   * Windows writes the exception record below the stack pointer, where the
 //     System V ABI lets a leaf function keep 128 bytes of locals (the red
 //     zone); a leaf that keeps them there across a SYSCALL loses them.
@@ -45,6 +51,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace winapk::x86 {
 
@@ -72,6 +79,21 @@ struct CodeRange {
 // linear in it.
 size_t patch_syscalls(const CodeRange* ranges, size_t nranges, const uintptr_t* entries, size_t nentries,
                       size_t* instructions = nullptr);
+
+// The start of every function an unwind table lists: `hdr` is a library's
+// .eh_frame_hdr in memory (its PT_GNU_EH_FRAME segment, `size` bytes), whose
+// sorted table gives each function's first address relative to `hdr`. Appends
+// them to `out` and returns how many; 0, and nothing appended, for bytes that
+// are not such a table (another version or encoding, a count larger than the
+// segment, addresses out of order): a packed library's segment holds
+// compressed bytes until its stub has run.
+size_t unwind_function_starts(const uint8_t* hdr, size_t size, std::vector<uintptr_t>* out);
+
+// The loader's note of an x86_64 library's unwind table: [image, image +
+// image_size) the library, `hdr` its PT_GNU_EH_FRAME segment (`size` bytes),
+// read when code in the library first runs from pages made executable at run
+// time. forget() of the whole image drops it.
+void add_unwind_table(const void* image, size_t image_size, const uint8_t* hdr, size_t size);
 
 // The protection the shim gives [addr, addr + len) for a guest's mmap or
 // mprotect asking for `prot` (Linux PROT_* bits): `prot` itself, or, once a

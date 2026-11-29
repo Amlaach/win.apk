@@ -103,6 +103,14 @@ void check_guest_extensions() {
         check(what.c_str(), told == (reported && resolves(e)));
     }
     check("an unknown extension is not passed on", !winapk::host::guest_extension_allowed("GL_WINAPK_no_such"));
+    // EGL_EXT_device_query's functions are declared in EGL_EXT_device_base's block of eglext.h;
+    // the guest has no wrapper for eglQueryDisplayAttribEXT, so it is not told of the extension
+    // (Chrome called the null pointer it got for it).
+    const char* dq = winapk::host::guest_extension_functions("EGL_EXT_device_query");
+    check("EGL_EXT_device_query needs eglQueryDisplayAttribEXT",
+          !dq || std::string(dq).find("eglQueryDisplayAttribEXT") != std::string::npos);
+    check("EGL_EXT_device_query is not passed on without its functions",
+          !winapk::host::guest_extension_allowed("EGL_EXT_device_query"));
 }
 
 // One GL thread of an app: its own context on the app's display and a 16x16

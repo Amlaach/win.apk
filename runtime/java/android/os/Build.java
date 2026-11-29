@@ -194,6 +194,32 @@ public class Build {
     public static final String ODM_SKU =
             SystemProperties.get("ro.boot.product.hardware.sku", UNKNOWN);
 
+    // AOSP core/java/android/os/Build.java's private property readers. Nothing here
+    // calls them, but libraries reach them by reflection to read system properties
+    // without SystemProperties' hidden API (ijiami's risk detection calls
+    // getDeclaredMethod("getString", String.class) on a background thread; the
+    // NoSuchMethodException it got was printed at every check). Same bodies as AOSP's.
+    private static String getString(String property) {
+        return SystemProperties.get(property, UNKNOWN);
+    }
+
+    private static String[] getStringList(String property, String separator) {
+        String value = SystemProperties.get(property);
+        if (value.isEmpty()) {
+            return new String[0];
+        } else {
+            return value.split(separator);
+        }
+    }
+
+    private static long getLong(String property) {
+        try {
+            return Long.parseLong(SystemProperties.get(property));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     // AOSP :1630-:1644 -- the getBackportedFixStatus() value domain.
     public static final int BACKPORTED_FIX_STATUS_UNKNOWN = 0;
     public static final int BACKPORTED_FIX_STATUS_FIXED = 1;

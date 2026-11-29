@@ -84,7 +84,9 @@ public class AppInstallTest {
         check("kept splits listed in order", AppInstall.keptSplits(apk).size() == 2
                 && AppInstall.keptSplits(apk).get(0).getFileName().toString().equals("split_config.x86_64.apk"));
 
-        // Installed again from the kept files, as the runtime does with a stale record.
+        // Installed again from the kept files, as the runtime does with a stale record. The app has made its
+        // library read-only meanwhile (AliExpress' libsgmain.so is): Linux removes it all the same.
+        dir.resolve("lib/x86_64/libnative.so").toFile().setReadOnly();
         Files.delete(record);
         rc = AppInstall.install(apk, android, "x86_64,arm64-v8a", record);
         check("kept .apk + .splits install again", rc == 0);
@@ -244,6 +246,18 @@ public class AppInstallTest {
         check("required split types: one missing is refused",
                 String.valueOf(AppInstall.validateSession(List.of(typed, abiTyped))).startsWith("INSTALL_FAILED_MISSING_SPLIT"));
         check("required split types: all present installs", AppInstall.validateSession(List.of(typed, abiTyped, dpiTyped)) == null);
+
+        // A Play bundle's base names requiredSplitTypes with no isSplitRequired (Mizrahi Tefahot, issue #223:
+        // base__abi,base__density): ApkLite counts that as requiring its splits, so the base alone is refused.
+        Path playBase = Files.write(library.resolve("play-base.apk"), zip(Map.of("AndroidManifest.xml",
+                manifest(pkg, null, 7, false, "abi,density", null))));
+        check("required split types without isSplitRequired: the base alone is refused",
+                String.valueOf(AppInstall.validateSession(List.of(playBase))).equals(
+                        "INSTALL_FAILED_MISSING_SPLIT: Missing split for " + pkg));
+        check("required split types without isSplitRequired: one type missing is refused",
+                String.valueOf(AppInstall.validateSession(List.of(playBase, abiTyped))).startsWith("INSTALL_FAILED_MISSING_SPLIT"));
+        check("required split types without isSplitRequired: all present installs",
+                AppInstall.validateSession(List.of(playBase, abiTyped, dpiTyped)) == null);
 
         // Parts of other apps or versions, or a split twice: refused with Android's messages.
         Path other = Files.write(library.resolve("other.apk"), zip(Map.of("AndroidManifest.xml",
