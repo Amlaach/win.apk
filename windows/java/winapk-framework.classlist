@@ -1307,6 +1307,7 @@ java/security/Provider
 @lambda-form-invoker [LF_RESOLVE] java.lang.invoke.Invokers$Holder linkToTargetMethod LJLL_L
 @lambda-proxy com/macapk/loader/Boot run ([Ljava/security/Provider;JLjava/util/concurrent/CountDownLatch;)Ljava/lang/Runnable; ()V REF_invokeStatic com/macapk/loader/Boot lambda$run$6 ([Ljava/security/Provider;JLjava/util/concurrent/CountDownLatch;)V ()V
 com/macapk/loader/HttpAgent
+com/macapk/loader/ZoneRules
 android/os/Build$VERSION
 com/macapk/loader/PresentedSdk
 com/macapk/loader/BinaryXmlParser
