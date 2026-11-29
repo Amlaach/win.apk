@@ -445,6 +445,8 @@ jobs:
         run: ./build/winapk-exec-test.exe guest/winapk_exec_guest
       - name: Run the guest linker test
         run: ./build/winapk-linker-test.exe guest/link
+      - name: Run the libart.so stand-in test (the hook site of ART's LoadClass)
+        run: ./build/winapk-art-stand-in-test.exe
       - name: Run the raw system call test (SYSCALL in x86_64 guest code)
         run: ./build/winapk-syscall-test.exe guest
       - name: Run the crash report test (a guest handler declines, a minidump is written)

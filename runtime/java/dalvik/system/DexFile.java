@@ -99,25 +99,53 @@ public final class DexFile {
      *  in the loader that asks (loadClassBinaryName), as ART's are. */
     DexFile(java.nio.ByteBuffer[] bufs, ClassLoader loader, DexPathList.Element[] elements) throws IOException {
         List<java.nio.ByteBuffer> held = new ArrayList<>();
+        List<java.nio.ByteBuffer> own = new ArrayList<>();
         for (java.nio.ByteBuffer b : bufs) {
             if (b == null) continue;
             if (b.remaining() < 0x70) throw new IOException("in-memory DEX too short: " + b.remaining() + " bytes");
             held.add(b.duplicate());
+            // ART's openInMemoryDexFiles copies the buffer into memory of its own.
+            java.nio.ByteBuffer c = java.nio.ByteBuffer.allocateDirect(b.remaining());
+            c.put(b.duplicate());
+            c.clear();
+            own.add(c);
         }
         if (held.isEmpty()) throw new IOException("no in-memory DEX");
         this.name = "[" + held.size() + " in-memory dex file(s)]";
         this.convertedJarUrl = null;
         this.buffers = held;
+        this.copies = own;
         this.mFileName = null;  // ART: an in-memory DexFile has no file name
         this.mCookie = this.mInternalCookie = newCookie(this);
     }
 
-    /** An in-memory DexFile's images, read at its first use (not when it is made):
-     *  ART reads a DEX in place, so a code item its owner writes into the
-     *  buffer after handing it over (a protector restoring extracted method
-     *  bodies) is what the class gets. Converted one class at a time. */
+    /** An in-memory DexFile's images, read at its first use (not when it is made),
+     *  then converted one class at a time. Protectors that extract method
+     *  bodies put them back after the hand-over, one of two ways:
+     *  <ul>
+     *  <li>from a hook on ART's class loading (ijiami: an inline hook on
+     *  {@code ClassLinker::LoadClass} that writes each method's code into ART's
+     *  copy of the DEX before the original runs; its own buffers are unmapped
+     *  or reused once ART has copied them). When the app has hooked the
+     *  LoadClass of Win.apk's libart.so stand-in, every DEX is read from the
+     *  copy made when this DexFile was, as ART reads its own, and before a class
+     *  is converted the hooked function is called for it
+     *  ({@link com.macapk.loader.NativeLinker#loadClassHook}) and the class's
+     *  code items are read back from the copy. Once per class and only for a
+     *  class that is loaded, as ART does: the protector may stop restoring when
+     *  classes are loaded that an app never loads (an unpacker's sweep);</li>
+     *  <li>into the buffers they handed over (NetEase, with no libart.so to hook):
+     *  a buffer that is still mapped is read as it is at the first use; one
+     *  that is gone, from the copy.</li>
+     *  </ul> */
     private List<java.nio.ByteBuffer> buffers;
+    private List<java.nio.ByteBuffer> copies;  // ART's copies, made in the constructor
     private volatile LazyDexSource lazy;
+    /** The images the converter reads, and where each class of a DEX read from its copy is
+     *  when LoadClass is hooked. */
+    private List<byte[]> hookedImages;
+    private java.util.Map<String, Long> classDefs;  // "a/b/C" -> dex index << 32 | class_def index
+    private final java.util.Set<String> loadedThroughHook = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private LazyDexSource lazy() {
         LazyDexSource l = lazy;
@@ -125,16 +153,177 @@ public final class DexFile {
         synchronized (this) {
             if (lazy == null) {
                 List<byte[]> images = new ArrayList<>();
-                for (java.nio.ByteBuffer b : buffers) {
-                    java.nio.ByteBuffer d = b.duplicate();
+                java.util.BitSet fromCopy = new java.util.BitSet();
+                boolean hooked = classLoadingHooked();
+                for (int i = 0; i < buffers.size(); i++) {
+                    java.nio.ByteBuffer b = buffers.get(i), c = copies.get(i);
+                    java.nio.ByteBuffer src = b;
+                    if (hooked || !stillThere(b)) {
+                        src = c;
+                        fromCopy.set(i);
+                    }
+                    java.nio.ByteBuffer d = src.duplicate();
                     byte[] a = new byte[d.remaining()];
                     d.get(a);
                     images.add(a);
+                }
+                if (hooked) {
+                    System.err.println("[macapk] in-memory DEX: ART's LoadClass is hooked (libart stand-in): "
+                            + buffers.size() + " DEX read from ART's copy, each class loaded through the hook"
+                            + " before it is converted");
+                } else if (!fromCopy.isEmpty()) {
+                    System.err.println("[macapk] in-memory DEX: " + fromCopy.cardinality() + " of " + buffers.size()
+                            + " buffer(s) gone since the hand-over; read from ART's copy");
+                }
+                if (hooked) {
+                    hookedImages = images;
+                    classDefs = indexClassDefs(images, fromCopy);
+                } else {
+                    copies = null;
                 }
                 lazy = LazyDexSource.open(images);
                 if (lazy == null) buffers = null;  // nothing to retry
             }
             return lazy;
+        }
+    }
+
+    private static boolean classLoadingHooked() {
+        try {
+            return com.macapk.loader.NativeLinker.isClassLoadingHooked();
+        } catch (UnsatisfiedLinkError | NoClassDefFoundError e) {
+            return false;  // a runtime without the stand-in
+        }
+    }
+
+    /** ART's LoadClass for {@code slashName}, once, through the protector's hook,
+     *  and its code items copied from ART's copy into the image the converter
+     *  reads. */
+    private void loadThroughHook(String slashName) {
+        if (classDefs == null || !loadedThroughHook.add(slashName)) return;
+        Long at = classDefs.get(slashName);
+        if (at == null) return;
+        int dex = (int) (at >>> 32), index = (int) (long) at;
+        synchronized (this) {
+            java.nio.ByteBuffer copy = copies.get(dex);
+            if (!com.macapk.loader.NativeLinker.loadClassHook(copy, index)) return;
+            byte[] image = hookedImages.get(dex);
+            for (int off : codeItems(image, index)) {
+                int len = codeItemLength(copy, off);
+                if (len > 0 && off + len <= image.length) copy.get(off, image, off, len);
+            }
+            LazyDexSource l = lazy;
+            if (l != null) l.reread(slashName);
+        }
+    }
+
+    private static int u16(byte[] b, int o) { return (b[o] & 0xff) | (b[o + 1] & 0xff) << 8; }
+    private static int u32(byte[] b, int o) { return u16(b, o) | u16(b, o + 2) << 16; }
+    private static int u16(java.nio.ByteBuffer b, int o) { return (b.get(o) & 0xff) | (b.get(o + 1) & 0xff) << 8; }
+    private static int u32(java.nio.ByteBuffer b, int o) { return u16(b, o) | u16(b, o + 2) << 16; }
+
+    /** A uleb128 (or, signed, an sleb128) at pos[0], advancing it. */
+    private static int leb(byte[] b, int[] pos, boolean signed) {
+        int r = 0, shift = 0, x;
+        do {
+            x = b[pos[0]++] & 0xff;
+            r |= (x & 0x7f) << shift;
+            shift += 7;
+        } while (x >= 0x80 && shift < 35);
+        if (signed && shift < 32 && (x & 0x40) != 0) r |= -1 << shift;
+        return r;
+    }
+    private static int leb(java.nio.ByteBuffer b, int[] pos, boolean signed) {
+        int r = 0, shift = 0, x;
+        do {
+            x = b.get(pos[0]++) & 0xff;
+            r |= (x & 0x7f) << shift;
+            shift += 7;
+        } while (x >= 0x80 && shift < 35);
+        if (signed && shift < 32 && (x & 0x40) != 0) r |= -1 << shift;
+        return r;
+    }
+
+    /** "a/b/C" -> dex index << 32 | class_def index for the classes of the DEX in {@code only},
+     *  the first definition winning as in the converter. */
+    private static java.util.Map<String, Long> indexClassDefs(List<byte[]> images, java.util.BitSet only) {
+        java.util.Map<String, Long> out = new java.util.HashMap<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int d = 0; d < images.size(); d++) {
+            byte[] b = images.get(d);
+            try {
+                int stringIdsOff = u32(b, 0x3c), typeIdsOff = u32(b, 0x44);
+                int classDefsSize = u32(b, 0x60), classDefsOff = u32(b, 0x64);
+                for (int i = 0; i < classDefsSize; i++) {
+                    int type = u32(b, classDefsOff + 32 * i);
+                    int str = u32(b, typeIdsOff + 4 * type);
+                    int[] pos = { u32(b, stringIdsOff + 4 * str) };
+                    leb(b, pos, false);  // its length in UTF-16 units
+                    int end = pos[0];
+                    while (b[end] != 0) end++;
+                    String desc = new String(b, pos[0], end - pos[0], java.nio.charset.StandardCharsets.UTF_8);
+                    // The first definition is the one converted; only a DEX read from its copy is hooked.
+                    if (desc.startsWith("L") && desc.endsWith(";") && seen.add(desc) && only.get(d)) {
+                        out.put(desc.substring(1, desc.length() - 1), ((long) d << 32) | i);
+                    }
+                }
+            } catch (RuntimeException e) {
+                System.err.println("[macapk] in-memory DEX " + d + ": class index unreadable: " + e);
+            }
+        }
+        return out;
+    }
+
+    /** The code_off of every method of class_def {@code index} that has code. */
+    private static List<Integer> codeItems(byte[] b, int index) {
+        List<Integer> out = new ArrayList<>();
+        int classData = u32(b, u32(b, 0x64) + 32 * index + 24);
+        if (classData == 0 || classData >= b.length) return out;
+        int[] pos = { classData };
+        int sf = leb(b, pos, false), inf = leb(b, pos, false), dm = leb(b, pos, false), vm = leb(b, pos, false);
+        for (int k = 0; k < sf + inf; k++) { leb(b, pos, false); leb(b, pos, false); }
+        for (int k = 0; k < dm + vm; k++) {
+            leb(b, pos, false);
+            leb(b, pos, false);
+            int codeOff = leb(b, pos, false);
+            if (codeOff != 0) out.add(codeOff);
+        }
+        return out;
+    }
+
+    /** A code item's size in bytes as it now stands in {@code b}: the header,
+     *  the instructions, and the tries and handlers when it has any; -1 when
+     *  it runs past the buffer. */
+    private static int codeItemLength(java.nio.ByteBuffer b, int off) {
+        try {
+            int tries = u16(b, off + 6);
+            long insns = u32(b, off + 12) & 0xffffffffL;
+            long end = off + 16L + 2L * insns;
+            if (end > b.capacity()) return -1;
+            if (tries == 0) return (int) (end - off);
+            if ((end & 3) != 0) end += 2;  // padding to 4
+            end += 8L * tries;
+            int[] pos = { (int) end };
+            int handlers = leb(b, pos, false);
+            for (int h = 0; h < handlers; h++) {
+                int size = leb(b, pos, true);
+                for (int k = 0; k < Math.abs(size); k++) { leb(b, pos, false); leb(b, pos, false); }
+                if (size <= 0) leb(b, pos, false);
+            }
+            return pos[0] - off;
+        } catch (IndexOutOfBoundsException e) {
+            return -1;
+        }
+    }
+
+    /** Whether the buffer handed over is still there to read: a heap buffer
+     *  always; a direct one when all of its memory is still mapped readable. */
+    private static boolean stillThere(java.nio.ByteBuffer live) {
+        if (!live.isDirect()) return true;
+        try {
+            return com.macapk.loader.NativeLinker.isReadable(live);
+        } catch (UnsatisfiedLinkError | NoClassDefFoundError e) {
+            return true;  // no way to ask: read it, as before
         }
     }
 
@@ -343,6 +532,7 @@ public final class DexFile {
     private byte[] classBytes(String slashName) {
         if (buffers != null) {
             LazyDexSource l = lazy();
+            if (l != null) loadThroughHook(slashName);
             return l == null ? null : l.classBytes(slashName);
         }
         if (convertedJarUrl == null) return null;
