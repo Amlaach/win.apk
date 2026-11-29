@@ -1269,13 +1269,27 @@ void enable_universal(View* v) {
                 }
                 if (!wv) return S_OK;
                 const std::wstring method = ans.method;
+                // A request continued with a device's headers that the protocol refuses still goes on, with its
+                // own: never left paused.
+                const std::wstring plain =
+                    ans.device_origin ? L"{\"requestId\":" + wvuni::quote(wvuni::request_id_of(ans.params)) + L"}"
+                                      : std::wstring();
+                auto view = ComPtr<ICoreWebView2>::retain(wv);
                 auto sent = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
                     IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler,
-                    [id, method](HRESULT hr, LPCWSTR result) -> HRESULT {
+                    [id, method, plain, view](HRESULT hr, LPCWSTR result) -> HRESULT {
                         if (FAILED(hr)) {
-                            std::fprintf(stderr, "[win.apk] webview %d: %s refused (0x%08lx %s)\n", id,
+                            std::fprintf(stderr, "[win.apk] webview %d: %s refused (0x%08lx %s)%s\n", id,
                                          wv2::narrow(method).c_str(), static_cast<unsigned long>(hr),
-                                         result ? wv2::narrow(result).c_str() : "");
+                                         result ? wv2::narrow(result).c_str() : "",
+                                         plain.empty() ? "" : "; continued with its own headers");
+                            if (!plain.empty() && view.get()) {
+                                auto again = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                    IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler,
+                                    [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
+                                view->CallDevToolsProtocolMethod(L"Fetch.continueRequest", plain.c_str(),
+                                                                 again.get());
+                            }
                         }
                         return S_OK;
                     });

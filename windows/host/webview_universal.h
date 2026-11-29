@@ -12,9 +12,12 @@
 // https://winapk-file.example), an https origin like any other. So a view created with universal access asks the
 // DevTools protocol's Fetch domain to pause requests: a CORS preflight from a file: document is answered here
 // (204 with the grant, never sent: a device sends none), and the response to its cross-origin request gets the
-// Access-Control-* headers that let the page read it, as universal access does. The request itself, its cookies and
-// its Set-Cookie are the browser's, unchanged. What is not a file: document's (its Origin header is not the file
-// origin) is continued untouched, so a web page in the same view keeps the web's rules, as on a device.
+// Access-Control-* headers that let the page read it, as universal access does. The request goes out as a device's
+// file: page sends it: Origin: file://, not the file origin (a server that trusts file:// only, as Rav-Kav Online's
+// does, refuses https://winapk-file.example on a POST), and no Referer on the file origin. Its body, its other
+// headers, its cookies and its Set-Cookie are the browser's, unchanged. What is not a file: document's (its Origin
+// header is not the file origin) is continued untouched, so a web page in the same view keeps the web's rules, as on
+// a device.
 //
 // The Fetch.requestPaused event's parameters come in as JSON and the answer goes out as JSON: the small JSON reader
 // and writer below are what that needs, no more.
@@ -276,6 +279,7 @@ struct Answer {
     std::wstring method;  // Fetch.continueRequest, Fetch.fulfillRequest or Fetch.continueResponse
     std::wstring params;  // JSON
     bool granted = false; // a file: document's cross-origin request that universal access let through
+    bool device_origin = false;  // continued with a device's Origin (file://) in place of the file origin's
 };
 
 inline std::wstring lower(std::wstring s) { return wvfile::lower(std::move(s)); }
@@ -301,6 +305,42 @@ inline std::vector<std::pair<std::wstring, std::wstring>> grant(const std::wstri
             {L"Vary", L"Origin"}};
 }
 
+// The Origin a file: document's request carries on a device, and the one sent here in place of the file origin's.
+constexpr wchar_t kDeviceFileOrigin[] = L"file://";
+
+// The request's own headers, Origin replaced by a device's (kDeviceFileOrigin) and a Referer on the file origin
+// removed, as Fetch.continueRequest's `headers` (which replace the request's). A device sends no Referer from a file:
+// page (a file: URL is never a referrer), and nothing names https://winapk-file.example there: a server that checks
+// Origin against the origins it trusts (Django's CSRF check on POST, PUT, DELETE) would refuse that one.
+// Measured on Edge 158: the server gets Origin: file:// and no Referer (a Referer given an empty value is not sent,
+// while leaving it out of `headers` keeps the browser's), the request's cookies still go and its Set-Cookie is
+// still stored, and the response stage shows the request with the Origin given here. Not on a redirect's next hop:
+// Chromium follows a redirect with the Origin it computes itself (the file origin), whatever `headers` says there,
+// so a redirected request reaches its target as it did before (granted, read, but with the file origin's Origin).
+inline std::wstring device_headers(const Json* headers, const std::wstring& file_origin) {
+    std::wstring hs = L"[";
+    bool first = true;
+    auto add = [&](const std::wstring& n, const std::wstring& v) {
+        if (!first) hs += L",";
+        first = false;
+        hs += header_pair(n, v);
+    };
+    if (headers && headers->kind == Json::kObject) {
+        for (const auto& m : headers->members) {
+            if (m.second.kind != Json::kString) continue;
+            const std::wstring ln = lower(m.first);
+            if (ln == L"origin") continue;
+            if (ln == L"referer" && wvfile::origin_of(m.second.s) == wvfile::origin_of(file_origin)) {
+                add(m.first, L"");
+                continue;
+            }
+            add(m.first, m.second.s);
+        }
+    }
+    add(L"Origin", kDeviceFileOrigin);
+    return hs + L"]";
+}
+
 // Answers one Fetch.requestPaused. `file_origin` is the origin the app's file: documents are on.
 inline Answer decide(const std::wstring& params_json, const std::wstring& file_origin) {
     Answer a;
@@ -315,17 +355,27 @@ inline Answer decide(const std::wstring& params_json, const std::wstring& file_o
     const Json* headers = req->get(L"headers");
     const std::wstring origin = header(headers, L"Origin");
     const std::wstring url = req->str(L"url");
+    // The page's origin as the browser serializes it: what it checks a response's Access-Control-Allow-Origin
+    // against, whatever Origin the request went out with.
+    const std::wstring page_origin = wvfile::origin_of(file_origin);
     // Only a file: document's request to another origin: the Origin header is the file origin's (WebView2 sends
-    // it on every CORS request and on non-GET ones), the URL is not on it.
-    if (origin.empty() || wvfile::origin_of(origin) != wvfile::origin_of(file_origin)) return a;
-    if (wvfile::origin_of(url) == wvfile::origin_of(file_origin) || wvfile::origin_of(url).empty()) return a;
+    // it on every CORS request and on non-GET ones), or, from the response stage on, the device's file:// given at
+    // the request stage (below); the URL is not on the file origin. No web page sends Origin: file:// (a script
+    // cannot set Origin, and a page's own origin is never a file: one in WebView2).
+    if (origin.empty()) return a;
+    if (wvfile::origin_of(origin) != page_origin && lower(origin) != kDeviceFileOrigin) return a;
+    if (wvfile::origin_of(url) == page_origin || wvfile::origin_of(url).empty()) return a;
     const bool response_stage = p.get(L"responseStatusCode") != nullptr || p.get(L"responseErrorReason") != nullptr;
     if (p.get(L"responseErrorReason")) return a;  // a network error stays one
     if (!response_stage) {
-        // A preflight: a device sends none. Granted here, with what it asks for.
-        if (lower(req->str(L"method")) != L"options") return a;
         const std::wstring want_method = header(headers, L"Access-Control-Request-Method");
-        if (want_method.empty()) return a;
+        if (lower(req->str(L"method")) != L"options" || want_method.empty()) {
+            // The request itself: it goes out as a device's file: page sends it.
+            a.params = L"{\"requestId\":" + quote(id) + L",\"headers\":" + device_headers(headers, file_origin) + L"}";
+            a.device_origin = true;
+            return a;
+        }
+        // A preflight: a device sends none. Granted here, with what it asks for.
         std::wstring hs = L"[";
         bool first = true;
         auto add = [&](const std::wstring& n, const std::wstring& v) {
@@ -333,7 +383,7 @@ inline Answer decide(const std::wstring& params_json, const std::wstring& file_o
             first = false;
             hs += header_pair(n, v);
         };
-        for (const auto& g : grant(origin)) add(g.first, g.second);
+        for (const auto& g : grant(page_origin)) add(g.first, g.second);
         add(L"Access-Control-Allow-Methods", want_method);
         const std::wstring want_headers = header(headers, L"Access-Control-Request-Headers");
         if (!want_headers.empty()) add(L"Access-Control-Allow-Headers", want_headers);
@@ -368,7 +418,7 @@ inline Answer decide(const std::wstring& params_json, const std::wstring& file_o
             }
         }
     }
-    for (const auto& g : grant(origin)) add(g.first, g.second);
+    for (const auto& g : grant(page_origin)) add(g.first, g.second);
     if (!exposed.empty()) add(L"Access-Control-Expose-Headers", exposed);
     hs += L"]";
     const Json* code = p.get(L"responseStatusCode");
