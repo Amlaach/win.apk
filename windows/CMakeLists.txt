@@ -372,7 +372,7 @@ if(WINAPK_JNI_INCLUDE)
   # The host that runs an APK. Like winapk-jvm-run it loads jvm.dll at
   # runtime.
   add_executable(winapk-runtime host/runtime_main.cpp host/exec_main.cpp host/host_natives.cpp host/native_log.cpp
-                              host/native_cocoa.cpp host/win32_window.cpp host/guest_libs.cpp host/java_io_open.cpp
+                              host/native_cocoa.cpp host/guest_remote.cpp host/win32_window.cpp host/guest_libs.cpp host/java_io_open.cpp
                               host/text_input_model.cpp host/tsf_store.cpp host/tsf_session.cpp
                               host/input_pane.cpp host/native_text_input.cpp
                               host/gl/egl10_window.cpp

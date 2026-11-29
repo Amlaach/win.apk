@@ -632,6 +632,15 @@ public final class SystemServer {
         // A secondary process shares the package's data and its installed-app
         // identity: the stub must not treat it as a second COPY of the app.
         if (!proc.equals(mainProcessOf(pr))) env.put("MACAPK_SECONDARY_PROCESS", "1");
+        // A secondary process has no window: what it draws on a Surface it got from the package's
+        // main process (Chromium's GPU process, IGpuProcessCallback.getViewSurface) shows in that
+        // process's window (host/guest_remote.h), whose pid it is told.
+        env.remove("WINAPK_WINDOW_PID");
+        if (!proc.equals(mainProcessOf(pr))) {
+            AppRecord main;
+            synchronized (this) { main = running.get(mainProcessOf(pr)); }
+            if (main != null && main.pid > 0) env.put("WINAPK_WINDOW_PID", Integer.toString(main.pid));
+        }
         // A child process's own children come from this broker too; it never starts another.
         if (CHILD_PROCESSES_ONLY) env.put("MACAPK_BROKER_CHILD_PROCESSES", "1");
         // Win.apk: a service host has no window (and does not hand a launcher
