@@ -1878,8 +1878,38 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
      *  SurfaceView.draw reached through the app's draw path at all?"). */
     private static boolean sPunchLogged;
 
+    /** Set while draw() runs, so dispatchDraw can tell AOSP's two paths apart. */
+    private boolean mMacapkInDraw;
+
     @Override
     public void draw(android.graphics.Canvas canvas) {
+        macapkPunchHole(canvas);
+        mMacapkInDraw = true;
+        try {
+            super.draw(canvas);
+        } finally {
+            mMacapkInDraw = false;
+        }
+    }
+
+    /**
+     * AOSP SurfaceView.dispatchDraw (android14 :524-533): "draw() is not called when SKIP_DRAW is
+     * set", so the hole is punched here then. A view set not to draw (setWillNotDraw(true), which
+     * AOSP's SurfaceView constructor sets on itself) with no background is recorded through
+     * dispatchDraw alone: draw() never ran and the hole was never punched. Chrome's
+     * CompositorView SurfaceViews are such views once Chrome removes their temporary background
+     * (after the first frame is swapped): the window's white background then covered the surface
+     * under the window, and the page Chrome rendered into it was never seen.
+     */
+    @Override
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+        if (!mMacapkInDraw) macapkPunchHole(canvas);
+        super.dispatchDraw(canvas);
+    }
+
+    /** AOSP's clearSurfaceViewPort, on AOSP's condition (`mDrawFinished && !isAboveParent()`),
+     *  for each way this view's surface reaches the screen here. */
+    private void macapkPunchHole(android.graphics.Canvas canvas) {
         if (macapkIsActiveVideoSink()) {
             // v1.0.997: AOSP's own op, not a hand-rolled CLEAR drawRect.
             // SurfaceView.clearSurfaceViewPort is
@@ -1933,7 +1963,6 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
             // condition (draw() :512-521, `!isAboveParent()` -> clearSurfaceViewPort).
             canvas.punchHole(0f, 0f, getWidth(), getHeight(), 0f, 0f, getAlpha());
         }
-        super.draw(canvas);
     }
 
     private final SurfaceHolderImpl holder = new SurfaceHolderImpl(this);
