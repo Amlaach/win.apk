@@ -1108,6 +1108,11 @@ public final class SpecialAccessHandler {
             int i = t.lastIndexOf('\n');
             return i >= 0 ? t.substring(i + 1) : t;
         }
+        /** The helper's `{"status":"identity_refused",...}` (launcher_main.cpp refused(): exit 5,
+         *  which "could not record" shares). */
+        boolean identityRefused() {
+            return exit == 5 && lastLine().contains("\"status\":\"identity_refused\"");
+        }
     }
 
     /** Run one helper verb to completion. Its only output is a few log lines
@@ -1129,8 +1134,22 @@ public final class SpecialAccessHandler {
             }
         }
         int exit = p.waitFor();
-        return new HelperRun(exit, sb.toString());
+        HelperRun r = new HelperRun(exit, sb.toString());
+        if (r.identityRefused() && IDENTITY_REFUSAL_NOTED.compareAndSet(false, true)) {
+            // The helper names the app from its parent process: a library app run from the library
+            // (launcher_main.cpp resolve). Anything else -- a runtime started by hand or by a test
+            // harness on an APK outside the library -- gets no dialog at all, so say why once.
+            NativeLog.w(TAG, "no dialog: the helper does not take this process for an app installed in"
+                    + " Win.apk's library (" + r.lastLine() + "). Only an installed app, run from the"
+                    + " library, is asked; this request is answered from the store as it is (DENIED for a"
+                    + " permission never granted), as when the user declines");
+        }
+        return r;
     }
+
+    /** One warning per process for a helper that refused our identity (see runHelperVerb). */
+    private static final java.util.concurrent.atomic.AtomicBoolean IDENTITY_REFUSAL_NOTED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /** StorageManagerService.killAppForOpChange (sms14 :4838-4845): op 92 went
      *  from ALLOWED to something else, so the process dies. The relaunch of the

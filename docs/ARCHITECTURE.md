@@ -789,7 +789,11 @@ verbs of upstream's macapk-installhelper), which shows the dialog and signs
 the answer into `appops\app-ops.json` with an ECDSA P-256 key
 (`signing-key.p256` under DPAPI, `signing-key.pub` beside it). The runtime
 verifies the signature and never writes the store. The requesting app is
-identified from the parent process, never from arguments. `AppOpsManager`,
+identified from the parent process, never from arguments: a library app run
+from the library. A runtime started on an APK outside the library (by hand, a
+test harness) gets no dialog (`identity_refused`); the request is answered
+from the store as it is, and the runtime logs one `SpecialAccess` warning
+saying so. `AppOpsManager`,
 `checkPermission`, `canDrawOverlays`, `areNotificationsEnabled`, the camera
 and microphone classes all answer from the store.
 
