@@ -811,6 +811,29 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         }
     }
 
+    /** The bytes findClass / macapkDefineDexFileClass defined {@code binaryName}
+     *  from, for the catch-type check after a failed lookup
+     *  (dalvik.system.UnresolvedCatchTypes): classes.jar, the lazy DEX source,
+     *  then BaseDexClassLoader's sources, through the same rewrites (which can
+     *  move bytecode, and with it the exception table's ranges). */
+    @Override
+    protected byte[] macapkClassBytes(String binaryName) {
+        try {
+            String src = remapOriginalName(binaryName);
+            String path = (src != null ? src : binaryName).replace('.', '/');
+            byte[] raw = readClassJarEntry(path + ".class");
+            if (raw == null) {
+                dalvik.system.LazyDexSource lazy = lazySource();
+                if (lazy != null) raw = lazy.classBytes(path);
+            }
+            if (raw == null) raw = super.macapkClassBytes(binaryName);
+            if (raw == null) return null;
+            return ClassFileRewriter.maybeRewrite(remapRewrite(raw), binaryName).bytes;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** DexFile.loadClass(name, this): the class comes from a dex the app opened
      *  itself (Adyen's 3DS2 SDK writes one to code_cache and defines classes out
      *  of it), so it gets the same class-file rewriter pass findClass gives the
@@ -851,9 +874,13 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     // collapsing this to a plain pass-through changes nothing about WHICH
     // class resolves -- only removes the duplicate top half.
     // See docs/efficiency-classload-logging_2026-07-24.md Finding 2.
+    //
+    // BaseDexClassLoader.loadClass(String) is that same call plus the
+    // catch-type placeholder on a miss (dalvik.system.UnresolvedCatchTypes),
+    // so this goes through it.
     @Override
     public Class<?> loadClass(String name) throws ClassNotFoundException {
-        return loadClass(name, false);
+        return super.loadClass(name);
     }
     private static final ThreadLocal<Boolean> ASKING_REQUESTER = new ThreadLocal<>();
 

@@ -70,6 +70,25 @@ public class BaseDexClassLoader extends URLClassLoader {
         ArtJniLibraryOrder.apply(this);
     }
 
+    /** The JVM resolves a class reference through this one-argument form
+     *  (SystemDictionary calls ClassLoader.loadClass(String)); delegation
+     *  from a child loader comes through loadClass(String, boolean) instead,
+     *  so only a lookup that failed everywhere, asked for by the JVM or by
+     *  code, reaches the catch: there, a catch type the JVM is resolving
+     *  during exception dispatch gets a placeholder that never matches, ART's
+     *  rule for a catch clause whose class does not exist. Anything else stays
+     *  not found. See UnresolvedCatchTypes. */
+    @Override
+    public Class<?> loadClass(String name) throws ClassNotFoundException {
+        try {
+            return loadClass(name, false);
+        } catch (ClassNotFoundException notFound) {
+            Class<?> placeholder = UnresolvedCatchTypes.placeholderFor(this, binaryName(name));
+            if (placeholder != null) return placeholder;
+            throw notFound;
+        }
+    }
+
     /** ART accepts a SLASH-separated class name here; HotSpot does not. On a
      *  device, BaseDexClassLoader.findClass reaches DexFile_defineClassNative
      *  (art/runtime/native/dalvik_system_DexFile.cc:490), which looks the name
@@ -102,6 +121,43 @@ public class BaseDexClassLoader extends URLClassLoader {
         }
         return super.loadClass(bn, resolve);
     }
+
+    /** The class-file bytes this loader defined {@code binaryName} from (or
+     *  bytes with the same methods and exception tables), or null: what
+     *  UnresolvedCatchTypes reads a method's exception table from. Only asked
+     *  after a failed lookup. This loader's converted jars, then the DEX files
+     *  that defined classes into it (DexFile.loadClass). AppClassLoader adds
+     *  classes.jar, its lazy DEX source and its define-time rewrites. */
+    protected byte[] macapkClassBytes(String binaryName) {
+        String slash = binaryName.replace('.', '/');
+        for (DexFile d : dexFileSources) {
+            byte[] b = d.macapkClassBytes(slash);
+            if (b != null) return b;
+        }
+        URL u = findResource(slash + ".class");
+        if (u == null) return null;
+        try (java.io.InputStream in = u.openStream()) {
+            return in.readAllBytes();
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
+    /** Defines UnresolvedCatchTypes' placeholder class under this loader's
+     *  per-class lock; a class another thread defined first wins. */
+    final Class<?> macapkDefinePlaceholder(String binaryName, byte[] bytes) {
+        synchronized (getClassLoadingLock(binaryName)) {
+            Class<?> c = findLoadedClass(binaryName);
+            if (c != null) return c;
+            return defineClass(binaryName, bytes, 0, bytes.length);
+        }
+    }
+
+    /** The DexFiles that defined classes into this loader (defineClassFromDexFile),
+     *  for {@link #macapkClassBytes}. A handful per app: one per DEX file or
+     *  buffer, however many classes each defines. */
+    private final java.util.Set<DexFile> dexFileSources =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
 
     /** ART answers loadClass("[B") and HotSpot does not. Every ART loader chain
@@ -172,11 +228,13 @@ public class BaseDexClassLoader extends URLClassLoader {
      *  on this loader finds it. A class this loader already holds is returned
      *  as is (ART's DefineClass returns the class another thread inserted first).
      *  Package-private: only dalvik.system.DexFile reaches it. */
-    final Class<?> defineClassFromDexFile(String binaryName, byte[] bytes) {
+    final Class<?> defineClassFromDexFile(String binaryName, byte[] bytes, DexFile from) {
         synchronized (getClassLoadingLock(binaryName)) {
             Class<?> c = findLoadedClass(binaryName);
             if (c != null) return c;
-            return macapkDefineDexFileClass(binaryName, bytes);
+            c = macapkDefineDexFileClass(binaryName, bytes);
+            if (from != null) dexFileSources.add(from);
+            return c;
         }
     }
 

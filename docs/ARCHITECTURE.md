@@ -129,6 +129,24 @@ a guest library imports (`windows/host/guest_libs.cpp`), is also counted
 this run reached and how often, the busiest first, so a report says which
 missing piece an app kept asking for and not only which it touched once.
 
+A catch clause whose exception class does not exist never matches, as on ART
+(`ArtMethod::FindCatchBlock` skips a catch type it cannot resolve, for classes
+"removed by a pro-guard like tool"); HotSpot instead throws
+`NoClassDefFoundError` out of the exception dispatch. Apps ship that shape when
+R8 stripped an optional SDK but kept the `try`/`catch` around calls into it
+(Dreamehome: Aliyun IoT's `catch (JAQException)` around the missing Alibaba
+Security Guard). Every `BaseDexClassLoader` (the app's loader, `DexClassLoader`,
+`InMemoryDexClassLoader`, classes a `DexFile` defines into one) answers a lookup
+that failed everywhere with a placeholder, `public final synthetic class X
+extends Throwable` with no constructors, only when the JVM itself is resolving
+`X` as the catch type of an exception-table row that covers the throwing
+instruction of the method below the loader's frames
+(`dalvik.system.UnresolvedCatchTypes`). `Class.forName("X")` still throws
+`ClassNotFoundException` until the clause is first reached; after that it
+returns the placeholder, the one difference from ART left. The converter
+emits nothing for this, so it covers classes converted before the change too;
+`windows/test/java/UnresolvedCatchTypeTest.java` checks it.
+
 The providers a phone's system image has are attached in every app's process by
 `Boot.installSystemProviders`, after the app's own: MediaStore (`media`), the
 documents the user picks, and the contacts and call log (`com.android.contacts`,
