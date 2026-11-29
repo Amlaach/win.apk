@@ -644,8 +644,14 @@ jobs:
             awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
                  skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
               "$overlay" > build/ReflectionFactory.unpatched.java
+            # awk, not diff: the runner's MSYS2 has no diffutils.
             tr -d '\r' < build/jdk-src/java.base/jdk/internal/reflect/ReflectionFactory.java \
-              | diff -u - build/ReflectionFactory.unpatched.java \
+              > build/ReflectionFactory.jdk.java
+            awk 'NR == FNR { jdk[FNR] = $0; n = FNR; next }
+                 jdk[FNR] != $0 { printf "line %d:\n- %s\n+ %s\n", FNR, jdk[FNR], $0; bad = 1; exit }
+                 { m = FNR }
+                 END { if (!bad && n != m) { printf "%d lines in the JDK, %d in the overlay\n", n, m; bad = 1 }
+                       exit bad }' build/ReflectionFactory.jdk.java build/ReflectionFactory.unpatched.java \
               || { echo "::error file=$overlay::the overlay no longer matches this JDK's ReflectionFactory; redo the change on its file"; exit 1; }
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the ReflectionFactory overlay was not compared with the JDK's"
