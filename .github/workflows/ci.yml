@@ -774,7 +774,8 @@ jobs:
           # Framework methods that were stubs (windows/test/apicheck/Completeness.java
           # lists them) checked against what Android's do: AnimatorSet's interpolator,
           # View's clip bounds and the drawing cut to them, Process.getElapsedCpuTime
-          # and getUid/GidForName, ExpandableListView's packed positions.
+          # and getUid/GidForName, ExpandableListView's packed positions, Build's private
+          # property readers (getString/getLong/getStringList, reached by reflection).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           # In winapk-runtime (--java-test): the framework as compiled (build/java, Win.apk's own views and
           # resources, which these tests exercise) with AOSP's graphics bound, the only graphics it has.
