@@ -1288,7 +1288,12 @@ the change refused from anyone but the launcher.
    to that task manager. Services, broadcasts and the app's
    providers run through `ActivityThread` too (the activity manager's
    `ActiveServices` and `ActiveBroadcasts`, `installContentProviders`); a
-   service or receiver of another app is the system broker's. The framework
+   service or receiver of another app is the system broker's. A service
+   declared `android:isolatedProcess` (`ServiceInfo.FLAG_ISOLATED_PROCESS`,
+   Chromium's sandboxed renderers) is not started: Android gives it a new
+   process of its own, which Win.apk does not, and hosted in the app's process
+   it takes over that process's statics; its bind fails as one whose process
+   cannot be started does (`bindService` returns false). The framework
    has no `Activity`, `Application`, `ActivityThread`, `Service` or
    `BroadcastReceiver` of its own: it is compiled against AOSP's
    (`windows/scripts/aosp_app_take.sh`), and asks the process's Application
