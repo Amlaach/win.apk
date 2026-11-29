@@ -358,14 +358,17 @@ public class AospAppLifecycleTest {
 
         @Override protected void onSaveInstanceState(Bundle out) {
             super.onSaveInstanceState(out);
-            // Once First is stopped, the display changes size (a configuration change neither
-            // activity declares): Second, resumed, is relaunched now; First, stopped, only when it
-            // comes back (ensureActivityConfiguration skips an invisible activity). The relaunched
-            // Second finishes.
+            // Once First is stopped, the display turns and changes size (a configuration change
+            // neither activity declares): Second, resumed, is relaunched now; First, stopped, only
+            // when it comes back (ensureActivityConfiguration skips an invisible activity). The
+            // relaunched Second finishes. The orientation, since a change of size alone that crosses
+            // none of the app's size buckets is no reason to relaunch (SizeConfigurationBuckets).
             if (!resized) {
                 resized = true;
                 Configuration c = new Configuration(launchConfig);
-                c.screenWidthDp = 400;
+                c.screenWidthDp = 640;
+                c.screenHeightDp = 360;
+                c.orientation = Configuration.ORIENTATION_LANDSCAPE;
                 com.winapk.aospapp.AospAppHost.INSTANCE.configurationChanged(c);
             }
         }
