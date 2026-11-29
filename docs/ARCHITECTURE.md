@@ -651,7 +651,9 @@ Transactions set them) and `Compositor` draws over its window. A
 window drawn in software (`hardwareAccelerated="false"`) posts its bitmap to
 its layer. What the host has as pixels (an EGL window surface read back, a SurfaceView's
 `lockCanvas`, an app's native window, a video frame) is a host layer under the
-windows, seen through the hole a SurfaceView punches, or over them for
+windows, seen through the hole a SurfaceView punches (from `draw`, or from
+`dispatchDraw` when the view will not draw and has no background, as AOSP's
+does), or over them for
 `setZOrderOnTop`. `PixelCopy` reads a window's layer back; a `HARDWARE` bitmap
 is a heap bitmap with its pixels. ANGLE's compiled programs and Skia's shaders
 are kept between runs in the app's cache folder (`EGL_ANDROID_blob_cache`,
