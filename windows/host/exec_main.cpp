@@ -1,8 +1,8 @@
 // exec_main.cpp -- --exec: one Android program (an x86_64 ELF executable) an app started as a child
 // process, run as a Windows process of its own.
 //
-//   winapk-runtime --exec --android-root <dir> [--app <package> <data dir>] [--app-job <pid>:<handle>]
-//                         [--env NAME=value]...
+//   winapk-runtime --exec --android-root <dir> [--app <package> <data dir>] [--uid <uid>]
+//                         [--app-job <pid>:<handle>] [--env NAME=value]...
 //                  -- <program> <argv...>
 //
 // The child is the spawning program started again with --exec (winapk-runtime.exe in an app, the test
@@ -159,7 +159,7 @@ int winapk::host::exec_program_main(int argc, wchar_t** argv) {
     _setmode(0, _O_BINARY);
     _setmode(1, _O_BINARY);
     _setmode(2, _O_BINARY);
-    std::wstring root, package, data_dir, group;
+    std::wstring root, package, data_dir, uid, group;
     std::vector<std::string> env;
     int i = 0;
     for (; i < argc; ++i) {
@@ -173,6 +173,8 @@ int winapk::host::exec_program_main(int argc, wchar_t** argv) {
         } else if (a == L"--app" && i + 2 < argc) {
             package = argv[++i];
             data_dir = argv[++i];
+        } else if (a == L"--uid" && i + 1 < argc) {
+            uid = argv[++i];
         } else if (a == L"--app-job" && i + 1 < argc) {
             group = argv[++i];
         } else if (a == L"--env" && i + 1 < argc) {
@@ -183,7 +185,7 @@ int winapk::host::exec_program_main(int argc, wchar_t** argv) {
         }
     }
     if (i >= argc) {
-        std::fprintf(stderr, "usage: winapk-runtime --exec --android-root <dir> [--app <package> <data dir>] "
+        std::fprintf(stderr, "usage: winapk-runtime --exec --android-root <dir> [--app <package> <data dir>] [--uid <uid>] "
                              "[--app-job <pid>:<handle>] [--env NAME=value]... -- <program> <argv...>\n");
         return 2;
     }
@@ -195,6 +197,7 @@ int winapk::host::exec_program_main(int argc, wchar_t** argv) {
 
     if (!root.empty()) winapk::set_android_root(utf8(root).c_str());
     if (!package.empty()) winapk::set_app_data(utf8(package).c_str(), utf8(data_dir).c_str());
+    if (!uid.empty()) winapk::set_app_uid(static_cast<uint32_t>(std::wcstoul(uid.c_str(), nullptr, 10)));
     winapk::mini_bionic_program_mode(env);
     // In the app's process group before the program runs (and starts programs of its own).
     if (!winapk::join_app_process_group(utf8(group))) TerminateProcess(GetCurrentProcess(), 128 + 9);

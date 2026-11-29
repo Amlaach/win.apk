@@ -625,12 +625,37 @@ jobs:
         run: |
           # Reanimated's write of ART's Field.accessFlags: NoSuchFieldException
           # on HotSpot (caught by Reanimated), and the Field.set on a private
-          # final instance field it then does still takes effect.
+          # final instance field it then does still takes effect; an accessible
+          # static final is written, as on ART
+          # (java_base_patch/jdk/internal/reflect/ReflectionFactory.java).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           "$JAVA_HOME/bin/javac" -d build/final-field-test windows/test/java/FinalFieldReflectionTest.java
           "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
             -cp "$(cygpath -w build/final-field-test)" FinalFieldReflectionTest | tee final-field-test.log
           grep -q "ALL PASSED" final-field-test.log
+          # The overlay is the JDK's ReflectionFactory with one marked block: outside
+          # "Win.apk begin/end" (and with its "// JDK:" line put back) it must be this
+          # JDK's own file, or a JDK update would be rolled back without a word.
+          overlay=windows/java/java_base_patch/jdk/internal/reflect/ReflectionFactory.java
+          if [[ -f "$JAVA_HOME/lib/src.zip" ]]; then
+            mkdir -p build/jdk-src
+            ( cd build/jdk-src && "$JAVA_HOME/bin/jar" xf "$(cygpath -w "$JAVA_HOME/lib/src.zip")" \
+                java.base/jdk/internal/reflect/ReflectionFactory.java )
+            awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
+                 skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
+              "$overlay" > build/ReflectionFactory.unpatched.java
+            # awk, not diff: the runner's MSYS2 has no diffutils.
+            tr -d '\r' < build/jdk-src/java.base/jdk/internal/reflect/ReflectionFactory.java \
+              > build/ReflectionFactory.jdk.java
+            awk 'NR == FNR { jdk[FNR] = $0; n = FNR; next }
+                 jdk[FNR] != $0 { printf "line %d:\n- %s\n+ %s\n", FNR, jdk[FNR], $0; bad = 1; exit }
+                 { m = FNR }
+                 END { if (!bad && n != m) { printf "%d lines in the JDK, %d in the overlay\n", n, m; bad = 1 }
+                       exit bad }' build/ReflectionFactory.jdk.java build/ReflectionFactory.unpatched.java \
+              || { echo "::error file=$overlay::the overlay no longer matches this JDK's ReflectionFactory; redo the change on its file"; exit 1; }
+          else
+            echo "::warning::no lib/src.zip in $JAVA_HOME: the ReflectionFactory overlay was not compared with the JDK's"
+          fi
       - name: Reflection over the framework's classes
         run: |
           # An app's getMethod or getDeclaredField on a framework class (an analytics SDK's on
@@ -824,6 +849,27 @@ jobs:
           "$JAVA_HOME/bin/javac" -d build/pbe-test windows/test/java/PbeProvidersTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/pbe-test)" PbeProvidersTest
+      - name: Run the POSIX file attributes test
+        run: |
+          # java.nio's "posix" and "unix" views as Android's file system has them (the java.base
+          # overlay's sun/nio/fs/WinApkPosixFileAttributeView.java): the modes the shim's stat
+          # gives, chmod as the read-only attribute, the app's uid as owner, Os.stat agreeing, a
+          # read-only file deleted as unlink(2) does; then zip4j 2.11.5 (react-native-zip-archive
+          # 7.0.2's, issue #228) extracting a zip made on Unix with mode 0644. In winapk-runtime
+          # (--java-test): the overlay as staged.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          mkdir -p build/zip4j
+          curl -fsSL -o build/zip4j/zip4j-2.11.5.jar \
+            https://repo1.maven.org/maven2/net/lingala/zip4j/zip4j/2.11.5/zip4j-2.11.5.jar
+          echo "fee9a941f286166d4a19719d818f20e9f3addb3cbd7291c08b67f0e0ce75a9fd  build/zip4j/zip4j-2.11.5.jar" \
+            | sha256sum -c -
+          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar)" -d build/posix-attrs-test \
+            windows/test/java/PosixFileAttributesTest.java
+          ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/posix-attrs-test);$(cygpath -w build/zip4j/zip4j-2.11.5.jar)" \
+            PosixFileAttributesTest 2>&1 | tee posix-attrs-test.log
+          grep -q "ALL PASSED" posix-attrs-test.log
+          ! grep -q "^\[SKIP\]" posix-attrs-test.log
       - name: Run the AndroidKeyStoreBCWorkaround test
         run: |
           # The second provider AndroidKeyStoreProvider.install() registers, as on a device, which apps
@@ -999,6 +1045,19 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/scan-test windows/test/java/ScanRecordTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/scan-test)" ScanRecordTest
+      - name: Run the classic Bluetooth test
+        run: |
+          # Classic discovery, bonding and SDP (BluetoothClassicService) over a stand-in for Windows'
+          # Bluetooth, on a plain JVM: the broadcasts in a device's order with their extras, cancel, the
+          # permission and location rules, a found device's name and class, a live bond state (Windows' paired
+          # list cached), a failed pairing call still ending in BOND_NONE, removeBond refused (it never
+          # unpairs a Windows device: BLUETOOTH_PRIVILEGED), the
+          # UUIDs. Nothing pairs.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-classic-test windows/test/java/android/bluetooth/BluetoothClassicTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-classic-test)"             android.bluetooth.BluetoothClassicTest | tee bt-classic-test.log
+          grep -q "ALL PASSED" bt-classic-test.log
       - name: Run the resource name lookup test
         run: |
           # getIdentifier on AOSP's resources (aosp-resources.jar): LoadedPackage.FindEntryByName as
@@ -1106,45 +1165,60 @@ jobs:
         run: |
           # The staged runtime with its own JRE (stage/jre, bake_jre.sh): the
           # patches are baked in, so the JRE's archive maps. The first start
-          # has no framework archive yet: it records its classes and, at its
-          # exit, starts the background dump; the next start maps the archive.
+          # has no framework archive yet: it records its classes, and its dump
+          # (10 s after its first frame) ends with it: this one exits after 30
+          # frames, so none is made and nothing of it outlives the app (cds.h).
           # AOSP's graphics, resources and views share one archive (framework-aosp-<key>.jsa).
           export WINAPK_HEADLESS=1 WINAPK_HEADLESS_EXIT_AFTER_FRAMES=30
           data="$(cygpath -w "$PWD/cdsdata")"
-          wait_jsa() { for i in $(seq 1 90); do ls cdsdata/cds/framework-$1-*.jsa > /dev/null 2>&1 && break; sleep 2; done
-                       tail -n 5 cdsdata/cds/dump.log; ls -la cdsdata/cds; ls cdsdata/cds/framework-$1-*.jsa; }
           timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" > cds1.log 2>&1 \
             || { tail -n 200 cds1.log; exit 1; }
           grep -F "AOSP graphics: on" cds1.log
           grep -F "cds: no framework archive for this Win.apk, Java runtime and graphics (aosp)" cds1.log
           grep -F "class-data sharing ON" cds1.log
-          wait_jsa aosp
+          sleep 5
+          ls -la cdsdata/cds
+          if ls cdsdata/cds/framework-aosp-*.jsa 2> /dev/null; then echo "a dump outlived the app"; exit 1; fi
+          # A dump is this stage's runtime (--cds-dump) or its JVM (-Xshare:dump): matched by the
+          # executable's path, so the query's own command line (which names both) is not one.
+          export WINAPK_STAGE="$(cygpath -w "$PWD/stage")\\"
+          if powershell -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.ExecutablePath -and \$_.ExecutablePath.StartsWith(\$env:WINAPK_STAGE, 'OrdinalIgnoreCase') -and (\$_.CommandLine -like '*--cds-dump*' -or \$_.CommandLine -like '*Xshare:dump*') } | % { \$_.ProcessId.ToString() + ' ' + \$_.CommandLine }" | grep .; then
+            echo "a dump outlived the app"; exit 1
+          fi
+          ls cdsdata/cds/framework-aosp-*.*.classlist  # the start's recorded classes, its process gone
+          # The usual way: the install starts the archive's dump beside its own work and waits for it at
+          # its end (cds_finish_install_dump), so the archive is there when the install is done; the
+          # recording the start above left is deleted.
+          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" --install-only > cds-i.log 2>&1 \
+            || { tail -n 200 cds-i.log; exit 1; }
+          grep -F "made from the shipped class list beside this install" cds-i.log
+          grep -F "making the framework archive in the background" cds-i.log
+          grep -F "cds: the install's dump made the archive" cds-i.log
+          tail -n 5 cdsdata/cds/dump.log; ls -la cdsdata/cds
+          ls cdsdata/cds/framework-aosp-*.jsa
+          if ls cdsdata/cds/*.classlist 2> /dev/null; then echo "leftover class lists"; exit 1; fi
           timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$data" > cds2.log 2>&1 \
             || { tail -n 200 cds2.log; exit 1; }
           grep -F "cds: framework archive" cds2.log | grep -F framework-aosp-
           grep -F "class-data sharing ON" cds2.log
           grep -E "frames presented" cds2.log
           if grep -F "did not map" cds2.log; then exit 1; fi
+          if grep -F "making the framework archive in the background" cds2.log; then exit 1; fi
           # The JVMs with no app (here --gms) have an app's class path and graphics: the same archive maps.
           timeout 300 ./stage/bin/winapk-runtime.exe --data "$data" --gms status > cds-gms.out 2> cds-gms.log \
             || { cat cds-gms.out; tail -n 100 cds-gms.log; exit 1; }
           grep -F "cds: framework archive" cds-gms.log | grep -F framework-aosp-
           grep -F "class-data sharing ON" cds-gms.log
-          # The usual way: the install starts the archive's dump in the background (cds_dump_at_install)
-          # and does not wait for it; the app's first start, right after, waits for that dump if it still
-          # runs, maps the archive and starts no dump beside the app (the first starts measured on windows-latest were
-          # twice the second).
-          idata="$(cygpath -w "$PWD/cdsinstall")"
-          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$idata" --install-only > cds-i.log 2>&1 \
-            || { tail -n 200 cds-i.log; exit 1; }
-          grep -F "made from the shipped class list beside this install" cds-i.log
-          grep -F "making the framework archive in the background" cds-i.log
-          timeout 600 ./stage/bin/winapk-runtime.exe --apk sudoku.apk --data "$idata" > cds-i1.log 2>&1 \
-            || { tail -n 200 cds-i1.log; exit 1; }
-          grep -F "cds:" cds-i1.log
-          grep -F "cds: framework archive" cds-i1.log | grep -F framework-aosp-
-          ls cdsinstall/cds/framework-aosp-*.jsa
-          if grep -F "making the framework archive in the background" cds-i1.log; then exit 1; fi
+          # The working files a cut-off dump leaves (a dead process's .merged.classlist and .part) go with
+          # the next dump; --cds-prepare makes the archive of a fresh folder at once.
+          pdata="$(cygpath -w "$PWD/cdsprep")"
+          mkdir -p cdsprep/cds
+          stem=$(basename cdsdata/cds/framework-aosp-*.jsa .jsa)
+          echo x > "cdsprep/cds/$stem.999999.merged.classlist"; echo x > "cdsprep/cds/$stem.999999.part"
+          ./stage/bin/winapk-runtime.exe --cds-prepare --data "$pdata"
+          ls -la cdsprep/cds
+          ls cdsprep/cds/framework-aosp-*.jsa
+          if ls cdsprep/cds/*.999999.* 2> /dev/null; then echo "leftovers stayed"; exit 1; fi
       - name: A stage without AOSP's graphics files stops with a clear error
         run: |
           # The framework has no other graphics: a file missing ends the process before its JVM, with

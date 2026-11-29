@@ -23,15 +23,22 @@
 //   ships the class list (lib\winapk-framework.classlist, the classes at least
 //   three of the smoke apps load), and the archive is made from it before any app starts, as
 //   Android compiles its framework at an update and an app at its install: by Win.apk's
-//   installer (`--cds-prepare`, winapk.iss), else in the background from the first app install on
-//   (cds_dump_at_install; an app start meanwhile waits for it). Only when neither made it does an
-//   app start without an archive record
-//   the classes it loads, and 10 s after its first frame (or at its exit) a background
-//   `winapk-runtime --cds-dump` runs `java -Xshare:dump` over both lists: a second JVM of about
-//   200 MB beside the app (measured on windows-latest: a first start's peak was twice the
-//   second's, all of it the dump), which is why it is the last resort. Every later start of
-//   every app maps it. `--cds-prepare` builds the one an app's start would map, at once. The
+//   installer (`--cds-prepare`, winapk.iss), else by the first app install, beside its own work,
+//   which waits for it before it ends while the install window says "Getting Win.apk ready"
+//   (cds_dump_at_install, cds_finish_install_dump; an app start meanwhile waits for it). Only when
+//   neither made it does an app start without an archive record the classes it loads, and 10 s
+//   after its first frame a `winapk-runtime --cds-dump` runs `java -Xshare:dump` over both lists: a
+//   second JVM of about 200 MB beside the app (measured on windows-latest: a first start's peak was
+//   twice the second's, all of it the dump), which is why it is the last resort. Every later start
+//   of every app maps it. `--cds-prepare` builds the one an app's start would map, at once. The
 //   dump's JVM has a heap of its own (cds::kDumpHeapOptions), not the app's.
+//
+//   No dump outlives what started it: it runs in a job of the app's or the install's process that
+//   ends it with that process (closing Win.apk ends every process with no window, the launcher's
+//   end_background_work, and the user closes an app or Win.apk when they like). A dump cut off is
+//   made again by the next install or start, from the start; the working files it and a recording
+//   start left (`<stem>.<pid>.classlist`, `.merged.classlist`, `.part`) are deleted by the next dump
+//   and when an archive first maps (cds::leftover_pid).
 //
 // <key> hashes what the archive depends on: the graphics, the JRE (its version, lib\modules,
 // its own classes.jsa), the framework jars and the shipped class list (size
@@ -81,21 +88,23 @@ void cds_vm_created(JavaVM* vm, JNIEnv* env);
 // The first frame: logs the time and the working set, and arms the dump.
 void cds_first_frame();
 
-// The process is about to end (Cocoa_exitProcess): a dump still owed starts now.
-void cds_before_exit();
-
 // winapk-runtime --cds-prepare: dumps the framework archive for the options
 // cds_apply last saw, now and in this process's wait. 0 when an archive is there.
 int cds_prepare();
 
 // An install (--install-only), once cds_apply has seen its options: when this Win.apk has no
-// framework archive yet, its dump starts now in a process of its own, in the background and at
-// below-normal priority, beside the install's own work, and the install does not wait for it:
-// Android compiles before an app's first start rather than during it, but does not hold the
-// install up for it either. An app start that finds no archive while that dump runs waits for it
-// (cds_apply, kDumpWaitMs) and maps it, so no app start owes the dump (a second JVM of 200+ MB
-// beside the app). Nothing when the archive is there, off, or failed twice.
+// framework archive yet, its dump starts now in a process of its own, at below-normal priority,
+// beside the install's own work (the app's code conversion usually takes longer than the dump's
+// ~3.5 s), so that no app start owes the dump (a second JVM of 200+ MB beside the app): Android
+// compiles before an app's first start rather than during it. An app start that finds no archive
+// while that dump runs waits for it (cds_apply, kDumpWaitMs) and maps it. Nothing when the archive
+// is there, off, or failed twice.
 void cds_dump_at_install();
+
+// The install's own work is done: waits for the dump cds_dump_at_install started, at most 30 s,
+// first saying so in a line the launcher's install window shows as "Getting Win.apk ready. This
+// happens once." (install_phase). Past that the dump ends with the install.
+void cds_finish_install_dump();
 
 // winapk-runtime --cds-dump ...: the background dump (cds.cpp, spawn_dump).
 int cds_dump_main(int argc, wchar_t** argv);

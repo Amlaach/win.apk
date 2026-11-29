@@ -306,6 +306,7 @@ int spawn(const std::string& path, const std::wstring& host, char* const* argv, 
     // The command line: the shim's mapping of Android's paths, the environment, the program, its argv.
     std::wstring cmd = quote(exec) + L" --exec --android-root " + quote(android_root());
     if (!app_package().empty()) cmd += L" --app " + quote(wide(app_package())) + L" " + quote(app_data_dir());
+    cmd += L" --uid " + std::to_wstring(app_uid());
     const std::string group = winapk::app_process_group();
     if (!group.empty()) cmd += L" --app-job " + quote(wide(group));
     for (char* const* e = envp; e && *e; ++e) cmd += L" --env " + quote(wide(*e));

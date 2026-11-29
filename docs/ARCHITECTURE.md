@@ -199,15 +199,21 @@ plain JDK, or a patch rebuilt since, keeps them and runs without CDS). The
 framework archive is dumped by `java -Xshare:dump` before any app starts, as
 Android compiles its framework at an update: by Win.apk's installer
 (`winapk-runtime --cds-prepare`, hidden, at the end of the setup), else beside
-the first app install (`--install-only` starts `winapk-runtime --cds-dump` in the
-background at below-normal priority and does not wait for it; an app start that
-finds no archive while that dump runs waits for it, 30 s at most, and maps it), from
-the class list Win.apk ships (`lib\winapk-framework.classlist`, the classes at
-least three of the ten smoke apps load). Only when neither made it does an app
-start record the classes it loads and dump in the background after its first
-frame (`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app
-(the dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
-second's (measured on windows-latest) while it was the rule. The key changes with the
+the first app install (`--install-only` starts `winapk-runtime --cds-dump` at
+below-normal priority beside its own work and waits for it at its end, 30 s at
+most, while the install window says "Getting Win.apk ready. This happens once.";
+an app start that finds no archive while that dump runs waits for it, 30 s at most,
+and maps it), from the class list Win.apk ships (`lib\winapk-framework.classlist`,
+the classes at least three of the ten smoke apps load). Only when neither made it
+does an app start record the classes it loads and dump 10 s after its first frame
+(`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app (the
+dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
+second's (measured on windows-latest) while it was the rule. No dump outlives the
+app or install that started it: it runs in a job of that process which ends it
+with the process, so closing an app or Win.apk stops it, and the next install or
+start makes it again; the working files a dump or a recording start cut off leaves
+(`<stem>.<pid>.classlist`, `.merged.classlist`, `.part`) are deleted by the next
+dump and when an archive first maps. The key changes with the
 graphics, the JRE, the jars, the shipped list and the JVM options; HotSpot itself checks the
 JRE and the jars when it maps the file and otherwise starts without it. A new
 archive is checked whole (`-XX:+VerifySharedSpaces`) on its first use and
@@ -719,7 +725,7 @@ how CI boots apps.
 | Connectivity | `ConnectivityManager`, `NetworkCapabilities` and `LinkProperties` answer from the adapter that carries the default route (`HostRadios.defaultNetwork`: `GetBestInterfaceEx` for a public address, then that adapter in `GetAdaptersAddresses`): Ethernet, Wi-Fi, mobile broadband or a tunnel as the transport and the legacy network type, its addresses, DNS servers, MTU and the JDK's name for it; no default route is "no network". Polled every two seconds for `NetworkCallback`. "Validated" means only that there is a default route, and no connection is reported as metered. `NsdManager` (mDNS service discovery) is not implemented: every request reports `FAILURE_INTERNAL_ERROR` to its listener | `native_radios.cpp` |
 | Proxy | Windows' own: the JVM runs with `java.net.useSystemProxies=true`, so java.net's default `ProxySelector` asks WinHTTP per address (a manual proxy with its exceptions, a PAC script, WPAD); an app's own selector or `http.proxyHost` comes first. `ConnectivityManager.getDefaultProxy` reports none | `runtime_main.cpp` (`jvm_options`) |
 | Wi-Fi | `HostRadios` over the Native Wifi API: state, the current connection (SSID, BSSID, RSSI, frequency, link speed), the DHCP configuration from `GetAdaptersAddresses`, scans, and `WlanRegisterNotification` events pumped by one Java thread into the state, connection, signal and scan-results broadcasts. Network names need Windows' location access, as Android needs the location permission | `native_radios.cpp` |
-| Bluetooth | `HostBluetooth`: the paired devices (bluetoothapis), RFCOMM sockets both ways on Winsock `AF_BTH` (the SDP query for the channel, `WSASetService` for a server's record), LE scans on the `BluetoothLEAdvertisementWatcher` and the GATT client (services, reads, writes, notifications through the CCCD, MTU) on the WinRT `Windows.Devices.Bluetooth` APIs through their C ABI, declared in the file. Permissions as AOSP's service: `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN`, location for scan results unless `neverForLocation`. Not there: classic discovery and pairing, LE advertising and the GATT server, profiles, L2CAP | `native_bluetooth.cpp`, `bluetooth_util.h` |
+| Bluetooth | `HostBluetooth`: the paired devices (bluetoothapis), RFCOMM sockets both ways on Winsock `AF_BTH` (the SDP query for the channel, `WSASetService` for a server's record), LE scans on the `BluetoothLEAdvertisementWatcher` and the GATT client (services, reads, writes, notifications through the CCCD, MTU) on the WinRT `Windows.Devices.Bluetooth` APIs through their C ABI, declared in the file. `HostBluetoothClassic`: classic discovery (`startDiscovery`: five 2.56 s inquiries, `BluetoothFindFirstDevice` with `fIssueInquiry`, the devices Windows has not paired reported as `ACTION_FOUND` with name and class, no RSSI; `ACTION_NAME_CHANGED`, `DISCOVERY_STARTED`/`FINISHED`), pairing (`createBond` through Windows' own pairing UI, `BluetoothAuthenticateDeviceEx` with no callback, so the user confirms there; `ACTION_BOND_STATE_CHANGED`, a failure as BOND_NONE with its reason; `removeBond` answers false and never removes a Windows pairing: on AOSP 14 it needs `BLUETOOTH_PRIVILEGED`) and service UUIDs (`getUuids` from the services Windows installed for a paired device, `fetchUuidsWithSdp` by a fresh SDP search, `ACTION_UUID`), kept by `android.bluetooth.BluetoothClassicService`, AOSP's AdapterService/RemoteDevices/BondStateMachine in the app's process. Permissions as AOSP's service: `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN`, location for scan and discovery results unless `neverForLocation`. Not there: `ACTION_PAIRING_REQUEST` (Windows asks), LE advertising and the GATT server, profiles, L2CAP | `native_bluetooth.cpp`, `native_bluetooth_classic.cpp`, `bluetooth_util.h` |
 | Clipboard | Text, HTML, URLs, with the concealed formats for sensitive clips | `native_clipboard.cpp` |
 | File and folder pickers | `IFileOpenDialog` / `IFileSaveDialog` | `native_picker.cpp` |
 | Game controllers | XInput, polled | `native_gamepad.cpp` |
@@ -1120,7 +1126,8 @@ the change refused from anyone but the launcher.
    install window and the library's tile show a new app's own icon and name
    while it is converted, as Android's installer does (`pending_look` in the
    launcher). When this Win.apk has no framework archive yet, its dump starts
-   here too, in the background (above), and the install does not wait for it.
+   here too (above), and the install waits for it at its end, once per Win.apk
+   version, the install window saying "Getting Win.apk ready".
 4. If the app has only arm64 libraries, a background `winapk-runtime
    --aot-translate` starts for each: `winapk-aot` writes C, clang compiles it
    into `<lib>.so.aot.dll`. Nothing waits for it.
@@ -1317,7 +1324,7 @@ default; `--data` moves it for a direct run):
 | `app_uids.properties`, `system_ce\0\`, `installer-of-record.properties`, `run\system-ready` | With Google services on: per-package uids, the accounts service's store (`accounts_ce.dat`, sealed with DPAPI), which app installed which, the broker's readiness |
 | `logs\system.log`, `logs\services\` | The system broker and the apps it starts as service hosts |
 | `aot-cache\` | Whole arm64 translations shared between apps, `<key>.aot.dll` (kept under 2 GB, least recently used first); a `*.tmp` is a write in progress, or one a killed worker left (deleted when an hour old) |
-| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `.classlist` while a first start records, and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
+| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `<stem>.<pid>.classlist` while a first start records (and a dump's `.merged.classlist` and `.part` while it runs; a cut-off one's are deleted by the next dump), and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
 | `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `applinks\<package>.properties` (App Link verdicts per domain, written only when a sign-in needed one: 7 days, an unreachable site 1 hour, dropped when the APK changes) |
 | `run\<package>.pid` | Each running app's run lock |
 | `staging\` | The install helper's staging area |
@@ -1347,6 +1354,35 @@ private-use character U+F000 + the character, the mapping WSL and Cygwin use
 on disk), and directory listings under an Android path (the shim's `readdir`
 and `scandir`, `File.list`, a `DirectoryStream`) turn the names back. Host
 paths (`C:\...`) are never rewritten.
+
+A file's mode and owner are Android's too, from what Windows keeps: one bit,
+owner-write, as the file's read-only attribute. The shim's `stat` gives a
+directory 0771, a file 0660, or 0440 when it is read-only, and the app's uid
+as owner and group; its `chmod`, `fchmod` and `fchmodat` set or clear the
+attribute by owner-write, and `chown` to anyone but the app is EPERM.
+java.nio's default file
+system lists the `posix`, `unix` and `owner` views, as Android's does (the
+java.base overlay's `sun.nio.fs.WinApkPosixFileAttributeView`, with its
+`WindowsFileSystemProvider`, `WindowsFileSystem` and `WindowsFileStore`):
+`PosixFileAttributes` and the `posix:` and `unix:` names read the same modes
+(and `unix:ino`/`unix:dev`, the NTFS file index and volume serial the shim's
+`stat` gives), and `Files.setPosixFilePermissions`, `Os.chmod` or a create's
+`posix:permissions` set or clear the read-only attribute by owner-write
+(zip4j sets each extracted file's mode, and failed on the JDK's
+`UnsupportedOperationException`). Read is always set, execute on directories
+only; the other bits, and any directory's mode, are not kept. The owner and
+group are the app's uid, `Process.myUid()`: one identity, which Boot gives
+the shim once the manifest is read (`NativeCocoa.setAppUid`, its `getuid` and
+`stat`; `--exec --uid` for a program the app starts) and the java.base overlay
+(`winapk.app.uid`), and which `Os.getuid()` and `Os.stat`'s `st_uid` give
+(`u0_a<n>`, as the shim's `getpwuid`); a chown to anyone else fails with
+EPERM, as for an app on a phone (the shim's `chown`, java.nio's owner view,
+and `Os.chown`/`lchown`/`fchown`, which `Os.fstat`'s `st_uid` agrees with). A read-only file is deleted, and replaced by
+a rename, a move or a copy over it, as `unlink(2)` and `rename(2)` do whatever
+its mode (the shim's `unlink` and `rename`, `Files.delete`, `File.delete`,
+`File.renameTo`, `Files.move` and `Files.copy` with `REPLACE_EXISTING`), which
+Windows alone refuses. What a phone keeps and Windows cannot: the group,
+other and execute bits, set-id, and a directory's mode.
 
 Settings live in `HKCU\Software\Win.apk`: `Theme`, `Language`, `PhoneSize`,
 `Landscape` (absent means landscape; 0 means portrait), `DesktopShortcut`,

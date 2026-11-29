@@ -90,6 +90,10 @@ void set_system_fonts_dir(const char* dir);
 // The running app: /data/user/0/<package> and /data/data/<package> are
 // `host_dir`, its data directory (UTF-8).
 void set_app_data(const char* package, const char* host_dir);
+// The running app's uid, android.os.Process.myUid() (Boot gives it once the manifest is read;
+// --exec passes the spawner's): getuid and getgid, the owner and group stat gives the app's
+// files, kill's sender. AID_APP_START (10000) until then.
+void set_app_uid(uint32_t uid);
 // The running app's installed base.apk (UTF-8 host path, under the android
 // root): it and its split_*.apk beside it are mapped read-only at the first
 // read of /proc/self/maps and listed there by their /data/app/... paths, as

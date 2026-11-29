@@ -48,6 +48,11 @@ public final class WinApkExec {
             out.add(pkg);
             out.add(data);
         }
+        String uid = System.getProperty("winapk.app.uid");
+        if (uid != null) {
+            out.add("--uid");
+            out.add(uid);
+        }
         // The app's process group (the job winapk-runtime holds): the program lives as long as the app,
         // and ends with it, as Android's activity manager ends an app's process group.
         String group = System.getProperty("winapk.app.job");

@@ -1,13 +1,17 @@
 // android.bluetooth.BluetoothDevice
 //
 // A remote Bluetooth device handle: one the host has paired
-// (BluetoothAdapter.getBondedDevices), one an LE scan found, or one made from
-// an address string (apps that hold a MAC and want to connect). On a host
-// that talks to devices (com.macapk.loader.HostBluetooth; Win.apk) the RFCOMM
-// sockets and the GATT client it hands out are real; pairing (createBond) and
-// SDP UUID queries are not offered. Without such a host (the Mac)
+// (BluetoothAdapter.getBondedDevices), one discovery or an LE scan found, or
+// one made from an address string (apps that hold a MAC and want to connect).
+// As on AOSP, what is known of a device (its name, class, type, bond state and
+// service UUIDs) is the Bluetooth service's, by address: here
+// BluetoothClassicService, which also pairs (createBond, through Windows'
+// pairing UI) and queries SDP (fetchUuidsWithSdp). On a host that talks to
+// devices (com.macapk.loader.HostBluetooth; Win.apk) the RFCOMM
+// sockets and the GATT client it hands out are real. Without such a host (the Mac)
 // connectGatt returns a GATT client that immediately reports a failed
-// connection and a socket's connect throws -- the honest no-radio result.
+// connection, a socket's connect throws and pairing fails -- the honest
+// no-radio result.
 // Mirrors frameworks/base/core/java/android/bluetooth/BluetoothDevice.java.
 package android.bluetooth;
 
@@ -90,10 +94,24 @@ public class BluetoothDevice implements Parcelable {
     public static final String EXTRA_RSSI = "android.bluetooth.device.extra.RSSI";
     public static final String EXTRA_UUID = "android.bluetooth.device.extra.UUID";
 
+    // Hidden on AOSP: why a bond ended, in ACTION_BOND_STATE_CHANGED to
+    // BOND_NONE. Apps read the extra by its string.
+    public static final String EXTRA_UNBOND_REASON = "android.bluetooth.device.extra.REASON";
+    public static final int UNBOND_REASON_AUTH_FAILED = 1;
+    public static final int UNBOND_REASON_AUTH_REJECTED = 2;
+    public static final int UNBOND_REASON_AUTH_CANCELED = 3;
+    public static final int UNBOND_REASON_REMOTE_DEVICE_DOWN = 4;
+    public static final int UNBOND_REASON_DISCOVERY_IN_PROGRESS = 5;
+    public static final int UNBOND_REASON_AUTH_TIMEOUT = 6;
+    public static final int UNBOND_REASON_REPEATED_ATTEMPTS = 7;
+    public static final int UNBOND_REASON_REMOTE_AUTH_CANCELED = 8;
+    public static final int UNBOND_REASON_REMOVED = 9;
+
     private final String mAddress;
     // A device the host has paired (BluetoothAdapter.getBondedDevices) carries
     // its name and class of device, one an LE scan found its advertised name;
-    // one made from an address alone has neither.
+    // one made from an address alone has neither. What the service learned
+    // since (BluetoothClassicService: discovery, pairing) comes first.
     private final String mName;
     private final int mClassOfDevice;
     private final int mType;
@@ -124,30 +142,40 @@ public class BluetoothDevice implements Parcelable {
     /** AOSP: the remote name the stack has cached, null when none; a
      *  SecurityException without BLUETOOTH_CONNECT (BLUETOOTH below API 31),
      *  as the Bluetooth service gives. */
-    public String getName() {
-        com.macapk.loader.HostBluetooth.enforceConnect("getName");
-        return mName;
-    }
+    public String getName() { return BluetoothClassicService.name(this, mName); }
     public String getAlias() { return getName(); }
-    public int getType() { return mType; }
+    public int getType() { return BluetoothClassicService.type(this, mType); }
     /** AOSP getAddressType() (API 35): ADDRESS_TYPE_PUBLIC (0), which is what the host's addresses are. */
     public int getAddressType() { return 0; }
-    public int getBondState() { return mBonded ? BOND_BONDED : BOND_NONE; }
-    public boolean createBond() { return false; }
-    public BluetoothClass getBluetoothClass() { return mBonded ? new BluetoothClass(mClassOfDevice) : null; }
-    public android.os.ParcelUuid[] getUuids() { return null; }
-    public boolean fetchUuidsWithSdp() { return false; }
+    /** AOSP: live, BOND_BONDING while a pairing runs. */
+    public int getBondState() {
+        return BluetoothClassicService.bondState(this, mBonded ? BOND_BONDED : BOND_NONE);
+    }
+    /** AOSP: starts pairing (BluetoothClassicService.createBond), reported by
+     *  ACTION_BOND_STATE_CHANGED; false when it could not start. */
+    public boolean createBond() { return BluetoothClassicService.createBond(this); }
+    /** Hidden on AOSP (reached by reflection); the transport is the host's to choose. */
+    public boolean createBond(int transport) { return BluetoothClassicService.createBond(this); }
+    public BluetoothClass getBluetoothClass() {
+        return BluetoothClassicService.bluetoothClass(this, mBonded ? new BluetoothClass(mClassOfDevice) : null);
+    }
+    /** AOSP: the service UUIDs cached from the last SDP, null when none. */
+    public android.os.ParcelUuid[] getUuids() { return BluetoothClassicService.uuids(this); }
+    /** AOSP: an SDP query of the device, answered by ACTION_UUID. */
+    public boolean fetchUuidsWithSdp() { return BluetoothClassicService.fetchUuidsWithSdp(this); }
+    /** Hidden on AOSP; the transport is the host's to choose. */
+    public boolean fetchUuidsWithSdp(int transport) { return BluetoothClassicService.fetchUuidsWithSdp(this); }
+    /** Windows' pairing UI asks for the PIN itself: there is no pairing request to answer. */
     public boolean setPin(byte[] pin) { return false; }
-    public boolean createBond(int transport) { return false; }
 
     // ---- System APIs (pairing, the link, per-device settings) ---------------
-    // Windows pairs and unpairs devices in its own Settings, and what it keeps
-    // about one is not the app's to change; each of these answers as a device
-    // does when the request cannot be carried out.
 
-    /** AOSP removeBond(): false when unpairing could not be started. */
-    public boolean removeBond() { return false; }
-    /** AOSP cancelBondProcess(): false when no pairing is in progress to cancel. */
+    /** AOSP 14 removeBond(): a system API that needs BLUETOOTH_PRIVILEGED,
+     *  which no app here holds, so false; Windows' pairing is never removed
+     *  for an app (BluetoothClassicService.removeBond). */
+    public boolean removeBond() { return BluetoothClassicService.removeBond(this); }
+    /** AOSP cancelBondProcess() (BLUETOOTH_PRIVILEGED): false. A pairing in
+     *  progress is Windows' pairing UI, the user's to cancel. */
     public boolean cancelBondProcess() { return false; }
     /** AOSP isConnected(): whether any link (ACL) to the device is up. The host
      *  reports paired devices and scan results, not link state, and a link an
@@ -201,8 +229,8 @@ public class BluetoothDevice implements Parcelable {
         return BluetoothGatt.create(this, autoConnect, callback, handler);
     }
 
-    /** No bond can exist, so there is no pairing to confirm; false is AOSP's
-     *  answer when the request could not be sent. */
+    /** Windows' pairing UI asks the user itself, so there is no pairing to
+     *  confirm; false is AOSP's answer when the request could not be sent. */
     public boolean setPairingConfirmation(boolean confirm) { return false; }
 
     /** L2CAP CoC channels (API 29). No radio, so the same honest IOException
