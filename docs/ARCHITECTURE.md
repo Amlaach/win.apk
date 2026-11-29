@@ -1365,8 +1365,11 @@ with its protection).
    JVMTI is enabled for the `NativeMethodBind` hook and signature lookups; the
    host natives are bound; SQLite's natives are registered.
 5. `Boot.run` starts the Android side: the TLS trust store is set to the
-   JDK's and Windows' roots, kept between starts in `%TEMP%\winapk-trust.jks`
-   and rebuilt in the background once a day; the package manager reads the
+   JDK's and Windows' roots, kept between starts in `%TEMP%\winapk-trust-2.jks`
+   and rebuilt in the background once a day (`AndroidCAStore` serves the JDK's
+   as the device's system CAs and the ones only Windows trusts, a filtering
+   proxy's or a company's, as CAs the user installed: `user:` entries and
+   `/data/misc/user/0/cacerts-added`); the package manager reads the
    installed app, the framework resources load, `Application.onCreate`
    runs, the first activity is created and resumed, and the window opens with
    the app's icon. That start is the home screen's, as Launcher3 makes it:

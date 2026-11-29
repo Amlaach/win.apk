@@ -2814,7 +2814,7 @@ every such change is listed here:
   them), set before any TLS. `Boot.run` did it for an app's
   process only; `GmsCli.run` (`--gms`, Settings > Google account) now does
   too, or the sign-in's token exchange failed with "PKIX path building
-  failed". The set is kept as one JKS file, `%TEMP%\winapk-trust.jks`, that a
+  failed". The set is kept as one JKS file, `%TEMP%\winapk-trust-2.jks`, that a
   start uses at once and, when it is more than a day old, rebuilds in the
   background 20 s later; only the first start ever builds it before the app (building it cost 0.6-1.3 s of
   every start). Not on other systems.
