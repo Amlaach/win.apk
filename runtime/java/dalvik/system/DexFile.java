@@ -266,7 +266,7 @@ public final class DexFile {
         if (bytes == null) return null;      // AOSP: null when this dex has no such class
         try {
             Class<?> c = loader instanceof BaseDexClassLoader
-                    ? ((BaseDexClassLoader) loader).defineClassFromDexFile(binary, bytes)
+                    ? ((BaseDexClassLoader) loader).defineClassFromDexFile(binary, bytes, this)
                     : PlainDefiner.define(loader, binary, bytes);
             // Every class of a file the app opened; the first only of an app's whole code
             // handed over in memory (a protector's: tens of thousands of classes).
@@ -331,6 +331,12 @@ public final class DexFile {
                 throw new LinkageError("defineClass " + binary + " not accessible: " + iae, iae);
             }
         }
+    }
+
+    /** {@link #classBytes} for BaseDexClassLoader.macapkClassBytes: the bytes a
+     *  class this DexFile defined came from (UnresolvedCatchTypes). */
+    byte[] macapkClassBytes(String slashName) {
+        return classBytes(slashName);
     }
 
     /** The converted .class bytes for a slash-form name, or null. */
