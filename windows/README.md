@@ -2547,7 +2547,8 @@ every such change is listed here:
   `DISCOVERY_FINISHED`; `createBond` asks Windows' own pairing UI and
   broadcasts `ACTION_BOND_STATE_CHANGED` (BONDING, then `ACTION_UUID` and
   BONDED, or NONE with the hidden `EXTRA_UNBOND_REASON`, also when the
-  host's pairing call fails); `removeBond` answers false and unpairs nothing
+  host's pairing call fails; a device an LE scan found answers false as
+  before: LE pairing is not offered); `removeBond` answers false and unpairs nothing
   (AOSP 14: a system API needing `BLUETOOTH_PRIVILEGED`; a Windows pairing is
   the user's, for every program); `getBondState` is live (Windows' paired
   list read at most once a second); `getUuids` and `fetchUuidsWithSdp` as
