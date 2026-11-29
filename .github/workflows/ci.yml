@@ -490,6 +490,8 @@ jobs:
         run: ./build/winapk-machine-load-test.exe
       - name: Run the swap pacing test (a native game's swaps at the display's rate, a slow one never held)
         run: ./build/winapk-swap-pacing-test.exe
+      - name: Run the AChoreographer test (callbacks from the looper on the vsync grid, the refresh rate told after registering)
+        run: ./build/winapk-choreographer-test.exe
       - name: Run the GL turn test (an app's GL threads take turns on their display, each with its own context's state)
         run: ./build/winapk-gl-turn-test.exe
       - name: Run the translation crash guard test (two crashes turn translation off, two on the JIT back on)

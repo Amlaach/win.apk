@@ -32,6 +32,9 @@
 #include "ndk_camera.h"
 #include "native_sensor.h"
 #include "native_opensles.h"
+#include "native_choreographer.h"
+#include "native_input_transfer.h"
+#include "native_surface_control.h"
 #include "native_window.h"
 #include "vk/guest_vk.h"
 #include "stub_hits.h"
@@ -491,6 +494,9 @@ void* resolve_system(const char* name) {
     if (void* p = winapk::host::guest_gl_resolve(name)) return p;
     if (void* p = winapk::host::guest_vk_resolve(name)) return p;
     if (void* p = winapk::host::native_window_resolve(name)) return p;
+    if (void* p = winapk::host::native_surface_control_resolve(name)) return p;
+    if (void* p = winapk::host::native_input_transfer_resolve(name)) return p;
+    if (void* p = winapk::host::native_choreographer_resolve(name)) return p;
     if (void* p = winapk::host::native_asset_resolve(name)) return p;
     if (void* p = winapk::host::native_activity_resolve(name)) return p;
     if (void* p = winapk::host::native_aaudio_resolve(name)) return p;

@@ -603,6 +603,25 @@ checked against its SHA-256.
   as a BufferQueue producer's reach only its consumer. Before, every Surface was
   the one screen window, and a small animation in a TextureView covered the
   whole screen with its black buffer (Roborock's login screen).
+  libandroid's other display APIs, which Android has guaranteed for years and
+  code calls without checking (Chromium loads every function at once and ends,
+  or calls a null pointer, when one is missing): `AChoreographer`
+  (`host/native_choreographer.cpp`: per thread on its ALooper, ticking on the
+  vsync Java's Choreographer runs on, the display period of `swap_pacing.h` on
+  the grid of the monotonic clock, so a native and a Java frame of one vsync
+  have one frame time; frame and vsync callbacks posted before a tick run at it,
+  with one frame timeline, and a refresh-rate callback is told the period from
+  the looper after it registers, never inside the call, as AOSP posts it),
+  `ASurfaceControl` and `ASurfaceTransaction` (`host/native_surface_control.cpp`:
+  no surface can be made, `createFromWindow` and `fromJava` answer null as when
+  SurfaceFlinger refuses one, so a client that prefers SurfaceControl falls back
+  to drawing to the window with EGL instead of drawing for nothing; a
+  transaction's OnCommit and OnComplete run on a thread of their own with stats
+  that say it latched now, with no present fence and every previous buffer
+  released), and API 35's
+  `AInputTransferToken` and `AInputReceiver` (`host/native_input_transfer.cpp`:
+  a token wraps its Java object; no receiver can be made, the window manager's
+  refusal, so input stays with the views, where Win.apk delivers it).
 - `ro.hardware.egl` is `emulation`, the Android emulator's driver: GLES carried
   to the host's GPU, with no gralloc buffers and no
   `EGL_ANDROID_native_fence_sync`, which is what this is. Code that picks a

@@ -3,7 +3,8 @@
 // FrameDisplayEventReceiver asks nativeScheduleVsync for the next frame; the clock's thread then
 // posts dispatchVsync to the receiver's own looper as an asynchronous message, as the native
 // receiver's handleEvent does, so it passes ViewRootImpl's traversal barrier. One tick per display
-// frame (NativeCocoa.displayHz, else 60), with the frame's VsyncEventData filled as SurfaceFlinger's
+// frame (NativeCocoa.displayHz, else 60), on multiples of the period since the clock's origin (the frames
+// AChoreographer ticks on), with the frame's VsyncEventData filled as SurfaceFlinger's
 // single timeline: id = frame number, deadline and expected presentation one frame later.
 // AospViewsRewrite gives DisplayEventReceiver's natives these bodies.
 package com.winapk.aospviews;
@@ -111,7 +112,11 @@ public final class NativeDisplayEventReceiver {
 
     private static void run() {
         final long interval = frameIntervalNanos();
-        long next = System.nanoTime();
+        // On the grid of the clock's multiples of the period, as the NDK's AChoreographer ticks
+        // (host/native_choreographer.cpp, on the same QueryPerformanceCounter clock): a Java frame and a
+        // native one of the same vsync have the same frame time. The first tick is the grid point just
+        // passed, so a frame asked for at once still comes at once.
+        long next = System.nanoTime() / interval * interval;
         for (;;) {
             // Sleep while nobody asked for a frame, then tick on the frame grid.
             synchronized (sClockLock) {

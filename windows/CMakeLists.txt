@@ -238,6 +238,14 @@ target_include_directories(winapk-print-layout-test PRIVATE host)
 add_executable(winapk-swap-pacing-test test/swap_pacing_test.cpp)
 target_include_directories(winapk-swap-pacing-test PRIVATE host)
 
+# libandroid's AChoreographer and ASurfaceControl as an app's native code calls them, on the shim's
+# own ALooper, timerfd and eventfd: delivery from the looper, order, the vsync grid, the refresh-rate
+# callback told after registering. No window. test/choreographer_test.cpp.
+add_executable(winapk-choreographer-test test/choreographer_test.cpp host/native_choreographer.cpp
+               host/native_surface_control.cpp)
+target_include_directories(winapk-choreographer-test PRIVATE host)
+target_link_libraries(winapk-choreographer-test PRIVATE winapk_loader)
+
 # An app's GL threads taking turns on their display (host/gl/gl_turn.h): a fake eglMakeCurrent in
 # place of ANGLE's renderer, many threads. No window, no ANGLE. test/gl_turn_test.cpp.
 add_executable(winapk-gl-turn-test test/gl_turn_test.cpp host/gl/gl_turn.cpp)
@@ -437,7 +445,8 @@ if(WINAPK_JNI_INCLUDE)
   target_sources(winapk-runtime PRIVATE host/gl/gl_loader.cpp host/gl/gl_stubs.cpp host/gl/gl_turn.cpp host/gl/gl_bridges.cpp
                  host/gl/gl_surface.cpp host/gl/guest_gl.cpp host/gl/guest_gl_extensions.cpp host/vk/guest_vk.cpp
                  host/native_vulkan.cpp
-                 host/native_window.cpp host/native_asset.cpp
+                 host/native_window.cpp host/native_surface_control.cpp
+                 host/native_input_transfer.cpp host/native_choreographer.cpp host/native_asset.cpp
                  host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_camera.cpp host/native_sensor.cpp
                  host/video_decode.cpp host/video_player.cpp host/native_media_video.cpp
                  host/media_encode.cpp host/mp4_writer.cpp host/native_media_codec.cpp host/ndk_media_codec.cpp
