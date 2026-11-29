@@ -1196,7 +1196,12 @@ the change refused from anyone but the launcher.
    and rebuilt in the background once a day; the package manager reads the
    installed app, the framework resources load, `Application.onCreate`
    runs, the first activity is created and resumed, and the window opens with
-   the app's icon.
+   the app's icon. That start is the home screen's, as Launcher3 makes it:
+   `ACTION_MAIN`, `CATEGORY_LAUNCHER`, `FLAG_ACTIVITY_NEW_TASK |
+   FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`; a start from another app or from the
+   host (a URL) carries `FLAG_ACTIVITY_NEW_TASK` too. Apps read the flags:
+   Chrome's first run starts its activity once more with `NEW_TASK` when the
+   intent has none and finishes the first, which left an empty task.
 6. When the app loads a native library, the path in
    [Loading an app's libraries](#loading-an-apps-libraries) runs; an arm64
    library picks up its translation DLL if one exists and the JIT otherwise
