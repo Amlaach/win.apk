@@ -1,6 +1,8 @@
 // webview_universal_test.cpp -- winapk-webview-universal-test: universal access from file URLs on WebView2
 // (host/webview_universal.h): which paused requests get the grant (a file: document's cross-origin ones only), the
-// preflight answered without the network, the response's own Access-Control-* replaced, and the JSON both ways.
+// preflight answered without the network, the request sent with a device's Origin (file://) and no file-origin
+// Referer, the response's own Access-Control-* replaced (still granted to the page's real origin), and the JSON
+// both ways.
 // No window and no Windows call.
 //
 //   winapk-webview-universal-test
@@ -148,11 +150,92 @@ int main() {
         check("another port is another origin: not granted", !a.granted);
     }
     {
-        Answer a = decide(L"{\"requestId\":\"q1\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
-                          L"\"headers\":{\"Origin\":\"https://winapk-file.example\"}}}",
+        Answer a = decide(L"{\"requestId\":\"o3\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                          L"\"headers\":{\"Origin\":\"https://WINAPK-FILE.example:443\"}},\"responseStatusCode\":200,"
+                          L"\"responseHeaders\":[]}",
                           kOrigin);
-        check("a file: page's GET at the request stage just continues", a.method == L"Fetch.continueRequest" &&
-                                                                          !a.granted);
+        check("the grant names the origin as the browser serializes it",
+              has(a.params, L"\"Access-Control-Allow-Origin\",\"value\":\"https://winapk-file.example\"}"));
+    }
+
+    std::printf("file: document's request: sent as a device sends it (Origin: file://, no file-origin Referer)\n");
+    {
+        const std::wstring post =
+            L"{\"requestId\":\"q2\",\"resourceType\":\"XHR\",\"request\":{\"url\":"
+            L"\"https://ravkavonline.co.il/api/useraccount/login/\",\"method\":\"POST\",\"headers\":{"
+            L"\"Content-Type\":\"application/json\",\"X-CSRFToken\":\"abc\",\"Origin\":\"https://winapk-file.example\","
+            L"\"Referer\":\"https://winapk-file.example/android_asset/www/index.html\",\"Accept\":\"*/*\"}}}";
+        Answer a = decide(post, kOrigin);
+        check("continueRequest with headers", a.method == L"Fetch.continueRequest" && has(a.params, L"\"headers\":[") &&
+                                                  a.device_origin && !a.granted);
+        check("Origin: file://", has(a.params, L"{\"name\":\"Origin\",\"value\":\"file://\"}") &&
+                                     !has(a.params, L"\"Origin\",\"value\":\"https://winapk-file.example\""));
+        check("the file origin's Referer removed (empty value: not sent)",
+              has(a.params, L"{\"name\":\"Referer\",\"value\":\"\"}") && !has(a.params, L"android_asset"));
+        check("the other headers kept", has(a.params, L"{\"name\":\"X-CSRFToken\",\"value\":\"abc\"}") &&
+                                            has(a.params, L"{\"name\":\"Content-Type\",\"value\":\"application/json\"}") &&
+                                            has(a.params, L"{\"name\":\"Accept\",\"value\":\"*/*\"}"));
+        wvuni::Json j;
+        check("valid JSON, one Origin", wvuni::JsonReader(a.params).parse(&j) && j.get(L"headers") &&
+                                            j.get(L"headers")->items.size() == 5 &&
+                                            wvuni::request_id_of(a.params) == L"q2");
+        a = decide(L"{\"requestId\":\"q1\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                   L"\"headers\":{\"origin\":\"https://winapk-file.example\"}}}",
+                   kOrigin);
+        check("a GET too (no Referer: none added)",
+              a.device_origin && has(a.params, L"{\"name\":\"Origin\",\"value\":\"file://\"}") &&
+                  !has(a.params, L"Referer") && !has(a.params, L"winapk-file"));
+        a = decide(L"{\"requestId\":\"q3\",\"request\":{\"url\":\"https://api.example/\",\"method\":\"OPTIONS\","
+                   L"\"headers\":{\"Origin\":\"https://winapk-file.example\"}}}",
+                   kOrigin);
+        check("the page's own OPTIONS request too", a.device_origin && has(a.params, L"\"value\":\"file://\""));
+        a = decide(L"{\"requestId\":\"q4\",\"request\":{\"url\":\"https://api.example/\",\"method\":\"POST\","
+                   L"\"headers\":{\"Origin\":\"https://winapk-file.example\",\"Referer\":\"https://other.example/\"}}}",
+                   kOrigin);
+        check("a Referer of another origin is not the file origin's: kept",
+              has(a.params, L"{\"name\":\"Referer\",\"value\":\"https://other.example/\"}"));
+        a = decide(L"{\"requestId\":\"q5\",\"request\":{\"url\":\"https://api.example/\",\"method\":\"POST\","
+                   L"\"headers\":{\"Origin\":\"https://other.example\",\"Referer\":\"https://other.example/\"}}}",
+                   kOrigin);
+        check("a web page's request: untouched", !a.device_origin && a.params == L"{\"requestId\":\"q5\"}");
+        a = decide(L"{\"requestId\":\"q6\",\"request\":{\"url\":\"https://api.example/\",\"method\":\"POST\","
+                   L"\"headers\":{\"Origin\":\"null\"}}}",
+                   kOrigin);
+        check("Origin: null (an opaque origin, a redirect across origins): untouched",
+              !a.device_origin && a.params == L"{\"requestId\":\"q6\"}");
+        a = decide(L"{\"requestId\":\"q7\",\"request\":{\"url\":\"https://winapk-file.example/android_asset/x.json\","
+                   L"\"method\":\"POST\",\"headers\":{\"Origin\":\"https://winapk-file.example\"}}}",
+                   kOrigin);
+        check("a request to the file origin itself: untouched", !a.device_origin && !has(a.params, L"headers"));
+    }
+
+    std::printf("after the request stage: Origin: file:// is still the file: document's\n");
+    {
+        Answer a = decide(L"{\"requestId\":\"s1\",\"request\":{\"url\":\"https://ravkavonline.co.il/api/x\","
+                          L"\"method\":\"POST\",\"headers\":{\"Origin\":\"file://\",\"Content-Type\":\"application/json\"}},"
+                          L"\"responseStatusCode\":200,\"responseHeaders\":["
+                          L"{\"name\":\"access-control-allow-origin\",\"value\":\"file://\"},"
+                          L"{\"name\":\"Content-Type\",\"value\":\"application/json\"}]}",
+                          kOrigin);
+        check("its response granted", a.method == L"Fetch.continueResponse" && a.granted);
+        check("Allow-Origin is the page's real origin (what the browser checks), not file://",
+              has(a.params, L"\"Access-Control-Allow-Origin\",\"value\":\"https://winapk-file.example\"}") &&
+                  !has(a.params, L"file://"));
+        a = decide(L"{\"requestId\":\"s2\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"OPTIONS\","
+                   L"\"headers\":{\"Origin\":\"FILE://\",\"Access-Control-Request-Method\":\"PUT\"}}}",
+                   kOrigin);
+        check("a preflight with it: granted for the page's origin",
+              a.method == L"Fetch.fulfillRequest" &&
+                  has(a.params, L"\"Access-Control-Allow-Origin\",\"value\":\"https://winapk-file.example\"}"));
+        a = decide(L"{\"requestId\":\"s3\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                   L"\"headers\":{\"Origin\":\"file://\"}}}",
+                   kOrigin);
+        check("a request paused again with it (a redirect's next hop): sent the same way",
+              a.device_origin && has(a.params, L"{\"name\":\"Origin\",\"value\":\"file://\"}"));
+        a = decide(L"{\"requestId\":\"s4\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                   L"\"headers\":{\"Origin\":\"file://evil\"}},\"responseStatusCode\":200,\"responseHeaders\":[]}",
+                   kOrigin);
+        check("anything else that is not a web origin: not granted", !a.granted);
     }
 
     if (g_failures) {
