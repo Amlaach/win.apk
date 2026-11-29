@@ -242,10 +242,11 @@ int main(int argc, char** argv) {
     HANDLE out_rd = nullptr;
     HANDLE app = start(me + " --app-role \"" + program + "\"", &out_rd);
     const std::string said = out_rd ? read_until(out_rd, "spawner=") : std::string();
-    const size_t d = said.find("daemon=");
-    check("a program starts a daemon and exits", app && d != std::string::npos &&
-                                                     said.find("spawner=0\n") != std::string::npos,
-          said);
+    const size_t d = said.find("daemon="), sp = said.find("spawner=");
+    // Its status as the app printed it (the app's stdout is in text mode: the line ends in CR LF).
+    const bool spawner_ok = sp != std::string::npos && said.size() > sp + 9 && said[sp + 8] == '0' &&
+                            (said[sp + 9] == 13 || said[sp + 9] == 10);
+    check("a program starts a daemon and exits", app && d != std::string::npos && spawner_ok, said);
     const DWORD daemon_pid = d == std::string::npos ? 0 : static_cast<DWORD>(std::atoi(said.c_str() + d + 7));
     HANDLE daemon = daemon_pid ? OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, daemon_pid) : nullptr;
     check("its daemon lives on while the app does", daemon && WaitForSingleObject(daemon, 1000) == WAIT_TIMEOUT);
