@@ -14,6 +14,12 @@ public final class ScanResult implements Parcelable {
 
     public static final int UNSPECIFIED = -1;
 
+    /** AOSP's bands (API 31), what WifiNetworkSpecifier.Builder.setBand takes. */
+    public static final int WIFI_BAND_24_GHZ = 1;
+    public static final int WIFI_BAND_5_GHZ = 2;
+    public static final int WIFI_BAND_6_GHZ = 8;
+    public static final int WIFI_BAND_60_GHZ = 16;
+
     public static final int CHANNEL_WIDTH_20MHZ = 0;
     public static final int CHANNEL_WIDTH_40MHZ = 1;
     public static final int CHANNEL_WIDTH_80MHZ = 2;
