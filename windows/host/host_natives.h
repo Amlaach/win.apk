@@ -60,6 +60,7 @@ HostMethods native_webview_methods();   // native_webview.cpp
 HostMethods native_camera_methods();    // native_camera.cpp
 HostMethods native_vulkan_methods();    // native_vulkan.cpp
 HostMethods native_radios_methods();    // native_radios.cpp
+HostMethods native_wifi_connect_methods(); // native_wifi_connect.cpp (HostWifiConnection: joining a network for an app)
 HostMethods native_bluetooth_methods(); // native_bluetooth.cpp
 HostMethods native_location_methods();  // native_location.cpp
 HostMethods native_activity_methods();  // native_activity.cpp

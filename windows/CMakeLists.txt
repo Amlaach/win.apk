@@ -211,6 +211,12 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
 
+# Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
+# profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
+# service. No adapter is touched. test/wifi_connect_test.cpp.
+add_executable(winapk-wifi-connect-test test/wifi_connect_test.cpp)
+target_include_directories(winapk-wifi-connect-test PRIVATE host)
+
 # Where a printed page goes on the printer's paper and the order of pages and copies
 # (host/print_layout.h). No printer. test/print_layout_test.cpp.
 add_executable(winapk-print-layout-test test/print_layout_test.cpp)
@@ -374,6 +380,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
+                              host/native_wifi_connect.cpp
                               host/native_location.cpp host/machine_load.cpp
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
