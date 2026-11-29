@@ -74,6 +74,21 @@ How the instructions are found, without taking data for code:
   opened at run time are searched, not a library's file at load: there,
   read-only data shares the executable segment (`.rodata` in lld's
   default layout) and a table of stub bytes would be taken for code.
+- **Functions reached only through a pointer**: much of an unpacked or
+  decrypted library is reached only indirectly (a thread's start routine, a
+  callback, a table of functions), which a walk from the faulting instruction
+  never meets, while the pages that walk opens run them without another fault.
+  So the walk also starts from every function the library's unwind table
+  (`.eh_frame_hdr`, its `PT_GNU_EH_FRAME` segment, which NDK builds have)
+  lists on a page about to be opened, until the pages opened hold no function
+  not walked; a function on a page left closed is walked when it first runs
+  there. The table is read then, as the library has written it, and never at
+  load: a packed library's table may already be whole while the code it lists
+  is still packed (soundcore's was, and walking it found a `0f 05` in the
+  packed bytes). soundcore's unpacked `libexec.so` had 179 `SYSCALL`s, of
+  which the walk from the faulting instruction found 3; its watchdog thread's
+  raw `getpid` and `kill` then entered the Windows kernel (`kill` with the
+  pid `0xc0000003`, an NTSTATUS), and reached its `UD2` after them.
 - **A copy of patched code**: a stub that moves itself into memory it maps
   (UPX's decompressor does) copies the `UD2` the scan made of its `SYSCALL`s,
   which the copy's first run can no longer find. The bytes around each patched
@@ -108,9 +123,11 @@ What differs from a device:
 - Code that reads its own instructions back (a checksum over `.text`) sees
   `0f 0b` where the file has `0f 05`, as it already saw `gs:` for `fs:` at the
   stack-guard loads.
-- A `SYSCALL` that is not in a libc stub's shape and is reached only through an indirect jump (a jump table, a function
-  pointer) into a page that is already executable is not found, and still
-  enters the Windows kernel.
+- A `SYSCALL` that is not in a libc stub's shape and is reached only through an
+  indirect jump (a jump table, a function pointer) into a page that is already
+  executable, in code no unwind table lists (hand-written assembly without CFI,
+  a library without `.eh_frame_hdr`, code a JIT wrote, a static function of a
+  library's file at load), is not found, and still enters the Windows kernel.
 - Windows writes the exception record just below the stack pointer, where the
   System V ABI lets a leaf function keep up to 128 bytes (the red zone). A leaf
   that keeps locals there across an inline `SYSCALL` loses them. Moving `rsp`
@@ -226,10 +243,18 @@ copy is not part of CI's tests.
 
 On Windows (November 2026), soundcore's ijiami `libexec.so` (UPX-packed) runs
 its stub, its copy of the stub and its unpacked library, which loads
-`libexecmain.so`; a thread the unpacked code starts then stops at a `UD2` of
-its own (`libexec.so+0x86b85`, not a site), and another reads a null pointer
-(`+0x83f5d`). Both are in code only the unpacked library has; what it checked
-before is not found yet.
+`libexecmain.so` (packed the same way). Its `UD2` at `libexec.so+0x86b85` was
+the end of a watchdog: `kill(getpid(), SIGABRT)`, a sleep, `kill(getpid(),
+SIGKILL)`, then `ud2`, all by raw `SYSCALL`s the run-time scan had not found
+(functions reached only through a pointer, above), so they went to the Windows
+kernel. With them found, both libraries run to the end (about 500 raw calls:
+`/proc/self/maps`, `/proc/self/status`, the APK, `linker64`; a `clone`, 56,
+answered `-ENOSYS`), the shell looks for hooking frameworks by class name and
+hands its decrypted DEX to `DexPathList.makeInMemoryDexElements` (23 buffers).
+Their classes are hollow: about 51,000 of 82,000 have a class-data offset
+past the buffer's end (`0x4000000` counting down, one per class), which the
+protector fills in through ART's internals on a device, so the app's
+`Application` class is not among those converted and the app stops there.
 
 ## Dynamically loaded DEX
 
