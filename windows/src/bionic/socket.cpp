@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 #include <deque>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -154,9 +156,15 @@ struct GuestMsghdr {
 // unix_stream_recvmsg: a read takes the descriptors of the first record it reads from and does not run
 // on into a record that carries descriptors of its own; read() and recv() close the descriptors they do
 // not take. SOCK_SEQPACKET and SOCK_DGRAM pairs read one record per call (MSG_TRUNC past the buffer).
+// A stream read with MSG_WAITALL waits for the whole request, stopping early only where Linux's would
+// (end of stream, an error, a record with descriptors of its own).
 // The connection itself is non-blocking underneath; a blocking guest call waits in WSAPoll. A record is
-// at most kMaxRecord bytes of payload (a longer send is a short write, as on a non-blocking socket), and
-// what Winsock does not take at once waits in the end's own buffer, reported written.
+// at most kMaxRecord bytes of payload: a blocking stream send larger than that goes out as several
+// records and returns once all of it is queued, as unix_stream_sendmsg does; a non-blocking one is a
+// short write of one record. What Winsock does not take at once waits in the end's Outbox, reported
+// written (a kernel's socket buffer, one record deep), and a thread of its own (Flusher) sends it on
+// while the guest does other things -- also after close(), which does not wait, and before the FIN of a
+// shutdown(SHUT_WR) that came while it waited, as Linux delivers what was written before both.
 struct FrameHead {
     uint32_t payload, fds, fd_bytes;
 };
@@ -178,6 +186,107 @@ HANDLE take_handle(uint32_t pid, uint64_t value) {
     return mine;
 }
 
+// What a socketpair end reported sent and Winsock has not taken yet (above). Its lock orders every
+// send on the end's SOCKET, and its SOCKET stays open while the Flusher holds it.
+struct Outbox {
+    std::mutex lock;
+    SOCKET s = INVALID_SOCKET;
+    std::string data;
+    size_t off = 0;
+    bool queued = false;      // the Flusher has it
+    int shut_after = -1;      // a shutdown(how) that waits for what is here
+    bool close_after = false; // the end was closed: closesocket once this is out
+    int error = 0;            // the connection failed (Linux errno; EPIPE for one that is gone)
+    std::atomic<uint32_t> edges{0};  // it went out: "writable" again, for edge-triggered epoll
+
+    bool empty() const { return off >= data.size(); }
+    // Sends what it holds without waiting: false on a connection error (`error` set). Called locked.
+    bool flush_locked() {
+        if (error) return false;
+        while (off < data.size()) {
+            const int r = ::send(s, data.data() + off, static_cast<int>(std::min<size_t>(data.size() - off, INT_MAX)), 0);
+            if (r > 0) {
+                off += static_cast<size_t>(r);
+                continue;
+            }
+            const int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) return true;
+            error = e == WSAECONNRESET || e == WSAESHUTDOWN || e == WSAECONNABORTED ? 32 : linux_from_wsa(e);
+            return false;
+        }
+        data.clear();
+        off = 0;
+        return true;
+    }
+    // What waited for this to go out (shutdown, close); the Flusher lets go of it after. Called locked.
+    void finish_locked() {
+        if (shut_after >= 0 && !error) ::shutdown(s, shut_after);
+        shut_after = -1;
+        if (close_after) {
+            closesocket(s);
+            s = INVALID_SOCKET;
+        }
+        edges.fetch_add(1);
+    }
+};
+
+// One thread for the process that sends what Outboxes hold whenever Winsock takes it, so that a record
+// reported written arrives whatever the guest does next (waits to read, closes, shuts down). It starts
+// with the first Outbox Winsock did not take at once, and is never torn down (it is the process's to
+// the end, as a kernel's buffers are; a static destructor would race it at exit).
+class Flusher {
+public:
+    static Flusher& get() {
+        static Flusher* f = new Flusher;
+        return *f;
+    }
+    // Called with `box`'s lock held (the order is box, then the Flusher's own lock).
+    void add_locked(const std::shared_ptr<Outbox>& box) {
+        if (box->queued) return;
+        box->queued = true;
+        std::lock_guard<std::mutex> hold(lock_);
+        boxes_.push_back(box);
+        if (!started_) {
+            started_ = true;
+            std::thread([this] { run(); }).detach();
+        }
+        wake_.notify_one();
+    }
+
+private:
+    void run() {
+        std::vector<std::shared_ptr<Outbox>> now;
+        std::vector<WSAPOLLFD> polls;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> hold(lock_);
+                wake_.wait(hold, [this] { return !boxes_.empty(); });
+                now = boxes_;
+            }
+            // A queued box's SOCKET stays open until this thread closes it (finish_locked).
+            polls.clear();
+            for (const auto& b : now) polls.push_back(WSAPOLLFD{b->s, POLLWRNORM, 0});
+            WSAPoll(polls.data(), static_cast<ULONG>(polls.size()), 50);
+            bool any = false;
+            for (const auto& b : now) {
+                std::lock_guard<std::mutex> box(b->lock);
+                if (b->flush_locked() && !b->empty()) continue;
+                b->finish_locked();
+                b->queued = false;
+                std::lock_guard<std::mutex> hold(lock_);
+                boxes_.erase(std::find(boxes_.begin(), boxes_.end(), b));
+                any = true;
+            }
+            now.clear();
+            if (any) fd_notify();
+        }
+    }
+    std::mutex lock_;
+    std::condition_variable wake_;
+    std::vector<std::shared_ptr<Outbox>> boxes_;
+    bool started_ = false;
+};
+
 // ---- the descriptor object ------------------------------------------------------------
 class Socket final : public FdObject {
 public:
@@ -187,14 +296,25 @@ public:
         if (pair_type_) {
             u_long v = 1;
             ioctlsocket(s_, FIONBIO, &v);
+            box_ = std::make_shared<Outbox>();
+            box_->s = s_;
         }
     }
     ~Socket() override {
         if (pair_type_) {
-            // What the end still holds goes out before the close, as the kernel's buffer would.
-            drain(200);
-            std::lock_guard<std::mutex> hold(rx_lock_);
-            for (Record& r : records_) close_fds(&r.fds);
+            {
+                std::lock_guard<std::mutex> hold(rx_lock_);
+                for (Record& r : records_) close_fds(&r.fds);
+            }
+            // close() does not wait, as on Linux; what the end still holds goes out after it, from the
+            // Flusher, which then closes the SOCKET.
+            std::lock_guard<std::mutex> hold(box_->lock);
+            box_->flush_locked();
+            if (box_->queued || (!box_->empty() && !box_->error)) {
+                box_->close_after = true;
+                Flusher::get().add_locked(box_);
+                return;
+            }
         }
         closesocket(s_);
     }
@@ -214,9 +334,9 @@ public:
                 events &= ~0x1;
             }
             if (events & 0x4) {
-                std::lock_guard<std::mutex> hold(tx_lock_);
-                if (!flush_locked()) return static_cast<short>(own | 0x8 | 0x4);
-                if (out_off_ < out_.size()) events &= ~0x4;  // still waiting to go out: not writable yet
+                std::lock_guard<std::mutex> hold(box_->lock);
+                if (!box_->flush_locked()) return static_cast<short>(own | 0x8 | 0x4);
+                if (!box_->empty()) events &= ~0x4;  // still waiting to go out: not writable yet
             }
             if (!(events & 0x4)) return own;
         }
@@ -240,7 +360,7 @@ public:
     unsigned mode() const override { return 0140000; }  // S_IFSOCK
     uintptr_t poll_socket() const override { return static_cast<uintptr_t>(s_); }
     uint32_t in_edges() const override { return in_edges_.load(); }
-    uint32_t out_edges() const override { return out_edges_.load(); }
+    uint32_t out_edges() const override { return out_edges_.load() + (box_ ? box_->edges.load() : 0); }
     // What edge-triggered epoll (fd.cpp) cannot see on a socket. A read or an
     // accept that took something: more may be waiting, with no new arrival to
     // announce it, so "readable" is reported again. A send that would have
@@ -335,21 +455,29 @@ public:
     // A socketpair end's receive into the iovecs. The descriptors of the first record read go to `fds`
     // (closed when it is null); `msg_flags` gets MSG_TRUNC for a message cut short.
     int64_t framed_recv(const GuestIovec* iov, size_t iovlen, int flags, std::vector<int>* fds, int* msg_flags);
-    // Sends what the end holds, waiting up to `tries` x 10 ms (shutdown, close).
-    void drain(int tries) {
-        if (!pair_type_) return;
-        std::lock_guard<std::mutex> hold(tx_lock_);
-        for (int i = 0; i < tries && out_off_ < out_.size(); ++i) {
-            if (!flush_locked()) return;
-            if (out_off_ < out_.size()) wait_for(POLLWRNORM, 10);
+    // shutdown() of a socketpair end: at once, as on Linux. SHUT_WR's end of stream follows what the end
+    // reported written: when that is still in the Outbox, the Flusher shuts the connection after it.
+    int shutdown_pair(int how) {
+        if (how != 0) wr_shut_ = true;  // the end's own sends fail from now on (EPIPE)
+        std::lock_guard<std::mutex> hold(box_->lock);
+        if (how != 0 && !box_->error && (box_->queued || (box_->flush_locked() && !box_->empty()))) {
+            box_->shut_after = how;
+            Flusher::get().add_locked(box_);
+            return 0;
         }
+        return ::shutdown(s_, how) == 0 ? 0 : fail_wsa();
     }
     // An end that arrived from another process: what it had read and not delivered, and had not sent.
     void adopt(std::string in, std::string out) {
-        std::lock_guard<std::mutex> hold(rx_lock_);
-        raw_ = std::move(in);
-        out_ = std::move(out);
-        parse_locked();
+        {
+            std::lock_guard<std::mutex> hold(rx_lock_);
+            raw_ = std::move(in);
+            parse_locked();
+        }
+        std::lock_guard<std::mutex> hold(box_->lock);
+        box_->data = std::move(out);
+        box_->off = 0;
+        if (box_->flush_locked() && !box_->empty()) Flusher::get().add_locked(box_);
     }
 
 private:
@@ -428,44 +556,70 @@ private:
         }
         raw_.erase(0, at);
     }
-    // Sends what is buffered; false on a connection error (errno set: EPIPE for one that is gone).
-    bool flush_locked() {
-        while (out_off_ < out_.size()) {
-            const int r = ::send(s_, out_.data() + out_off_,
-                                 static_cast<int>(std::min<size_t>(out_.size() - out_off_, INT_MAX)), 0);
-            if (r > 0) {
-                out_off_ += static_cast<size_t>(r);
-                continue;
-            }
-            const int e = WSAGetLastError();
-            if (e == WSAEWOULDBLOCK) return true;
-            *guest_errno() =
-                e == WSAECONNRESET || e == WSAESHUTDOWN || e == WSAECONNABORTED ? 32 : linux_from_wsa(e);
-            return false;
+    // MSG_WAITALL on a stream: whether the records here answer a read of `room` bytes, or a read would
+    // stop where they are anyway (at a record that carries descriptors of its own, framed_recv).
+    bool enough_locked(size_t room) const {
+        size_t span = 0;
+        bool first = true;
+        for (const Record& r : records_) {
+            if (!first && !r.fds.empty()) return true;
+            span += r.data.size() - r.off;
+            if (span >= room) return true;
+            first = false;
         }
-        out_.clear();
-        out_off_ = 0;
-        return true;
+        return false;
     }
+    // One record into the Outbox once what it held before is out: true, or false with errno set
+    // (EAGAIN when `dontwait` and it is not out yet).
+    bool put_record(std::string rec, bool dontwait);
 
     SOCKET s_;
     const int pair_type_;
     std::atomic<uint32_t> in_edges_{0}, out_edges_{0};
     // A socketpair end: what arrived and is not parsed yet, the records not read yet, the end of the
-    // stream; what is waiting to go out.
+    // stream; what is waiting to go out (shared with the Flusher), and shutdown(SHUT_WR).
     std::mutex rx_lock_;
     std::string raw_;
     std::deque<Record> records_;
     bool eof_ = false, error_ = false;
-    std::mutex tx_lock_;
-    std::string out_;
-    size_t out_off_ = 0;
+    std::shared_ptr<Outbox> box_;
+    std::atomic<bool> wr_shut_{false};
 };
 
+bool Socket::put_record(std::string rec, bool dontwait) {
+    std::unique_lock<std::mutex> hold(box_->lock);
+    for (;;) {
+        if (!box_->flush_locked()) {
+            *guest_errno() = box_->error;
+            return false;
+        }
+        if (box_->empty()) break;
+        if (dontwait) {
+            hold.unlock();
+            write_edge();
+            *guest_errno() = kEAGAIN;
+            return false;
+        }
+        hold.unlock();
+        wait_for(POLLWRNORM, 100);
+        hold.lock();
+    }
+    // Placed: it is sent, and its handles are the receiver's (a connection that fails now fails the
+    // next call, as a kernel reports an error after the data was queued).
+    box_->data = std::move(rec);
+    box_->off = 0;
+    if (box_->flush_locked() && !box_->empty()) Flusher::get().add_locked(box_);  // goes out meanwhile
+    return true;
+}
+
 int64_t Socket::framed_send(const GuestIovec* iov, size_t iovlen, const int* fds, size_t nfds, int flags) {
+    if (wr_shut_) {
+        *guest_errno() = 32;  // EPIPE: after shutdown(SHUT_WR)
+        return -1;
+    }
     size_t total = 0;
     for (size_t i = 0; i < iovlen; ++i) total += iov[i].len;
-    const size_t take = message_type() ? total : std::min(total, kMaxRecord);
+    const bool dontwait = nonblocking || (flags & 0x40);
     // The descriptors first: one that cannot leave fails the whole send (EBADF), as the kernel fails it.
     std::string fd_bytes;
     std::vector<FdTransfer> sent;
@@ -482,44 +636,41 @@ int64_t Socket::framed_send(const GuestIovec* iov, size_t iovlen, const int* fds
         write_fd_transfer(t, &fd_bytes);
         sent.push_back(std::move(t));
     }
-    std::string rec;
-    rec.reserve(sizeof(FrameHead) + fd_bytes.size() + take);
-    const FrameHead h{static_cast<uint32_t>(take), static_cast<uint32_t>(nfds),
-                      static_cast<uint32_t>(fd_bytes.size())};
-    rec.append(reinterpret_cast<const char*>(&h), sizeof(h));
-    rec += fd_bytes;
-    size_t left = take;
-    for (size_t i = 0; i < iovlen && left; ++i) {
-        const size_t k = std::min(left, iov[i].len);
-        rec.append(static_cast<const char*>(iov[i].base), k);
-        left -= k;
-    }
-    const bool dontwait = nonblocking || (flags & 0x40);
-    std::unique_lock<std::mutex> hold(tx_lock_);
-    for (;;) {
-        if (!flush_locked()) {
-            for (FdTransfer& s : sent) fd_transfer_discard(&s);
-            return -1;
+    // A message type sends one record of it all. A stream sends records of at most kMaxRecord, the
+    // descriptors with the first: a blocking send all of them (unix_stream_sendmsg waits for room until
+    // the whole buffer is queued), a non-blocking one the first only (a short write).
+    size_t done = 0, vi = 0, vo = 0;
+    do {
+        const size_t take = message_type() ? total : std::min(total - done, kMaxRecord);
+        std::string rec;
+        rec.reserve(sizeof(FrameHead) + fd_bytes.size() + take);
+        const FrameHead h{static_cast<uint32_t>(take), static_cast<uint32_t>(sent.size()),
+                          static_cast<uint32_t>(fd_bytes.size())};
+        rec.append(reinterpret_cast<const char*>(&h), sizeof(h));
+        rec += fd_bytes;
+        for (size_t left = take; left && vi < iovlen;) {
+            const size_t k = std::min(left, iov[vi].len - vo);
+            rec.append(static_cast<const char*>(iov[vi].base) + vo, k);
+            left -= k;
+            vo += k;
+            if (vo == iov[vi].len) {
+                ++vi;
+                vo = 0;
+            }
         }
-        if (out_off_ >= out_.size()) break;
-        if (dontwait) {
+        while (vi < iovlen && iov[vi].len == 0) ++vi;
+        if (!put_record(std::move(rec), dontwait)) {
             for (FdTransfer& s : sent) fd_transfer_discard(&s);
-            hold.unlock();
-            write_edge();
-            *guest_errno() = kEAGAIN;
-            return -1;
+            if (done == 0) return -1;
+            break;  // what went before was sent: its count, as Linux returns it
         }
-        hold.unlock();
-        wait_for(POLLWRNORM, 100);
-        hold.lock();
-    }
-    // From here the handles are the receiver's to take (take_handle closes them in this process).
-    out_ = std::move(rec);
-    out_off_ = 0;
-    if (!flush_locked()) return -1;
-    hold.unlock();
+        // From here the handles are the receiver's to take (take_handle closes them in this process).
+        sent.clear();
+        fd_bytes.clear();
+        done += take;
+    } while (!dontwait && done < total);
     fd_notify();
-    return static_cast<int64_t>(take);
+    return static_cast<int64_t>(done);
 }
 
 int64_t Socket::framed_recv(const GuestIovec* iov, size_t iovlen, int flags, std::vector<int>* fds,
@@ -528,10 +679,13 @@ int64_t Socket::framed_recv(const GuestIovec* iov, size_t iovlen, int flags, std
     const bool dontwait = nonblocking || (flags & 0x40);
     size_t room = 0;
     for (size_t i = 0; i < iovlen; ++i) room += iov[i].len;
+    // MSG_WAITALL (0x100) on a blocking stream read: wait for all of `room` (unix_stream_read_generic's
+    // target), unless the stream ends or a record with descriptors stops the read first.
+    const bool waitall = (flags & 0x100) && !dontwait && !message_type();
     std::unique_lock<std::mutex> hold(rx_lock_);
     for (;;) {
-        if (records_.empty() && !eof_) pull_locked();
-        if (!records_.empty()) break;
+        if ((records_.empty() || waitall) && !eof_) pull_locked();
+        if (!records_.empty() && (!waitall || eof_ || enough_locked(room))) break;
         if (eof_) {
             if (error_) {
                 *guest_errno() = 104;  // ECONNRESET
@@ -607,8 +761,11 @@ bool Socket::export_to(FdTransfer* out) {
     }
     out->handle = copy;
     out->kind = pair_type_ ? FdTransfer::kSocketPair : FdTransfer::kSocket;
-    // The pair type and O_NONBLOCK; for a socketpair end, what it read and has not delivered (as records
-    // again: a descriptor among them stays here and is closed) and what it has not sent yet.
+    // The pair type and O_NONBLOCK; for a socketpair end, what it read and has not delivered and what it
+    // has not sent yet. What it read goes as records again, with their descriptors: each leaves this
+    // process as one sent with SCM_RIGHTS does (framed_send), and the end's new process takes it over as
+    // it parses them (adopt). A Transfer its carrier discards closes only the end's own handle; those
+    // descriptors' handles then stay open in this process, unowned (before, the descriptors were lost).
     out->state.push_back(static_cast<char>(pair_type_));
     out->state.push_back(nonblocking ? 1 : 0);
     if (pair_type_) {
@@ -616,21 +773,38 @@ bool Socket::export_to(FdTransfer* out) {
         {
             std::lock_guard<std::mutex> hold(rx_lock_);
             for (Record& r : records_) {
-                const FrameHead h{static_cast<uint32_t>(r.data.size() - r.off), 0, 0};
+                std::string fd_bytes;
+                uint32_t nfds = 0;
+                for (int fd : r.fds) {
+                    FdTransfer t;
+                    if (fd_export(fd, &t)) {
+                        const uint32_t pid = GetCurrentProcessId();
+                        const uint64_t value = reinterpret_cast<uintptr_t>(t.handle);
+                        fd_bytes.append(reinterpret_cast<const char*>(&pid), sizeof(pid));
+                        fd_bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+                        write_fd_transfer(t, &fd_bytes);
+                        ++nfds;
+                    }
+                }
+                close_fds(&r.fds);  // they went with the record (or could not: as when sent, left out)
+                const FrameHead h{static_cast<uint32_t>(r.data.size() - r.off), nfds,
+                                  static_cast<uint32_t>(fd_bytes.size())};
                 in.append(reinterpret_cast<const char*>(&h), sizeof(h));
+                in += fd_bytes;
                 in.append(r.data, r.off, std::string::npos);
-                close_fds(&r.fds);
             }
             records_.clear();
             in += raw_;
             raw_.clear();
         }
         {
-            std::lock_guard<std::mutex> hold(tx_lock_);
-            flush_locked();
-            pending.assign(out_, out_off_, std::string::npos);
-            out_.clear();
-            out_off_ = 0;
+            // A shutdown waiting for what the Outbox holds keeps it here, in order before the FIN.
+            std::lock_guard<std::mutex> hold(box_->lock);
+            if (box_->flush_locked() && box_->shut_after < 0) {
+                pending.assign(box_->data, box_->off, std::string::npos);
+                box_->data.clear();
+                box_->off = 0;
+            }
         }
         const uint32_t ni = static_cast<uint32_t>(in.size()), no = static_cast<uint32_t>(pending.size());
         out->state.append(reinterpret_cast<const char*>(&ni), sizeof(ni));
@@ -754,8 +928,7 @@ WINAPK_GUEST_ABI int g_connect(int fd, const void* addr, uint32_t len) {
 WINAPK_GUEST_ABI int g_shutdown(int fd, int how) {
     auto s = socket_of(fd);
     if (!s) return -1;
-    if (how != 0) s->drain(500);  // SHUT_WR, SHUT_RDWR: what the end buffered goes first
-    const int r = ::shutdown(s->handle(), how) == 0 ? 0 : fail_wsa();
+    const int r = s->socket_pair() ? s->shutdown_pair(how) : ::shutdown(s->handle(), how) == 0 ? 0 : fail_wsa();
     fd_notify();
     return r;
 }

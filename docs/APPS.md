@@ -95,7 +95,7 @@ issue has none yet; please open one before working on it.
 | 5 | Code signing | SmartScreen and some antivirus programs warn about the downloads | |
 | 6 | Real sensors | PCs with an accelerometer cannot steer tilt games | |
 | 7 | Bluetooth: GATT server, profiles | Apps that act as a Bluetooth peripheral or use audio and HID profiles | |
-| 8 | Child processes: `fork`, a component's own `android:process` without Google services, passing file descriptors | Browsers that run their engine in separate processes (Firefox family) end at start. An x86_64 program an app runs (`posix_spawn`, `exec`, `ProcessBuilder`) runs | [#117](https://github.com/israel2176/win.apk/issues/117) |
+| 8 | Child processes: `fork`, a component's own `android:process` without Google services | An `android:isolatedProcess` service (Chromium's renderers) and its package's other `android:process` services run in processes of their own ([child processes](ARCHITECTURE.md#child-processes-isolated-services-chromiums-renderers)); every other app's stay in its one process. A process the app forks itself does not run. An x86_64 program an app runs (`posix_spawn`, `exec`, `ProcessBuilder`) runs | [#117](https://github.com/israel2176/win.apk/issues/117) |
 
 ## The automated sweep
 
@@ -106,8 +106,13 @@ first screen. The list is `windows/test/compat/apps.txt`; every pull request
 that touches the runtime boots ten of them (`smoke.txt`) and fails if one no
 longer draws.
 
-The last full run (2026-11-25, [CI run 45643144404](https://github.com/israel2176/win.apk/actions/runs/45643144404)):
-**81 of 92 drew their first screen.** Nine of the eleven that did not threw
+The last full run (2026-11-27, [CI run 45996001968](https://github.com/israel2176/win.apk/actions/runs/45996001968),
+that day's `main` with #232 and #235):
+**90 of 92 drew their first screen.** Terminal (`com.termoneplus`) ran, but its
+last frame had only one or two colors; MuPDF drew no frame (see below).
+
+The run before it (2026-11-25, [CI run 45643144404](https://github.com/israel2176/win.apk/actions/runs/45643144404))
+had 81 of 92. Nine of the eleven that did not draw threw
 on their main thread at start because AOSP's own `Activity`, `ActivityThread`
 or widgets called something Win.apk's framework lacked:
 `AttributionSource.getRenouncedPermissions`, which every runtime-permission
@@ -117,7 +122,7 @@ request reads (Diary, SatStat, F-Droid, Fossify Gallery, DroidFish, NewPipe),
 the runtime then swallowed the exception, so the activity never finished
 starting and its window stayed empty. AnkiDroid's crash reporter closed it
 over a null `ActivityThread.sMainThreadHandler`. All ten are fixed and draw
-under Wine. The main thread no longer swallows an exception: a gap of this
+in the run of 2026-11-27. The main thread no longer swallows an exception: a gap of this
 kind is now a crash, with Android's **has stopped** dialog and a
 `FATAL EXCEPTION` in the log, as on a phone. MuPDF opens the system's
 document picker as its first screen; the sweep runs with no user, nothing

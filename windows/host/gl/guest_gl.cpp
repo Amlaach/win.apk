@@ -430,22 +430,107 @@ WINAPK_GUEST_ABI EGLint guest_eglDupNativeFenceFDANDROID(EGLDisplay, EGLSyncKHR)
 }
 
 // The KHR image and fence extensions, forwarded to ANGLE's, in the display's turn (gl_turn.h).
-#define WINAPK_EGL_EXT(ret, name, params, args)                                                  \
-    WINAPK_GUEST_ABI ret guest_##name params {                                                    \
+#define WINAPK_EGL_EXT_AS(ret, guest, name, params, args)                                         \
+    WINAPK_GUEST_ABI ret guest params {                                                           \
         using Fn = ret(EGLAPIENTRY*) params;                                                      \
         static const Fn fn = reinterpret_cast<Fn>(gl_proc(#name, GlLib::Egl));                    \
         GlTurn turn(false);                                                                       \
         return fn ? fn args : ret{};                                                              \
     }
+#define WINAPK_EGL_EXT(ret, name, params, args) WINAPK_EGL_EXT_AS(ret, guest_##name, name, params, args)
 WINAPK_EGL_EXT(EGLImageKHR, eglCreateImageKHR,
                (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint* a), (d, c, t, b, a))
 WINAPK_EGL_EXT(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
-WINAPK_EGL_EXT(EGLSyncKHR, eglCreateSyncKHR, (EGLDisplay d, EGLenum t, const EGLint* a), (d, t, a))
-WINAPK_EGL_EXT(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, EGLSyncKHR s), (d, s))
-WINAPK_EGL_EXT(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f, EGLTimeKHR t), (d, s, f, t))
-WINAPK_EGL_EXT(EGLint, eglWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f), (d, s, f))
-WINAPK_EGL_EXT(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, EGLSyncKHR s, EGLint a, EGLint* v), (d, s, a, v))
+WINAPK_EGL_EXT_AS(EGLSyncKHR, guest_angle_eglCreateSyncKHR, eglCreateSyncKHR, (EGLDisplay d, EGLenum t, const EGLint* a), (d, t, a))
+WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglDestroySyncKHR, eglDestroySyncKHR, (EGLDisplay d, EGLSyncKHR s), (d, s))
+WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglClientWaitSyncKHR, eglClientWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f, EGLTimeKHR t), (d, s, f, t))
+WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglWaitSyncKHR, eglWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f), (d, s, f))
+WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglGetSyncAttribKHR, eglGetSyncAttribKHR, (EGLDisplay d, EGLSyncKHR s, EGLint a, EGLint* v), (d, s, a, v))
 #undef WINAPK_EGL_EXT
+#undef WINAPK_EGL_EXT_AS
+
+// EGL_KHR_fence_sync and EGL_KHR_wait_sync, which Android requires of every device and code counts on
+// (Chrome's GL fences call eglCreateSyncKHR(EGL_SYNC_FENCE_KHR) on Android without asking): ANGLE's
+// Direct3D 11 display reports only EGL_KHR_reusable_sync. A fence sync is a GL fence (glFenceSync, ES
+// 3.0) in the current context's share group, which is what an EGL fence sync orders: the commands before
+// it. Other sync types are ANGLE's.
+struct FenceSync {
+    GLsync sync = nullptr;
+};
+std::mutex g_fences_lock;
+std::unordered_set<void*> g_fences;
+
+template <typename F> F angle_gles(const char* name) { return reinterpret_cast<F>(gl_proc(name, GlLib::Gles)); }
+
+bool is_fence(void* s) {
+    std::lock_guard<std::mutex> hold(g_fences_lock);
+    return g_fences.count(s) != 0;
+}
+
+WINAPK_GUEST_ABI EGLSyncKHR guest_eglCreateSyncKHR(EGLDisplay d, EGLenum type, const EGLint* attribs) {
+    if (type != 0x30F9 /* EGL_SYNC_FENCE_KHR */) return guest_angle_eglCreateSyncKHR(d, type, attribs);
+    if (attribs && *attribs != EGL_NONE) return EGL_NO_SYNC_KHR;  // a fence takes no attributes
+    static const auto fence = angle_gles<GLsync(GL_APIENTRY*)(GLenum, GLbitfield)>("glFenceSync");
+    GlTurn turn(false);
+    if (!fence || eglGetCurrentContext() == EGL_NO_CONTEXT) return EGL_NO_SYNC_KHR;  // EGL_BAD_MATCH on Android
+    auto* f = new FenceSync;
+    f->sync = fence(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!f->sync) {
+        delete f;
+        return EGL_NO_SYNC_KHR;
+    }
+    std::lock_guard<std::mutex> hold(g_fences_lock);
+    g_fences.insert(f);
+    return f;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroySyncKHR(EGLDisplay d, EGLSyncKHR s) {
+    if (!is_fence(s)) return guest_angle_eglDestroySyncKHR(d, s);
+    static const auto del = angle_gles<void(GL_APIENTRY*)(GLsync)>("glDeleteSync");
+    {
+        std::lock_guard<std::mutex> hold(g_fences_lock);
+        g_fences.erase(s);
+    }
+    auto* f = static_cast<FenceSync*>(s);
+    GlTurn turn(false);
+    if (del && eglGetCurrentContext() != EGL_NO_CONTEXT) del(f->sync);
+    delete f;
+    return EGL_TRUE;
+}
+WINAPK_GUEST_ABI EGLint guest_eglClientWaitSyncKHR(EGLDisplay d, EGLSyncKHR s, EGLint flags, EGLTimeKHR timeout) {
+    if (!is_fence(s)) return guest_angle_eglClientWaitSyncKHR(d, s, flags, timeout);
+    static const auto wait = angle_gles<GLenum(GL_APIENTRY*)(GLsync, GLbitfield, GLuint64)>("glClientWaitSync");
+    GlTurn turn(false);
+    if (!wait || eglGetCurrentContext() == EGL_NO_CONTEXT) return 0x30F6;  // nothing to wait on here
+    const GLenum r = wait(static_cast<FenceSync*>(s)->sync, (flags & 1) ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeout);
+    if (r == GL_TIMEOUT_EXPIRED) return 0x30F5;  // EGL_TIMEOUT_EXPIRED_KHR
+    return r == GL_WAIT_FAILED ? EGL_FALSE : 0x30F6;  // EGL_CONDITION_SATISFIED_KHR
+}
+WINAPK_GUEST_ABI EGLint guest_eglWaitSyncKHR(EGLDisplay d, EGLSyncKHR s, EGLint flags) {
+    if (!is_fence(s)) return guest_angle_eglWaitSyncKHR(d, s, flags);
+    static const auto wait = angle_gles<void(GL_APIENTRY*)(GLsync, GLbitfield, GLuint64)>("glWaitSync");
+    GlTurn turn(false);
+    if (wait && eglGetCurrentContext() != EGL_NO_CONTEXT) wait(static_cast<FenceSync*>(s)->sync, 0, GL_TIMEOUT_IGNORED);
+    return EGL_TRUE;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglGetSyncAttribKHR(EGLDisplay d, EGLSyncKHR s, EGLint attribute, EGLint* value) {
+    if (!is_fence(s)) return guest_angle_eglGetSyncAttribKHR(d, s, attribute, value);
+    if (!value) return EGL_FALSE;
+    switch (attribute) {
+        case 0x30F7: *value = 0x30F9; return EGL_TRUE;  // EGL_SYNC_TYPE_KHR: EGL_SYNC_FENCE_KHR
+        case 0x30F8: *value = 0x30F0; return EGL_TRUE;  // EGL_SYNC_CONDITION_KHR: prior commands complete
+        case 0x30F1: {                                  // EGL_SYNC_STATUS_KHR
+            static const auto get = angle_gles<void(GL_APIENTRY*)(GLsync, GLenum, GLsizei, GLsizei*, GLint*)>("glGetSynciv");
+            GLint status = GL_SIGNALED;
+            GlTurn turn(false);
+            if (get && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+                get(static_cast<FenceSync*>(s)->sync, GL_SYNC_STATUS, 1, nullptr, &status);
+            }
+            *value = status == GL_SIGNALED ? 0x30F2 : 0x30F3;  // EGL_SIGNALED_KHR / EGL_UNSIGNALED_KHR
+            return EGL_TRUE;
+        }
+        default: return EGL_FALSE;
+    }
+}
 
 // ---- the extension lists a guest is told (guest_gl_extensions.h) ----
 
@@ -484,7 +569,47 @@ WINAPK_GUEST_ABI void guest_glGetIntegerv(GLenum pname, GLint* data) {
 
 WINAPK_GUEST_ABI const char* guest_eglQueryString(EGLDisplay dpy, EGLint name) {
     const char* s = eglQueryString(dpy, name);
-    return name == EGL_EXTENSIONS ? guest_extensions_filtered(s) : s;
+    if (name != EGL_EXTENSIONS) return s;
+    const char* out = guest_extensions_filtered(s);
+    if (dpy == EGL_NO_DISPLAY || !out) return out;
+    // A display's: with the fence syncs every Android device has (guest_eglCreateSyncKHR).
+    static std::mutex lock;
+    static std::unordered_map<std::string, std::string> with_fences;
+    std::lock_guard<std::mutex> hold(lock);
+    std::string& e = with_fences[out];
+    if (e.empty()) {
+        e = out;
+        for (const char* add : {"EGL_KHR_fence_sync", "EGL_KHR_wait_sync"}) {
+            if ((" " + e + " ").find(std::string(" ") + add + " ") == std::string::npos) e += e.empty() ? add : std::string(" ") + add;
+        }
+    }
+    return e.c_str();
+}
+
+// EGL_EXT_device_query and _enumeration (the registry's EXT_device_base): ANGLE's own, which the
+// generated wrappers leave out (gen_gl_stubs.py SPLIT_FUNCTIONS), so the guest is not told of the
+// extensions. Chrome's GL bindings call eglQueryDeviceAttribEXT on the display's device whatever the
+// extension strings say (ui/gl's display setup on an ANGLE-backed EGL): absent, it was a call through a
+// null pointer half a minute into Chrome's start. They answer what ANGLE answers, EGL_FALSE without it.
+template <typename F> F angle_egl(const char* name) {
+    static_assert(sizeof(F) == sizeof(void*));
+    return reinterpret_cast<F>(gl_proc(name, GlLib::Egl));
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglQueryDeviceAttribEXT(void* device, EGLint attribute, EGLAttrib* value) {
+    static const auto fn = angle_egl<EGLBoolean(EGLAPIENTRY*)(void*, EGLint, EGLAttrib*)>("eglQueryDeviceAttribEXT");
+    return fn ? fn(device, attribute, value) : EGL_FALSE;
+}
+WINAPK_GUEST_ABI const char* guest_eglQueryDeviceStringEXT(void* device, EGLint name) {
+    static const auto fn = angle_egl<const char*(EGLAPIENTRY*)(void*, EGLint)>("eglQueryDeviceStringEXT");
+    return fn ? fn(device, name) : nullptr;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglQueryDisplayAttribEXT(EGLDisplay dpy, EGLint attribute, EGLAttrib* value) {
+    static const auto fn = angle_egl<EGLBoolean(EGLAPIENTRY*)(EGLDisplay, EGLint, EGLAttrib*)>("eglQueryDisplayAttribEXT");
+    return fn ? fn(dpy, attribute, value) : EGL_FALSE;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglQueryDevicesEXT(EGLint max, void** devices, EGLint* count) {
+    static const auto fn = angle_egl<EGLBoolean(EGLAPIENTRY*)(EGLint, void**, EGLint*)>("eglQueryDevicesEXT");
+    return fn ? fn(max, devices, count) : EGL_FALSE;
 }
 
 WINAPK_GUEST_ABI void guest_glDebugMessageCallback(GLDEBUGPROC, const void*) {}
@@ -523,6 +648,10 @@ const std::unordered_map<std::string, void*>& symbols() {
         WINAPK_GUEST_GL(eglCreateImageKHR),
         WINAPK_GUEST_GL(eglDestroyImageKHR),
         WINAPK_GUEST_GL(eglCreateSyncKHR),
+        WINAPK_GUEST_GL(eglQueryDeviceAttribEXT),
+        WINAPK_GUEST_GL(eglQueryDeviceStringEXT),
+        WINAPK_GUEST_GL(eglQueryDisplayAttribEXT),
+        WINAPK_GUEST_GL(eglQueryDevicesEXT),
         WINAPK_GUEST_GL(eglDestroySyncKHR),
         WINAPK_GUEST_GL(eglClientWaitSyncKHR),
         WINAPK_GUEST_GL(eglWaitSyncKHR),

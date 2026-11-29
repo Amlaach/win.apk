@@ -306,10 +306,9 @@ public final class BluetoothGatt implements BluetoothProfile {
             case HostBluetooth.GATT_CHAR_READ:
                 if (status == GATT_SUCCESS) c.setValue(value);
                 end();
-                deliver(() -> {
-                    mCallback.onCharacteristicRead(this, c, status);
-                    mCallback.onCharacteristicRead(this, c, value != null ? value : new byte[0], status);
-                });
+                // API 33's callback only, as Android 13+ calls it: its default in BluetoothGattCallback calls
+                // the deprecated one, so an app overriding only that one still gets each read once.
+                deliver(() -> mCallback.onCharacteristicRead(this, c, value != null ? value : new byte[0], status));
                 break;
             case HostBluetooth.GATT_CHAR_WRITE:
                 end();
@@ -317,10 +316,7 @@ public final class BluetoothGatt implements BluetoothProfile {
                 break;
             case HostBluetooth.GATT_CHAR_CHANGED:
                 c.setValue(value);
-                deliver(() -> {
-                    mCallback.onCharacteristicChanged(this, c);
-                    mCallback.onCharacteristicChanged(this, c, value != null ? value : new byte[0]);
-                });
+                deliver(() -> mCallback.onCharacteristicChanged(this, c, value != null ? value : new byte[0]));
                 break;
             case HostBluetooth.GATT_DESC_READ:
             case HostBluetooth.GATT_DESC_WRITE: {
@@ -329,7 +325,7 @@ public final class BluetoothGatt implements BluetoothProfile {
                 if (d == null) break;
                 if (kind == HostBluetooth.GATT_DESC_READ) {
                     if (status == GATT_SUCCESS) d.setValue(value);
-                    deliver(() -> mCallback.onDescriptorRead(this, d, status));
+                    deliver(() -> mCallback.onDescriptorRead(this, d, status, value != null ? value : new byte[0]));
                 } else {
                     deliver(() -> mCallback.onDescriptorWrite(this, d, status));
                 }

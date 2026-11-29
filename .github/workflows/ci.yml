@@ -691,6 +691,16 @@ jobs:
             --add-exports java.base/jdk.internal.util=ALL-UNNAMED \
             -Dwinapk.android.root="$(cygpath -w "$RUNNER_TEMP")" \
             -cp "$(cygpath -w build/android-paths-test)" AndroidPathsTest
+      - name: Run the AndroidCAStore test (the roots only Windows trusts as user-added CAs)
+        run: |
+          # HostTrust's "jdk-" roots are "system:" entries, its "windows-" roots (a filtering proxy's,
+          # a company's) "user:<subject_hash_old>.<n>" ones and PEM files in cacerts-added, which
+          # Chrome reads as locally trusted roots (X509Util.getUserAddedRoots). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/ca-store-test \
+            runtime/java/android/security/keystore/AndroidCAStoreSpi.java \
+            runtime/java/com/macapk/loader/NativeLog.java windows/test/java/AndroidCAStoreTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/ca-store-test)" AndroidCAStoreTest
       - name: Run the dynamic DEX cache dir test (converted jars under the data dir's host name)
         run: |
           # A DEX converted at run time goes to <data dir>/code_cache/macapk-dex by the data dir's
@@ -1061,6 +1071,15 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/scan-test windows/test/java/ScanRecordTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/scan-test)" ScanRecordTest
+      - name: Run the GATT characteristic test
+        run: |
+          # BluetoothGattCharacteristic's value by format type as AOSP 14 reads and writes it (integers, SFLOAT,
+          # FLOAT, strings), and the API 33 GATT callbacks reaching the deprecated ones.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/gatt-test windows/test/java/GattCharacteristicTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/gatt-test)" GattCharacteristicTest | tee gatt-test.log
+          grep -q "ALL PASSED" gatt-test.log
       - name: Run the classic Bluetooth test
         run: |
           # Classic discovery, bonding and SDP (BluetoothClassicService) over a stand-in for Windows'
@@ -1108,7 +1127,9 @@ jobs:
           # both ways keeping their identity, fds (files, a socketpair end that
           # then carries SCM_RIGHTS, a read-only shared-memory region), death notification, and the
           # system broker's caller checks (a process claiming another package is
-          # refused; android:exported), and the Google account mirror.
+          # refused; android:exported), a child-processes broker (an isolated
+          # service per instance in a process of its own, the privileged one by
+          # its process name, nothing else bound), and the Google account mirror.
           export PATH="$(cygpath -u "$JAVA_HOME")/bin/server:$(cygpath -u "$JAVA_HOME")/bin:$PATH"
           jh="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"

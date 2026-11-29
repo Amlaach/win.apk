@@ -622,6 +622,14 @@ checked against its SHA-256.
   `AInputTransferToken` and `AInputReceiver` (`host/native_input_transfer.cpp`:
   a token wraps its Java object; no receiver can be made, the window manager's
   refusal, so input stays with the views, where Win.apk delivers it).
+- `ro.hardware.egl` is `emulation`, the Android emulator's driver: GLES carried
+  to the host's GPU, with no gralloc buffers and no
+  `EGL_ANDROID_native_fence_sync`, which is what this is. Code that picks a
+  path by the driver reads it so: Chromium then composites into its
+  SurfaceView's EGL window surface, as on an emulator, instead of handing
+  AHardwareBuffers to SurfaceFlinger through `ASurfaceTransaction_setBuffer`
+  (`gpu_finch_features.cc` `IsAndroidSurfaceControlEnabled`), whose buffers
+  have no way to the screen here.
 
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host
@@ -670,7 +678,9 @@ Transactions set them) and `Compositor` draws over its window. A
 window drawn in software (`hardwareAccelerated="false"`) posts its bitmap to
 its layer. What the host has as pixels (an EGL window surface read back, a SurfaceView's
 `lockCanvas`, an app's native window, a video frame) is a host layer under the
-windows, seen through the hole a SurfaceView punches, or over them for
+windows, seen through the hole a SurfaceView punches (from `draw`, or from
+`dispatchDraw` when the view will not draw and has no background, as AOSP's
+does), or over them for
 `setZOrderOnTop`. `PixelCopy` reads a window's layer back; a `HARDWARE` bitmap
 is a heap bitmap with its pixels. ANGLE's compiled programs and Skia's shaders
 are kept between runs in the app's cache folder (`EGL_ANDROID_blob_cache`,
@@ -1086,6 +1096,73 @@ package changes with a copy of the test program as `Win.apk.exe` above a
 `bin\` copy: a package added while the broker runs, replaced, removed, and
 the change refused from anyone but the launcher.
 
+### Child processes: isolated services (Chromium's renderers)
+
+Win.apk runs an app in one process: a component with an `android:process` of
+its own runs in the app's process too, unless Google services are on (the
+broker's process split, above). A few services cannot run there at all, and
+for those alone Win.apk starts real separate processes, as Android does:
+
+- **The rule** (`Manifest.runsInChildProcess`). An `android:isolatedProcess`
+  service always; and, in a package that declares such a service, its other
+  services that declare an `android:process` of their own. Chromium is the
+  case: its renderers are `SandboxedProcessService0..N` (`isolatedProcess`,
+  `:sandboxed_process<N>`), its GPU and utility processes
+  `PrivilegedProcessService<N>` (`:privileged_process<N>`), and each takes over
+  the process it runs in (`ChildProcessService` sets the process's statics,
+  its uncaught-exception handler, which exits, and loads `libchrome` with
+  `--type=renderer`), so none of them can share the browser's. Every other
+  app, and every other service, keeps the one process as before; an isolated
+  service that is started (`startService`) rather than bound, or that finds no
+  broker, is refused as AMS refuses a service whose process cannot start.
+- **The process.** `bindService` or `bindIsolatedService` of such a service
+  (`ActiveServices.bindService`, `SystemClient.bindsInChildProcess`) goes to
+  the system broker, as a bind into another app does. With Google services off
+  the app is not attached to the broker; its first child-process bind starts
+  one for child processes alone (`WindowsBroker.start`,
+  `MACAPK_BROKER_CHILD_PROCESSES=1`) and registers the app's process with it
+  (`SystemClient.childLink`): that broker boots no system app, runs no jobs,
+  sends no boot broadcasts, binds nothing but the caller's own child-process
+  services, and learns a package the registry does not list from the APK file
+  its process runs (an app started from its file). It has a name of its own,
+  `<the session broker's name>.children.<the app's pid>`
+  (`SystemServer.childProcessesName`, given to it and to the processes it
+  starts as `MACAPK_SYSTEM_NAME`), and so a lock of its own in `runtime_main`
+  (`Local\WinApk-system-<name>`): an app with Google services on looks up the
+  session's broker by its name and never reaches it, the session's broker runs
+  beside it, and the launcher's `broker_running` does not count it. It leaves
+  the session broker's state alone (no account ownership, no job store, no
+  readiness file) and does not serve under the session's name. It stops a minute after
+  the app closes, with the processes it started, as the Google-services broker
+  does; with Google services on, the session's broker serves both. The broker starts
+  the child as any service host, `winapk-runtime --apk <the app's file>`,
+  headless, with `MACAPK_PROCESS_NAME` (the manifest's process name, which
+  `Application.getProcessName` reports) and, for an isolated service,
+  `MACAPK_PROCESS_INSTANCE`: AMS gives each isolated service record a process
+  of its own, and another `bindIsolatedService` instance name is another
+  record, so the broker's process key is `<name>#<class>[:<instance>]`, the
+  runtime's single-instance lock and registration take it, and
+  `Process.isIsolated()` is true there. The child attaches, the broker binds
+  the service in it (`ChildProcessService.onBind`) and the binder goes back to
+  the app, whose `linkToDeath` hears the child die.
+- **What crosses.** Chromium hands the child, in
+  `IChildProcessService.setupConnection`, a Bundle of `ParcelFileDescriptor`s
+  (its mojo channel, a socketpair end; shared-memory regions; files) and sends
+  the rest over that socketpair as `SCM_RIGHTS`: "Descriptors across
+  processes" (`winapk/fd_transfer.h`) is what makes those arrive as what they
+  are.
+- **What is not there.** The broker does not stop a child when its last client
+  unbinds, and `Process.killProcess` of a child does nothing: a child lives
+  until it exits, its app closes (then up to a minute, with the broker), or
+  the broker stops. The child is not sandboxed: it runs with the user's rights
+  and the app's data folder, as every app process here (see "The limit"
+  above).
+
+`BinderTransportTest`'s child-process checks test the rule and a
+child-processes broker: an isolated service per instance in a process of its
+own, told its name and record, the privileged one by its process name, nothing
+else bound, and the broker's own name, which the session's name never looks up.
+
 ### Descriptors across processes
 
 On Linux a descriptor crosses processes two ways, and Android uses both: a
@@ -1124,9 +1201,17 @@ further region and channel over that socketpair as `SCM_RIGHTS`.
   takes the descriptors of the first record it reads and stops before the next
   record that carries its own; `read()` closes the descriptors it does not
   take; a `SOCK_SEQPACKET` or `SOCK_DGRAM` pair reads one record per call.
-  The connection is non-blocking underneath (a blocking call waits in
-  `WSAPoll`); what Winsock does not take at once waits in the end's buffer and
-  is reported written, and a send is at most 256 KiB. A socket made with
+  A stream read with `MSG_WAITALL` waits for the whole request (or the end of
+  the stream, or a record with descriptors). The connection is non-blocking
+  underneath (a blocking call waits in `WSAPoll`). A record is at most
+  256 KiB: a blocking stream send larger than that goes as several records and
+  returns when all of it is queued, as Linux's does; a non-blocking one is a
+  short write. What Winsock does not take at once waits in the end's outbox
+  (one record) and is reported written; one thread of the process (the
+  Flusher) sends it on whatever the guest does next, so `close()` and
+  `shutdown()` return at once and the bytes still arrive, before the end of
+  stream. An end that leaves for another process takes along the records it
+  read and has not delivered, descriptors included. A socket made with
   `socket()` stays Winsock's own, with no ancillary data.
 - **`ParcelFileDescriptor.fromFd`** is `dup(2)` through the shim on Windows
   (there is no `/dev/fd`), so a PFD of any guest descriptor is the same kind
@@ -1136,7 +1221,9 @@ further region and channel over that socketpair as `SCM_RIGHTS`.
 region passed with `SCM_RIGHTS` arrives with its bytes and protection, a read
 stops before a record with descriptors, a pipe cannot be sent, a
 `SOCK_SEQPACKET` pair keeps its boundaries, an eventfd sent keeps one counter
-on both ends), `BinderTransportTest` across two
+on both ends, a blocking 1 MiB write is written whole, `MSG_WAITALL` waits,
+`close()` and `shutdown()` with bytes not yet out return at once and the bytes
+arrive, an end sent on keeps the descriptor it had read), `BinderTransportTest` across two
 (a socketpair end sent over Binder reads what was written before it left and
 carries a region back with `SCM_RIGHTS`; a read-only region crosses Binder
 with its protection).
@@ -1297,8 +1384,11 @@ with its protection).
    JVMTI is enabled for the `NativeMethodBind` hook and signature lookups; the
    host natives are bound; SQLite's natives are registered.
 5. `Boot.run` starts the Android side: the TLS trust store is set to the
-   JDK's and Windows' roots, kept between starts in `%TEMP%\winapk-trust.jks`
-   and rebuilt in the background once a day; the package manager reads the
+   JDK's and Windows' roots, kept between starts in `%TEMP%\winapk-trust-2.jks`
+   and rebuilt in the background once a day (`AndroidCAStore` serves the JDK's
+   as the device's system CAs and the ones only Windows trusts, a filtering
+   proxy's or a company's, as CAs the user installed: `user:` entries and
+   `/data/misc/user/0/cacerts-added`); the package manager reads the
    installed app, the framework resources load, `Application.onCreate`
    runs, the first activity is created and resumed, and the window opens with
    the app's icon. That start is the home screen's, as Launcher3 makes it:
@@ -1376,10 +1466,11 @@ with its protection).
    `ActiveServices` and `ActiveBroadcasts`, `installContentProviders`); a
    service or receiver of another app is the system broker's. A service
    declared `android:isolatedProcess` (`ServiceInfo.FLAG_ISOLATED_PROCESS`,
-   Chromium's sandboxed renderers) is not started: Android gives it a new
-   process of its own, which Win.apk does not, and hosted in the app's process
-   it takes over that process's statics; its bind fails as one whose process
-   cannot be started does (`bindService` returns false). The framework
+   Chromium's sandboxed renderers) is never started in the app's process:
+   hosted there it takes over that process's statics. Its bind goes to a
+   process of its own ("Child processes" above); a start, or a bind with no
+   broker to be had, fails as one whose process cannot be started does
+   (`bindService` returns false). The framework
    has no `Activity`, `Application`, `ActivityThread`, `Service` or
    `BroadcastReceiver` of its own: it is compiled against AOSP's
    (`windows/scripts/aosp_app_take.sh`), and asks the process's Application

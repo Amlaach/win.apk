@@ -33,7 +33,7 @@ public final class HostTrust {
      *
      * Building the set costs 0.6-1.3 s (the JDK's TLS classes, cacerts, the
      * Windows store), on the main thread before the app's first frame. So it is
-     * kept in one file, %TEMP%\winapk-trust.jks, shared by every app: a start
+     * kept in one file, %TEMP%\winapk-trust-2.jks, shared by every app: a start
      * that finds it uses it at once. One more than a day old is rebuilt in the
      * background once the app is up, for the next start, so a root added to
      * Windows (a filter's, a company's) reaches the apps within a day; only the
@@ -45,7 +45,10 @@ public final class HostTrust {
     public static synchronized void install() {
         if (!System.getProperty("os.name", "").startsWith("Windows")) return;
         if (System.getProperty("javax.net.ssl.trustStore") != null) return;
-        final java.io.File store = new java.io.File(System.getProperty("java.io.tmpdir"), "winapk-trust.jks");
+        // -2: its "jdk-" entries are the JDK's own cacerts. The first file's refresh read the JDK's
+        // set through the default trust manager, which by then was this file, so every root of a
+        // refreshed one, Windows' too, was a "jdk-" one (AndroidCAStoreSpi tells them apart).
+        final java.io.File store = new java.io.File(System.getProperty("java.io.tmpdir"), "winapk-trust-2.jks");
         if (store.isFile() && store.length() > 0) {
             use(store);
             final long age = System.currentTimeMillis() - store.lastModified();
@@ -96,14 +99,13 @@ public final class HostTrust {
         java.security.KeyStore merged = java.security.KeyStore.getInstance("JKS");
         merged.load(null, null);
         int n = 0;
-        javax.net.ssl.TrustManagerFactory jdk = javax.net.ssl.TrustManagerFactory.getInstance(
-            javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        jdk.init((java.security.KeyStore) null);
-        for (javax.net.ssl.TrustManager tm : jdk.getTrustManagers()) {
-            if (!(tm instanceof javax.net.ssl.X509TrustManager)) continue;
-            for (java.security.cert.X509Certificate c : ((javax.net.ssl.X509TrustManager) tm).getAcceptedIssuers()) {
-                merged.setCertificateEntry("jdk-" + (n++), c);
-            }
+        // The JDK's own CAs, from its cacerts file: not through the default trust manager, which
+        // after use() (a refresh runs after it) is this merged set itself.
+        java.io.File cacerts = new java.io.File(System.getProperty("java.home"), "lib/security/cacerts");
+        java.security.KeyStore jdk = java.security.KeyStore.getInstance(cacerts, (char[]) null);
+        for (java.util.Enumeration<String> e = jdk.aliases(); e.hasMoreElements();) {
+            java.security.cert.Certificate c = jdk.getCertificate(e.nextElement());
+            if (c != null) merged.setCertificateEntry("jdk-" + (n++), c);
         }
         int fromWindows = 0;
         java.security.KeyStore win = java.security.KeyStore.getInstance("Windows-ROOT");

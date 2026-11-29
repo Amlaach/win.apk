@@ -246,6 +246,8 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | `MACAPK_BROKER_MAINTENANCE=1` | Plumbing | Set by `winapk-runtime --system --maintenance` (the background updates' window, which the launcher opens every 4 hours while it runs, `launcher/maintenance.h`): the broker boots the Play Store too, runs the jobs that are due and stops 180 seconds after the last |
 | `MACAPK_BROKER_LOGDIR`, `MACAPK_BROKER_RUNTIME`, `MACAPK_BROKER_ROOT`, `MACAPK_BROKER_APKS`, `MACAPK_BROKER_READY_FILE` | Plumbing | The broker's log folder (set by `winapk-runtime --system`), and upstream's development launch of a broker (its runtime, android root, package list and ready file; `BinderTransportTest` sets `MACAPK_BROKER_ROOT`) |
 | `MACAPK_SERVICE_HOST=1`, `MACAPK_SYSTEM_NAME`, `MACAPK_PROCESS_NAME`, `MACAPK_SECONDARY_PROCESS=1` | Plumbing | Set by the broker on a process it starts: a headless service host, the broker's name, the android:process the runtime is to be, and that it is a second process of a running package (CI's "Start an app the broker runs as a service host" sets the first) |
+| `MACAPK_PROCESS_INSTANCE=<class>[:<instance>]` | Plumbing | Set by the broker on an `android:isolatedProcess` service's own process: the service record it runs (the class and `bindIsolatedService`'s instance name, `SystemServer.processKeyOf`); the runtime's single-instance lock and its registration take it, and `Process.isIsolated()` is true |
+| `MACAPK_BROKER_CHILD_PROCESSES=1` | Plumbing | Set by an app with Google services off on the broker it starts for its child-process services alone (`WindowsBroker.start`, `SystemClient.childLink`), together with that broker's own `MACAPK_SYSTEM_NAME` (`<session broker's name>.children.<the app's pid>`), and by that broker on the processes it starts: it boots no system app, runs no jobs and binds only the app's own child-process services; under the session broker's name it does not serve |
 | `MACAPK_APK_PATH` | Plumbing | The installed APK, which `PresentedSdk` reads the app's targetSdk and minSdk from to choose the API level the app is presented (its targetSdk within 29..36, never below its minSdk) |
 | `MACAPK_LAUNCH_ACTIVITY`, `MACAPK_LAUNCH_ACTION`, `MACAPK_LAUNCH_DATA`, `MACAPK_LAUNCH_EXTRAS` | Plumbing | The activity an app with no launcher activity opens (the launcher's `.activity`), and the intent a start delivers, as `am start` does (`windows/test/compat/screens_crawl.py` uses all four) |
 | `MACAPK_INSTALLHELPER`, `MACAPK_PM_REGISTRY_FILE`, `MACAPK_STAGING_DIR`, `MACAPK_INSTALLER_RECORD_FILE`, `MACAPK_GMS_DIR` | Plumbing | Set by the runtime unless already set (tests set their own): the launcher's path for its helper verbs, the installed-apps registry, the install staging folder, the installers of record, the Google account's folder |
@@ -2812,7 +2814,7 @@ every such change is listed here:
   them), set before any TLS. `Boot.run` did it for an app's
   process only; `GmsCli.run` (`--gms`, Settings > Google account) now does
   too, or the sign-in's token exchange failed with "PKIX path building
-  failed". The set is kept as one JKS file, `%TEMP%\winapk-trust.jks`, that a
+  failed". The set is kept as one JKS file, `%TEMP%\winapk-trust-2.jks`, that a
   start uses at once and, when it is more than a day old, rebuilds in the
   background 20 s later; only the first start ever builds it before the app (building it cost 0.6-1.3 s of
   every start). Not on other systems.
@@ -4362,6 +4364,14 @@ every such change is listed here:
   `setInvalidatedByBiometricEnrollment` (Android's default) is made and the flag kept for `KeyInfo`, instead of
   refused, which refused nearly every biometric key; no enrollment change invalidates it (the Hello PIN, needed
   to enroll, passes the prompt anyway).
+- `runtime/java/android/bluetooth/BluetoothGatt.java`: one callback per read, notification and descriptor read,
+  the API 33 one, as Android 13+ calls it (its default in `BluetoothGattCallback` reaches the deprecated one): an
+  app that overrides only `onCharacteristicRead(gatt, c, status)` or `onCharacteristicChanged(gatt, c)` used to get
+  each event twice, and one that overrides only the new `onDescriptorRead` got none.
+  `BluetoothGattCharacteristic.java`: `getIntValue`, `getFloatValue`, `getStringValue` and the `setValue`
+  overloads by format type are AOSP 14's (they returned null or did nothing); `GattCharacteristicTest`.
+  `windows/host/native_bluetooth.cpp`: `requestMtu` before `discoverServices` answers the session's MTU;
+  `native_radios.cpp`: with two Bluetooth adapters, the one that is on is the device's.
 
 ## License
 

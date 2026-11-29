@@ -33,9 +33,9 @@ import java.util.function.Consumer;
  * headroom, the text layout options (as aosp-graphics.jar's StaticLayout.Builder ones), stylus
  * handwriting (no handwriting IME), and bounding rects of insets (no cutout or bar shapes; the bars
  * are whole edges). The values live beside the object, weakly, as the classes have no field for them.
- * The left-out 35 members name types AOSP 14 has no class of (credentials, InputTransferToken,
- * ConnectionlessHandwritingCallback) or are WindowManager's, an interface (default methods would be
- * needed); LinkScan lists them.
+ * The left-out 35 members name types AOSP 14 has no class of (credentials,
+ * ConnectionlessHandwritingCallback) or are WindowManager's; LinkScan lists them. (An interface's
+ * method is added as a default method: AttachedSurfaceControl's below.)
  */
 public final class Api35 {
     private Api35() {}
@@ -159,6 +159,21 @@ public final class Api35 {
 
     public static void setStylusHandwritingEnabled(EditorInfo e, boolean enabled) { put(e, 0, enabled); }
     public static boolean isStylusHandwritingEnabled(EditorInfo e) { return (Boolean) get(e, 0, false); }
+
+    // ---- AttachedSurfaceControl ----
+
+    private static final Map<Object, android.window.InputTransferToken> sInputTokens =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** AttachedSurfaceControl.getInputTransferToken (15): the token of the root's input channel, which
+     *  WindowManager.transferTouchGesture takes to hand a gesture between an embedded surface and its
+     *  host. One per root, as a root has one input channel; no window here embeds another process's
+     *  surface, so the token only identifies its root. Chrome asks for it as its compositor's
+     *  SurfaceView gets its surface (CompositorView.surfaceCreated): without it the dispatch threw
+     *  NoSuchMethodError and Chrome never drew a page. */
+    public static android.window.InputTransferToken getInputTransferToken(android.view.AttachedSurfaceControl c) {
+        return sInputTokens.computeIfAbsent(c, k -> new android.window.InputTransferToken());
+    }
 
     public static boolean supportsConnectionlessStylusHandwriting(InputMethodInfo i) { return false; }
     public static boolean isConnectionlessStylusHandwritingAvailable(InputMethodManager m) { return false; }

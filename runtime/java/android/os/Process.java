@@ -84,7 +84,11 @@ public class Process {
     // routes through a$$ExternalSyntheticApiModelOutline2.m which calls
     // android.os.Process.isIsolated() -- absent, it threw
     // NoSuchMethodError before reaching any UI.
-    public static final boolean isIsolated() { return false; }
+    //
+    // Win.apk: an android:isolatedProcess service runs in a process the system
+    // broker started for it alone (com.macapk.loader.SystemClient, "child
+    // processes"), and that process is isolated as Android's would be.
+    public static final boolean isIsolated() { return com.macapk.loader.SystemClient.isIsolatedProcess(); }
 
     // Companion for callers that pass a UID directly. Same reasoning:
     // FIRST_APPLICATION_UID (10000) and any normal-app UID never falls

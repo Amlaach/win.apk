@@ -54,7 +54,104 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         setNativeHandle(handle);
         // The host's render loop tells this view its surface's size each frame
         // (macapkSurfaceChanged), which the holder's callbacks hear.
-        if (handle != 0) NativeCocoa.setRenderer(handle, this);
+        if (handle != 0) {
+            NativeCocoa.setRenderer(handle, this);
+            synchronized (SurfaceView.class) { sRendering = new java.lang.ref.WeakReference<>(this); }
+        }
+    }
+
+    // ---- Several SurfaceViews, one GL layer --------------------------------------------------
+    //
+    // Every SurfaceView shares the host's one GL view (above), and the host's render loop calls one of
+    // them: the last one made. On Android each SurfaceView has a surface of its own while it is shown,
+    // and an app that keeps two switches between them by visibility: Chromium's
+    // CompositorSurfaceManager makes an opaque and a translucent one, shows the one the page needs and
+    // waits for its surfaceCreated before it hides the other. Calling only the last one made, the one
+    // shown never heard surfaceCreated, and Chrome drew its pages into no surface (the content area
+    // stayed empty). So the GL layer belongs to the SurfaceView shown last: one that becomes shown
+    // takes it over, and the other keeps its surface (its holder hears nothing) until it is hidden,
+    // as Chrome expects; one that is hidden hears surfaceDestroyed and hands the layer to another one
+    // still shown. An app with one SurfaceView never switches: nothing changes for it.
+
+    /** The SurfaceView the host's render loop calls now. */
+    private static java.lang.ref.WeakReference<SurfaceView> sRendering;
+    /** Every SurfaceView attached to a window, in the order they were last shown. */
+    private static final java.util.List<java.lang.ref.WeakReference<SurfaceView>> sAttached = new java.util.ArrayList<>();
+
+    @Override public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        macapkShownChanged();
+    }
+
+    @Override public void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        macapkShownChanged();
+    }
+
+    @Override public void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        macapkShownChanged();
+    }
+
+    @Override public void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        macapkShownChanged();
+    }
+
+    /** Whether this view's surface would exist on Android: attached, and it and its ancestors shown. */
+    private boolean macapkSurfaceShown() { return isAttachedToWindow() && isShown(); }
+
+    /** What macapkShownChanged last saw: the edges, not every callback, move the layer. */
+    private boolean mMacapkShown;
+
+    private void macapkShownChanged() {
+        long handle = getNativeHandle();
+        if (handle == 0) return;
+        SurfaceView to = null;
+        boolean hidden, others = false;
+        synchronized (SurfaceView.class) {
+            boolean shown = macapkSurfaceShown();
+            boolean appeared = shown && !mMacapkShown;
+            hidden = !shown && mMacapkShown;
+            mMacapkShown = shown;
+            sAttached.removeIf(r -> r.get() == null || r.get() == this);
+            if (isAttachedToWindow()) sAttached.add(new java.lang.ref.WeakReference<>(this));
+            for (java.lang.ref.WeakReference<SurfaceView> r : sAttached) {
+                if (r.get() != null && r.get() != this) others = true;
+            }
+            SurfaceView current = sRendering != null ? sRendering.get() : null;
+            if (appeared && current != this
+                    && (!holderSurfaceCreatedFired || current == null || !current.macapkSurfaceShown())) {
+                // Shown and waiting for its surface: it takes the layer. (One that already has its surface,
+                // shown again beside the one waiting, leaves it: the app waits for the other's.) The one
+                // that had the layer keeps its surface until it is hidden.
+                to = this;
+            } else if (hidden && current == this) {
+                for (int i = sAttached.size() - 1; i >= 0 && to == null; i--) {
+                    SurfaceView v = sAttached.get(i).get();
+                    if (v != null && v != this && v.macapkSurfaceShown()) to = v;
+                }
+            }
+            if (to != null) sRendering = new java.lang.ref.WeakReference<>(to);
+        }
+        // Beside another SurfaceView, a hidden one's surface is destroyed, as on Android: its holder
+        // hears surfaceDestroyed, and surfaceCreated again once it has the layer back. (A window's only
+        // SurfaceView keeps its surface as before.)
+        if (hidden && others) macapkSurfaceGone();
+        if (to == null) return;
+        NativeLog.i(TAG, "the GL layer goes to the SurfaceView shown last: " + to.getClass().getName()
+                + "@" + Integer.toHexString(System.identityHashCode(to)));
+        NativeCocoa.setRenderer(handle, to);
+    }
+
+    /** This view no longer has the GL layer: its surface is gone, as when Android destroys a hidden
+     *  SurfaceView's; the next time it has the layer its holder hears surfaceCreated again. */
+    private void macapkSurfaceGone() {
+        if (!holderSurfaceCreatedFired) return;
+        holderSurfaceCreatedFired = false;
+        pendingSurfaceW = 0;
+        pendingSurfaceH = 0;
+        holder.fireDestroyed();
     }
     /** AOSP API 21 four-argument constructor. AOSP's three-argument form is
      *  exactly this(context, attrs, defStyleAttr, 0), so delegating the other
@@ -322,7 +419,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
                 // fill its window (see macapkHolderSurfaceSize). Gate off:
                 // exactly (widthPx, heightPx), as before.
                 int[] s = macapkHolderSurfaceSize(widthPx, heightPx);
-                holder.fireChanged(0, s[0], s[1]);
+                holder.fireChanged(holder.mRequestedFormat, s[0], s[1]);
             }
         } else {
             macapkConvergeHolderToLayout();
@@ -434,7 +531,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         }
         for (int i = 0; i < n; i++) {
             int[] s = macapkHolderSurfaceSize(w, h);
-            holder.fireChanged(0, s[0], s[1]);
+            holder.fireChanged(holder.mRequestedFormat, s[0], s[1]);
         }
         if (n > 0) {
             NativeLog.i(TAG, "UI-thread dispatch: " + n + " native arrival(s) during the posted"
@@ -445,6 +542,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
     private boolean macapkTryFireHolderCreatedHere(int widthPx, int heightPx) {
         if (!holder.fireCreatedTolerant()) return false;
         holderSurfaceCreatedFired = true;
+        mMacapkShown = true;  // a surface delivered is a surface shown (macapkShownChanged)
         pendingSurfaceW = 0;
         pendingSurfaceH = 0;
         macapkConvergedW = widthPx;   // the resize re-fire's baseline (v1.0.1637)
@@ -453,7 +551,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         // its window (AOSP updateSurface :985-988); the display size otherwise
         // and with the gate off, as before.
         int[] firstSize = macapkHolderSurfaceSize(widthPx, heightPx);
-        holder.fireChanged(0, firstSize[0], firstSize[1]);
+        holder.fireChanged(holder.mRequestedFormat, firstSize[0], firstSize[1]);
         // v1.0.575: AGDK content-rect delivery. GameActivity registers an
         // OnGlobalLayoutListener on THIS SurfaceView's ViewTreeObserver (in
         // onCreate); its onGlobalLayout reads getWidth()/getHeight() +
@@ -916,7 +1014,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         NativeLog.i(TAG, "surface follows layout: " + f.width() + "x" + f.height()
             + " -> " + s[0] + "x" + s[1] + " (display " + dW + "x" + dH + ") on "
             + getClass().getName());
-        holder.fireChanged(0, s[0], s[1]);
+        holder.fireChanged(holder.mRequestedFormat, s[0], s[1]);
     }
 
     /** This view's top-left in DISPLAY-surface pixels -- the space the
@@ -1340,7 +1438,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
             // size is the holder's (== widthPx x heightPx for a view that
             // fills its window, and with MACAPK_SV_VIEW_SIZE=0).
             int[] s = macapkHolderSurfaceSize(widthPx, heightPx);
-            holder.fireChanged(0, s[0], s[1]);
+            holder.fireChanged(holder.mRequestedFormat, s[0], s[1]);
 
             // v1.0.164 (+ v1.0.572 resumed gate): surface is live; deliver
             // window focus once the launch burst is done (re-delivery safe:
@@ -1780,8 +1878,38 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
      *  SurfaceView.draw reached through the app's draw path at all?"). */
     private static boolean sPunchLogged;
 
+    /** Set while draw() runs, so dispatchDraw can tell AOSP's two paths apart. */
+    private boolean mMacapkInDraw;
+
     @Override
     public void draw(android.graphics.Canvas canvas) {
+        macapkPunchHole(canvas);
+        mMacapkInDraw = true;
+        try {
+            super.draw(canvas);
+        } finally {
+            mMacapkInDraw = false;
+        }
+    }
+
+    /**
+     * AOSP SurfaceView.dispatchDraw (android14 :524-533): "draw() is not called when SKIP_DRAW is
+     * set", so the hole is punched here then. A view set not to draw (setWillNotDraw(true), which
+     * AOSP's SurfaceView constructor sets on itself) with no background is recorded through
+     * dispatchDraw alone: draw() never ran and the hole was never punched. Chrome's
+     * CompositorView SurfaceViews are such views once Chrome removes their temporary background
+     * (after the first frame is swapped): the window's white background then covered the surface
+     * under the window, and the page Chrome rendered into it was never seen.
+     */
+    @Override
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+        if (!mMacapkInDraw) macapkPunchHole(canvas);
+        super.dispatchDraw(canvas);
+    }
+
+    /** AOSP's clearSurfaceViewPort, on AOSP's condition (`mDrawFinished && !isAboveParent()`),
+     *  for each way this view's surface reaches the screen here. */
+    private void macapkPunchHole(android.graphics.Canvas canvas) {
         if (macapkIsActiveVideoSink()) {
             // v1.0.997: AOSP's own op, not a hand-rolled CLEAR drawRect.
             // SurfaceView.clearSurfaceViewPort is
@@ -1835,7 +1963,6 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
             // condition (draw() :512-521, `!isAboveParent()` -> clearSurfaceViewPort).
             canvas.punchHole(0f, 0f, getWidth(), getHeight(), 0f, 0f, getAlpha());
         }
-        super.draw(canvas);
     }
 
     private final SurfaceHolderImpl holder = new SurfaceHolderImpl(this);
@@ -1851,8 +1978,9 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         if (!holderSurfaceCreatedFired) {
             holder.fireCreated();
             holderSurfaceCreatedFired = true;
+            mMacapkShown = true;  // a surface delivered is a surface shown (macapkShownChanged)
         }
-        holder.fireChanged(0, widthPx, heightPx);
+        holder.fireChanged(holder.mRequestedFormat, widthPx, heightPx);
     }
 
     private static final class SurfaceHolderImpl implements SurfaceHolder {
@@ -1905,7 +2033,15 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         @Override public boolean isCreating()            { return false; }
         @Override public android.view.Surface getSurface() { return surface; }
         @Override public android.graphics.Rect getSurfaceFrame() { return frame; }
-        @Override public void setFormat(int f)            {}
+        /** AOSP SurfaceView.mRequestedFormat: what surfaceChanged reports as the surface's format.
+         *  AOSP defaults to RGB_565 and maps OPAQUE to it "for backward compatibility"; TRANSLUCENT and
+         *  the others stand. Chrome sets its surface only when the format surfaceChanged reports differs
+         *  from the one it last had (CompositorView::SurfaceChanged, starting from 0): reported as 0,
+         *  Chrome never gave its compositor a window and drew no page. */
+        volatile int mRequestedFormat = android.graphics.PixelFormat.RGB_565;
+        @Override public void setFormat(int f) {
+            mRequestedFormat = f == android.graphics.PixelFormat.OPAQUE ? android.graphics.PixelFormat.RGB_565 : f;
+        }
         @Override public void setKeepScreenOn(boolean s)  {}
         @Override public void setFixedSize(int w, int h)  { frame.set(0, 0, w, h); macapkFixedSize = true; }
         @Override public void setSizeFromLayout()         { macapkFixedSize = false; }
