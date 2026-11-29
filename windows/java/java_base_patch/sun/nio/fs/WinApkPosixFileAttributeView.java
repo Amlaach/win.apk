@@ -87,10 +87,13 @@ class WinApkPosixFileAttributeView extends AbstractBasicFileAttributeView implem
     private static final int FIRST_APPLICATION_UID = 10000;
     private static volatile Method myUid;
 
-    /** android.os.Process.myUid() when the framework is on the class path (every JVM of
-     *  winapk-runtime), else Android's first application uid. */
+    /** The app's uid: what Boot shares as winapk.app.uid (it gives the guest shim the same),
+     *  else android.os.Process.myUid() when the framework is on the class path (a JVM of
+     *  winapk-runtime with no app, --java-test), else Android's first application uid. */
     static int uid() {
         try {
+            String shared = System.getProperty("winapk.app.uid");
+            if (shared != null) return Integer.parseInt(shared);
             Method m = myUid;
             if (m == null) {
                 if (!jdk.internal.misc.VM.isBooted()) return FIRST_APPLICATION_UID;
@@ -347,6 +350,27 @@ class WinApkPosixFileAttributeView extends AbstractBasicFileAttributeView implem
             String path = file.getPathForWin32Calls();
             SetFileAttributes(path, GetFileAttributes(path) | FILE_ATTRIBUTE_READONLY);
         } catch (WindowsException ignored) {
+        }
+    }
+
+    /** Before a copy or move with REPLACE_EXISTING onto a read-only file: its read-only
+     *  attribute cleared, since rename(2) and unlink(2) replace such a file as any other
+     *  and Windows refuses. True when it was cleared (the caller puts it back on failure). */
+    static boolean replacingReadOnly(WindowsPath target, java.nio.file.CopyOption... options) {
+        boolean replace = false;
+        for (java.nio.file.CopyOption o : options) {
+            if (o == java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                || o == java.nio.file.StandardCopyOption.ATOMIC_MOVE) replace = true;
+        }
+        if (!replace) return false;
+        try {
+            String path = target.getPathForWin32Calls();
+            int a = GetFileAttributes(path);
+            if ((a & FILE_ATTRIBUTE_READONLY) == 0 || (a & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+            SetFileAttributes(path, a & ~FILE_ATTRIBUTE_READONLY);
+            return true;
+        } catch (WindowsException x) {
+            return false;
         }
     }
 

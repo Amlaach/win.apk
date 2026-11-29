@@ -45,6 +45,7 @@
 #include "bionic_internal.h"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -68,6 +69,7 @@ std::wstring g_android_root;  // no trailing separator
 std::wstring g_fonts_xml;                // /system/etc/fonts.xml
 std::vector<std::wstring> g_fonts_dirs;  // /system/fonts: a font is the first of these that has it
 std::string g_app_package;     // the running app's package, for /data/user/0/<package>
+std::atomic<uint32_t> g_app_uid{10000};  // set_app_uid; AID_APP_START until Boot gives it
 std::wstring g_app_data_dir;   // its data directory on the host (set_app_data)
 
 std::wstring to_wide(const char* utf8, size_t len) {
@@ -474,6 +476,7 @@ std::wstring app_data_dir() {
     std::lock_guard<std::mutex> hold(g_lock);
     return g_app_data_dir;
 }
+uint32_t app_uid() { return g_app_uid.load(std::memory_order_relaxed); }
 
 }  // namespace winapk::bionic
 
@@ -488,6 +491,7 @@ void set_app_data(const char* package, const char* host_dir) {
     bionic::g_app_package = package ? package : "";
     bionic::g_app_data_dir = bionic::trimmed(bionic::to_wide(host_dir, host_dir ? std::strlen(host_dir) : 0));
 }
+void set_app_uid(uint32_t uid) { bionic::g_app_uid.store(uid, std::memory_order_relaxed); }
 std::wstring android_host_path(const char* path) { return bionic::host_path(path); }
 std::wstring android_file_name(std::wstring host_name) {
     if (!host_name.empty()) bionic::android_name(&host_name[0]);

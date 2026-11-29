@@ -330,18 +330,32 @@ class WindowsFileSystemProvider
     public void copy(Path source, Path target, CopyOption... options)
         throws IOException
     {
-        WindowsFileCopy.copy(WindowsPath.toWindowsPath(source),
-                             WindowsPath.toWindowsPath(target),
-                             options);
+        WindowsPath to = WindowsPath.toWindowsPath(target);
+        // Win.apk: a read-only file replaced as rename(2) and unlink(2) replace one.
+        boolean wasReadOnly = WinApkPosixFileAttributeView.replacingReadOnly(to, options);
+        try {
+            WindowsFileCopy.copy(WindowsPath.toWindowsPath(source), to, options);
+        } catch (IOException | RuntimeException x) {
+            if (wasReadOnly)
+                WinApkPosixFileAttributeView.createdReadOnly(to);
+            throw x;
+        }
     }
 
     @Override
     public void move(Path source, Path target, CopyOption... options)
         throws IOException
     {
-        WindowsFileCopy.move(WindowsPath.toWindowsPath(source),
-                             WindowsPath.toWindowsPath(target),
-                             options);
+        WindowsPath to = WindowsPath.toWindowsPath(target);
+        // Win.apk: a read-only file replaced as rename(2) replaces one.
+        boolean wasReadOnly = WinApkPosixFileAttributeView.replacingReadOnly(to, options);
+        try {
+            WindowsFileCopy.move(WindowsPath.toWindowsPath(source), to, options);
+        } catch (IOException | RuntimeException x) {
+            if (wasReadOnly)
+                WinApkPosixFileAttributeView.createdReadOnly(to);
+            throw x;
+        }
     }
 
     /**

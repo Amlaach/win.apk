@@ -119,6 +119,37 @@ public class PosixFileAttributesTest {
             check(b.delete() && !b.exists(), "File.delete removes a read-only file");
         });
 
+        step("a read-only file is replaced, as rename(2) replaces it", () -> {
+            Path target = dir.resolve("ro-target.txt");
+            Path src = dir.resolve("ro-src.txt");
+            Files.writeString(target, "old");
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("r--r--r--"));
+            Files.writeString(src, "moved");
+            Files.move(src, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            check(Files.readString(target).equals("moved") && !Files.exists(src), "Files.move REPLACE_EXISTING");
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("r--r--r--"));
+            Files.writeString(src, "atomic");
+            Files.move(src, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            check(Files.readString(target).equals("atomic"), "Files.move ATOMIC_MOVE");
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("r--r--r--"));
+            Files.writeString(src, "copied");
+            Files.copy(src, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            check(Files.readString(target).equals("copied"), "Files.copy REPLACE_EXISTING");
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("r--r--r--"));
+            check(src.toFile().renameTo(target.toFile()) && Files.readString(target).equals("copied")
+                  && !Files.exists(src), "File.renameTo");
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("r--r--r--"));
+            Files.writeString(src, "x");
+            try {
+                Files.move(src, target);
+                check(false, "Files.move without REPLACE_EXISTING still refuses an existing file");
+            } catch (java.nio.file.FileAlreadyExistsException expected) {
+                check(!Files.isWritable(target), "Files.move without REPLACE_EXISTING refuses, the target stays read-only");
+            }
+            Files.delete(src);
+            Files.delete(target);
+        });
+
         step("PosixFileAttributes", () -> {
             PosixFileAttributes a = Files.readAttributes(file, PosixFileAttributes.class);
             check(a.isRegularFile() && a.size() == 7, "a regular file of 7 bytes");

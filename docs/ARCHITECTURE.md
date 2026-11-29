@@ -1341,9 +1341,12 @@ on disk), and directory listings under an Android path (the shim's `readdir`
 and `scandir`, `File.list`, a `DirectoryStream`) turn the names back. Host
 paths (`C:\...`) are never rewritten.
 
-A file's mode and owner are Android's too, from what Windows keeps. The
-shim's `stat` gives a directory 0771, a file 0660, or 0440 when it has the
-read-only attribute, and its `chmod` keeps nothing. java.nio's default file
+A file's mode and owner are Android's too, from what Windows keeps: one bit,
+owner-write, as the file's read-only attribute. The shim's `stat` gives a
+directory 0771, a file 0660, or 0440 when it is read-only, and the app's uid
+as owner and group; its `chmod`, `fchmod` and `fchmodat` set or clear the
+attribute by owner-write, and `chown` to anyone but the app is EPERM.
+java.nio's default file
 system lists the `posix`, `unix` and `owner` views, as Android's does (the
 java.base overlay's `sun.nio.fs.WinApkPosixFileAttributeView`, with its
 `WindowsFileSystemProvider`, `WindowsFileSystem` and `WindowsFileStore`):
@@ -1354,12 +1357,17 @@ java.base overlay's `sun.nio.fs.WinApkPosixFileAttributeView`, with its
 (zip4j sets each extracted file's mode, and failed on the JDK's
 `UnsupportedOperationException`). Read is always set, execute on directories
 only; the other bits, and any directory's mode, are not kept. The owner and
-group are the app's uid, `Process.myUid()`, which `Os.getuid()` and
-`Os.stat`'s `st_uid` give (`u0_a<n>`, as the shim's `getpwuid`); a chown to
-anyone else fails with EPERM, as for an app on a phone. A read-only file is
-deleted as `unlink(2)` deletes one, whatever its mode (`Files.delete`,
-`File.delete`). Not yet: the shim's own `unlink` and a move onto a read-only
-file are refused, as Windows refuses them.
+group are the app's uid, `Process.myUid()`: one identity, which Boot gives
+the shim once the manifest is read (`NativeCocoa.setAppUid`, its `getuid` and
+`stat`; `--exec --uid` for a program the app starts) and the java.base overlay
+(`winapk.app.uid`), and which `Os.getuid()` and `Os.stat`'s `st_uid` give
+(`u0_a<n>`, as the shim's `getpwuid`); a chown to anyone else fails with
+EPERM, as for an app on a phone. A read-only file is deleted, and replaced by
+a rename, a move or a copy over it, as `unlink(2)` and `rename(2)` do whatever
+its mode (the shim's `unlink` and `rename`, `Files.delete`, `File.delete`,
+`File.renameTo`, `Files.move` and `Files.copy` with `REPLACE_EXISTING`), which
+Windows alone refuses. What a phone keeps and Windows cannot: the group,
+other and execute bits, set-id, and a directory's mode.
 
 Settings live in `HKCU\Software\Win.apk`: `Theme`, `Language`, `PhoneSize`,
 `Landscape` (absent means landscape; 0 means portrait), `DesktopShortcut`,
