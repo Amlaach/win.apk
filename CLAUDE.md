@@ -79,12 +79,14 @@ page's Permissions rows, which stop a running app on revoke), single instance
 (`forward_to_running`, `maybe_quit`), `wWinMain`.
 
 - One process serves the library, the install window and the splashes. A
-  second `Win.apk.exe` hands its files (or "show the library") to the first
-  in a `WM_COPYDATA` and exits; Explorer's one-process-per-file starts meet on
-  the `Local\WinApk-launcher` mutex. The library window always exists but is
-  shown only when asked for: an APK from Explorer shows only the install
-  window, `--run` only the app's starting window. The hidden process quits when nothing is
-  left (`maybe_quit`).
+  second `Win.apk.exe` hands its files, "show the library" or a shortcut's
+  app (`--run`) to the first in a `WM_COPYDATA` and exits; Explorer's
+  one-process-per-file starts meet on the `Local\WinApk-launcher` mutex. The
+  library window always exists but is shown only when asked for: an APK from
+  Explorer shows only the install window, `--run` only the app's starting
+  window. The hidden process quits when nothing is left (`maybe_quit`), ending
+  its background work (`end_background_work`) but nothing another
+  `Win.apk.exe` of the install started.
 - Launching: `launch()` shows the starting window at once (`show_splash`: a
   normal window with the app's name, icon and AppUserModelID, of the size the
   app's window opens at, `app_window_size` over `host/window_fit.h`, the

@@ -1165,8 +1165,10 @@ the change refused from anyone but the launcher.
 
 ## A run, step by step
 
-1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`) shows the
-   app's starting window at once: a normal window with the app's name and
+1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`, which a
+   running launcher is handed, as Explorer's files are, so that one process
+   serves the library and every app it starts) shows the app's starting
+   window at once: a normal window with the app's name and
    icon on its frame and the icon in its middle, as Android's starting window
    is, of the size the app's window will open at (`host/window_fit.h`, the
    arithmetic the runtime sizes its window with) and with the app's
