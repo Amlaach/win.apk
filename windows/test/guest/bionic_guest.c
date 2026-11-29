@@ -625,6 +625,138 @@ static void test_socketpair_rights(void) {
     close(sv[1]);
 }
 
+// socketpair is every app's, not only Chromium's, so its ends keep Linux's stream semantics under the
+// framing: a blocking write is written whole however long (records are at most 256 KiB), a read with
+// MSG_WAITALL waits for all it asked, close() and shutdown() do not wait for the bytes still going out
+// and those bytes arrive, and an end sent on to another owner keeps the descriptor it had read.
+int shutdown(int, int);
+#define SP_BIG (1024 * 1024)
+static int g_sp_fd;
+static long g_sp_got;
+static unsigned char* g_sp_buf;
+static void* sp_reader(void* arg) {
+    (void)arg;
+    long n;
+    g_sp_got = 0;
+    while ((n = read(g_sp_fd, g_sp_buf + g_sp_got, SP_BIG + 1 - (size_t)g_sp_got)) > 0) g_sp_got += n;
+    return 0;
+}
+static void* sp_late_byte(void* arg) {
+    (void)arg;
+    usleep(100000);
+    write(g_sp_fd, "w", 1);
+    return 0;
+}
+static long sp_ms(void) {
+    struct timespec t;
+    clock_gettime(1, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void test_socketpair_semantics(void) {
+    int sv[2];
+    char b[16] = {0};
+    pthread_t t;
+    unsigned char* out = malloc(SP_BIG);
+    g_sp_buf = malloc(SP_BIG + 1);
+    for (long i = 0; i < SP_BIG; ++i) out[i] = (unsigned char)(i * 7 + i / 251);
+
+    // A blocking write of 1 MiB: four records, all of it written, in order.
+    long w = -1;
+    if (socketpair(1, 1, 0, sv) == 0) {
+        g_sp_fd = sv[1];
+        pthread_create(&t, 0, sp_reader, 0);
+        w = write(sv[0], out, SP_BIG);
+        close(sv[0]);
+        pthread_join(t, 0);
+        close(sv[1]);
+    }
+    check("a blocking 1 MiB write on a stream socketpair is written whole and arrives whole",
+          w == SP_BIG && g_sp_got == SP_BIG && !memcmp(out, g_sp_buf, SP_BIG), 0);
+
+    // MSG_WAITALL (0x100): the read waits for the byte that comes 100 ms later.
+    long r = -1, r2 = -1;
+    if (socketpair(1, 1, 0, sv) == 0) {
+        write(sv[0], "ab", 2);
+        g_sp_fd = sv[0];
+        pthread_create(&t, 0, sp_late_byte, 0);
+        r = recv(sv[1], b, 3, 0x100);
+        pthread_join(t, 0);
+        write(sv[0], "x", 1);
+        close(sv[0]);
+        r2 = recv(sv[1], b + 3, 4, 0x100);
+        close(sv[1]);
+    }
+    check("recv(MSG_WAITALL) on a stream socketpair waits for the whole request",
+          r == 3 && !memcmp(b, "abw", 3), b);
+    check("...and returns what there is when the stream ends first", r2 == 1 && b[3] == 'x', 0);
+
+    // A non-blocking writer fills the pair (its peer does not read): the last record is still going
+    // out. shutdown(SHUT_WR) and close() return at once; every byte arrives, then the end of stream.
+    long total = 0, n = 0, got = 0, shut_ms = -1, close_ms = -1;
+    int sh = -1, full = 0;
+    if (socketpair(1, 1, 0, sv) == 0 && fcntl(sv[0], 4, fcntl(sv[0], 3) | 04000) == 0) {
+        while (total < 64L * SP_BIG && (n = write(sv[0], out, 65536)) > 0) total += n;
+        full = n == -1 && *__errno() == 11;
+        long t0 = sp_ms();
+        sh = shutdown(sv[0], 1);
+        shut_ms = sp_ms() - t0;
+        t0 = sp_ms();
+        close(sv[0]);
+        close_ms = sp_ms() - t0;
+        while ((n = read(sv[1], g_sp_buf, SP_BIG)) > 0) got += n;
+        close(sv[1]);
+    }
+    check("a non-blocking writer whose peer does not read fills the socketpair: EAGAIN", full && total > 0, 0);
+    check("shutdown(SHUT_WR) with bytes still going out returns at once", sh == 0 && shut_ms >= 0 && shut_ms < 500, 0);
+    check("close() with bytes still going out returns at once", close_ms >= 0 && close_ms < 500, 0);
+    check("...and every byte written arrives, then the end of stream", n == 0 && got == total, 0);
+    // close() alone, the same way.
+    total = got = 0;
+    close_ms = -1;
+    full = 0;
+    if (socketpair(1, 1, 0, sv) == 0 && fcntl(sv[0], 4, fcntl(sv[0], 3) | 04000) == 0) {
+        while (total < 64L * SP_BIG && (n = write(sv[0], out, 65536)) > 0) total += n;
+        full = n == -1 && *__errno() == 11;
+        const long t0 = sp_ms();
+        close(sv[0]);
+        close_ms = sp_ms() - t0;
+        while ((n = read(sv[1], g_sp_buf, SP_BIG)) > 0) got += n;
+        close(sv[1]);
+    }
+    check("close() alone with bytes still going out returns at once, and they all arrive",
+          full && close_ms >= 0 && close_ms < 500 && n == 0 && got == total, 0);
+
+    // An end that read a record with a descriptor, not yet delivered, is sent on (SCM_RIGHTS): its new
+    // descriptor delivers the record with the descriptor, which is still the same region.
+    int a[2] = {-1, -1}, c[2] = {-1, -1}, moved = -1, kept = -1;
+    const int region = ASharedMemory_create("kept", 4096);
+    char* wr = region > 2 ? mmap(0, 4096, 3, 1, region, 0) : (char*)-1;
+    if (wr != (char*)-1) memcpy(wr, "kept bytes", 11);
+    if (socketpair(1, 1, 0, a) == 0 && socketpair(1, 1, 0, c) == 0 && region > 2) {
+        struct pollfd pf = {a[1], 1, 0};
+        if (send_with_fd(a[0], "k", 1, region) == 1 && poll(&pf, 1, 1000) == 1 &&
+            send_with_fd(c[0], "e", 1, a[1]) == 1 && recv_with_fd(c[1], b, sizeof b, &moved) == 1) {
+            b[0] = 0;
+            if (moved >= 0) recv_with_fd(moved, b, sizeof b, &kept);
+        }
+    }
+    char* rd = kept > 2 ? mmap(0, 4096, 1, 1, kept, 0) : (char*)-1;
+    check("a socketpair end sent on keeps the descriptor it had read and not delivered",
+          moved >= 0 && b[0] == 'k' && kept > 2 && rd != (char*)-1 && !strcmp(rd, "kept bytes"), b);
+    if (rd != (char*)-1) munmap(rd, 4096);
+    if (wr != (char*)-1) munmap(wr, 4096);
+    if (kept > 2) close(kept);
+    if (moved >= 0) close(moved);
+    for (int i = 0; i < 2; ++i) {
+        if (a[i] >= 0) close(a[i]);
+        if (c[i] >= 0) close(c[i]);
+    }
+    if (region > 2) close(region);
+    free(out);
+    free(g_sp_buf);
+}
+
 // Datagrams, multicast, interface names, and epoll on sockets: what a
 // Flutter or Rust app's discovery and event loop are made of. Loopback only.
 long sendto(int, const void*, size_t, int, const void*, unsigned);
@@ -2827,6 +2959,7 @@ EXPORT int bionic_test(const char* dir) {
     test_select_short_sets();
     test_sockets();
     test_socketpair_rights();
+    test_socketpair_semantics();
     test_network();
     test_looper();
     test_files(dir);
