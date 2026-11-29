@@ -113,9 +113,18 @@ int main() {
     }
 
     std::printf("Fetch.enable patterns\n");
-    check("preflights at the request stage, responses at the response stage",
-          has(wvuni::enable_params(), L"\"resourceType\":\"Preflight\",\"requestStage\":\"Request\"") &&
+    check("requests at the request stage, responses at the response stage",
+          has(wvuni::enable_params(), L"\"requestStage\":\"Request\"") &&
               has(wvuni::enable_params(), L"\"requestStage\":\"Response\""));
+    check("no resourceType filter (WebView2 158 refuses \"Preflight\" there)",
+          !has(wvuni::enable_params(), L"resourceType"));
+    {
+        Answer a = decide(L"{\"requestId\":\"q1\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                          L"\"headers\":{\"Origin\":\"https://winapk-file.example\"}}}",
+                          kOrigin);
+        check("a file: page's GET at the request stage just continues", a.method == L"Fetch.continueRequest" &&
+                                                                          !a.granted);
+    }
 
     if (g_failures) {
         std::printf("%d FAILED\n", g_failures);

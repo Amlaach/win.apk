@@ -233,10 +233,12 @@ inline std::wstring quote(const std::wstring& s) {
 
 // ---- the decision -------------------------------------------------------------------------------------------------
 
-// What Fetch.enable is given for a view with universal access: CORS preflights at the request stage (answered
-// here), every response (the cross-origin ones of a file: document get the grant).
+// What Fetch.enable is given for a view with universal access: every request at the request stage (a CORS
+// preflight among them is answered here, the rest continue at once) and every response (the cross-origin ones of a
+// file: document get the grant). No resourceType filter: WebView2 158's CDP refuses "Preflight" in a Fetch pattern
+// ("Unknown resource type in fetch filter"), and Fetch.enable then fails as a whole.
 inline std::wstring enable_params() {
-    return L"{\"patterns\":[{\"urlPattern\":\"*\",\"resourceType\":\"Preflight\",\"requestStage\":\"Request\"},"
+    return L"{\"patterns\":[{\"urlPattern\":\"*\",\"requestStage\":\"Request\"},"
            L"{\"urlPattern\":\"*\",\"requestStage\":\"Response\"}]}";
 }
 

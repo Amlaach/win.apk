@@ -55,6 +55,7 @@
 #include <ctime>
 #include <memory>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
 #include <deque>
 #include <map>
@@ -1272,11 +1273,12 @@ void enable_universal(View* v) {
         &tok);
     ++v->busy;
     auto done = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
-        IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, [id](HRESULT hr, LPCWSTR) -> HRESULT {
+        IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, [id](HRESULT hr, LPCWSTR result) -> HRESULT {
             View* v = find_view(id);
             if (!v) return S_OK;
-            std::fprintf(stderr, "[win.apk] webview %d: universal access from file URLs %s\n", id,
-                         SUCCEEDED(hr) ? "on" : "could not be turned on");
+            std::fprintf(stderr, "[win.apk] webview %d: universal access from file URLs %s (0x%08lx %s)\n", id,
+                         SUCCEEDED(hr) ? "on" : "could not be turned on", static_cast<unsigned long>(hr),
+                         result ? wv2::narrow(result).c_str() : "");
             if (v->busy > 0) --v->busy;
             drain(v);
             return S_OK;
