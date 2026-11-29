@@ -1,13 +1,12 @@
 // android.nfc.NfcAdapter
 //
-// The handle to the device NFC radio. Mac.apk has no NFC hardware. AOSP's
-// NfcAdapter.getDefaultAdapter(Context) returns null on devices without NFC,
-// which is exactly our situation, so callers take their "NFC unavailable" path.
-// We still ship the class so the type resolves (apps reference NfcAdapter in
-// fields/casts even when they expect it to be null) and so isEnabled()-style
-// probes on a (rare) non-null instance behave honestly.
-// Mirrors frameworks/base/core/java/android/nfc/NfcAdapter.java surface used by
-// real apps.
+// The handle to the device's NFC controller. On Win.apk that is a contactless
+// card reader on the PC (PC/SC; NfcService): getDefaultAdapter answers an
+// adapter while one is plugged in, and null otherwise -- AOSP's answer on a
+// device without NFC, which an app already handles. Reader mode, foreground
+// dispatch and the manifest's tag intents are NfcService's. Android Beam was
+// removed in API 34 and stays unsupported.
+// Mirrors packages/modules/Nfc framework/java/android/nfc/NfcAdapter.java.
 package android.nfc;
 
 import android.app.Activity;
@@ -39,8 +38,8 @@ public final class NfcAdapter {
     // The tag-dispatch intent actions and extras. An app declares these in its
     // manifest intent-filters and reads the extras out of the delivered
     // Intent; they are plain strings with no device dependency, so they are
-    // mirrored verbatim. (No tag is ever dispatched here, so an app's filter
-    // simply never matches -- which is what happens on any device without NFC.)
+    // mirrored verbatim. NfcService sends TECH_DISCOVERED and TAG_DISCOVERED
+    // (no NDEF is read).
     public static final String ACTION_NDEF_DISCOVERED = "android.nfc.action.NDEF_DISCOVERED";
     public static final String ACTION_TECH_DISCOVERED = "android.nfc.action.TECH_DISCOVERED";
     public static final String ACTION_TAG_DISCOVERED = "android.nfc.action.TAG_DISCOVERED";
@@ -71,34 +70,41 @@ public final class NfcAdapter {
     public static final int PREFERRED_PAYMENT_CHANGED = 2;
     public static final int PREFERRED_PAYMENT_UPDATED = 3;
 
-    /** AOSP getDefaultAdapter(Context): null on a no-NFC device (our case). */
+    private static NfcAdapter sAdapter;
+
+    /** AOSP getDefaultAdapter(Context): the adapter while a contactless reader
+     *  is plugged in, null otherwise (a device without NFC). */
     public static NfcAdapter getDefaultAdapter(Context context) {
-        return null;
+        if (!NfcService.hasReader()) return null;
+        synchronized (NfcAdapter.class) {
+            if (sAdapter == null) sAdapter = new NfcAdapter();
+        }
+        NfcService.start();
+        return sAdapter;
     }
 
-    /** Deprecated AOSP overload; same no-NFC result. */
+    /** Not API: whether the device has NFC now (a contactless reader), for
+     *  PackageManager's android.hardware.nfc; the same answer as getDefaultAdapter. */
+    public static boolean macapkHasNfc() { return NfcService.hasReader(); }
+
+    /** Deprecated AOSP overload. */
     public static NfcAdapter getDefaultAdapter() {
-        return null;
+        return getDefaultAdapter(null);
     }
 
-    public boolean isEnabled() { return false; }
+    /** On while the reader is plugged in: a reader has no off switch. */
+    public boolean isEnabled() { return NfcService.hasReader(); }
     public boolean isSecureNfcEnabled() { return false; }
     public boolean isSecureNfcSupported() { return false; }
 
-    /** AOSP's nested reader-mode callback interface. This has to exist as a
-     *  TYPE even though Mac.apk never dispatches a tag: implementing an
-     *  interface is a class-structure dependency the JVM resolves when the
-     *  implementing class is DEFINED, not when its methods run, so a bundled
-     *  SDK carrying an unrelated `implements NfcAdapter.ReaderCallback` class
-     *  would otherwise NoClassDefFoundError and abort whatever Activity
-     *  touched it. Signature verbatim from packages/modules/Nfc
+    /** AOSP's nested reader-mode callback interface. Signature verbatim from packages/modules/Nfc
      *  framework/java/android/nfc/NfcAdapter.java:635-637. */
     public interface ReaderCallback {
         void onTagDiscovered(Tag tag);
     }
 
     // The Android Beam callback interfaces. Beam was REMOVED from Android in
-    // API 34 and there is no NFC radio here either, so none of these is ever
+    // API 34, so none of these is ever
     // invoked -- but each is a class-STRUCTURE dependency for any app that
     // declares `implements NfcAdapter.CreateNdefMessageCallback`, resolved when
     // that class is DEFINED. Signatures verbatim from packages/modules/Nfc
@@ -122,24 +128,20 @@ public final class NfcAdapter {
 
     // ---- Foreground dispatch and Android Beam. ----
     //
-    // Every method below is unreachable through supported code, because
-    // getDefaultAdapter() correctly returns null on a device without NFC. They
-    // are here so an app that holds an NfcAdapter reference LINKS, and each
-    // one answers the way a no-NFC device does.
-    //
-    // enableForegroundDispatch / enableForegroundNdefPush are registrations
-    // that leave the app expecting a callback, so they follow the same rule as
-    // enableReaderMode above and raise AOSP's own no-NFC-feature
-    // UnsupportedOperationException rather than going quiet. The DISABLE twins
-    // are removals, so they are no-ops: throwing out of an onPause() teardown
+    // Foreground dispatch is NfcService's. Beam's registrations raise AOSP 34's
+    // UnsupportedOperationException (it was removed); their DISABLE twins are
+    // removals, so they are no-ops: throwing out of an onPause() teardown
     // would be a regression, not honesty.
 
     public void enableForegroundDispatch(Activity activity, PendingIntent intent,
             IntentFilter[] filters, String[][] techLists) {
-        throw new UnsupportedOperationException();
+        if (activity == null || intent == null) throw new NullPointerException();
+        NfcService.setForegroundDispatch(activity, intent, filters, techLists);
     }
 
-    public void disableForegroundDispatch(Activity activity) {}
+    public void disableForegroundDispatch(Activity activity) {
+        NfcService.clearForegroundDispatch(activity);
+    }
 
     /** @deprecated Android Beam was removed in API 34. */
     @Deprecated
@@ -194,28 +196,24 @@ public final class NfcAdapter {
     public boolean isNdefPushEnabled() { return false; }
 
     /** AOSP: stop dispatching a tag until it leaves the field, reporting
-     *  whether the tag was successfully ignored. No tag can exist, so false --
-     *  and the listener is correspondingly never called, which is exactly what
-     *  AOSP does when it returns false. */
+     *  whether the tag was successfully ignored. Not done here: false, and the
+     *  listener is never called, which is what AOSP does when it returns
+     *  false. */
     public boolean ignore(Tag tag, int debounceMs, OnTagRemovedListener tagRemovedListener,
             Handler handler) {
         return false;
     }
 
-    /** AOSP enableReaderMode's first act is `if (!sHasNfcFeature) throw new
-     *  UnsupportedOperationException();` (NfcAdapter.java:1737-1740). Mac.apk
-     *  has no NFC radio, so sHasNfcFeature is false for us and that is the
-     *  faithful answer -- not a silent no-op, which would leave an app waiting
-     *  forever for an onTagDiscovered that cannot come. In practice this is
-     *  unreachable from well-behaved code because getDefaultAdapter() correctly
-     *  returns null on a no-NFC device. */
+    /** AOSP: tags go to the callback (on a thread of the service's, not the
+     *  main thread) while the activity is resumed, instead of being
+     *  dispatched as intents. FLAG_READER_NFC_A/B choose the cards. */
     public void enableReaderMode(Activity activity, ReaderCallback callback, int flags,
             Bundle extras) {
-        throw new UnsupportedOperationException();
+        if (activity == null || callback == null) throw new NullPointerException();
+        NfcService.setReaderMode(activity, callback, flags);
     }
 
-    /** Same no-NFC-feature contract as enableReaderMode (NfcAdapter.java:1754-1757). */
     public void disableReaderMode(Activity activity) {
-        throw new UnsupportedOperationException();
+        NfcService.clearReaderMode(activity);
     }
 }

@@ -1105,6 +1105,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-classic-test windows/test/java/android/bluetooth/BluetoothClassicTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-classic-test)"             android.bluetooth.BluetoothClassicTest | tee bt-classic-test.log
           grep -q "ALL PASSED" bt-classic-test.log
+      - name: Run the NFC test
+        run: |
+          # NFC over a contactless card reader on the PC (android.nfc.NfcService over PC/SC) with a stand-in
+          # for the reader and the app's activities, on a plain JVM: which readers are contactless, what an
+          # ATR makes a card (a Calypso card such as Rav-Kav: NfcB + IsoDep), the adapter only while a reader
+          # is plugged in, reader mode and its flags, IsoDep's APDUs and TagLostException, foreground and
+          # manifest dispatch. No reader is touched.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/nfc-test windows/test/java/android/nfc/NfcServiceTest.java
+          MACAPK_LOG_LEVEL=7 WINAPK_NFC_READERS="Test Contact Reader" "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/nfc-test)" android.nfc.NfcServiceTest             | tee nfc-test.log
+          grep -q "ALL PASSED" nfc-test.log
       - name: Run the resource name lookup test
         run: |
           # getIdentifier on AOSP's resources (aosp-resources.jar): LoadedPackage.FindEntryByName as
