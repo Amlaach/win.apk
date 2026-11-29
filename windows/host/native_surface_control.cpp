@@ -13,14 +13,17 @@
 // SurfaceControl.
 //
 // Win.apk composites one window and the guest layer under it (native_window.h); it has no
-// AHardwareBuffer to show and no compositor of surfaces. So the tree is real (create, reparent, the
-// references, release) and a transaction is applied the way SurfaceFlinger answers one: its OnCommit and
-// OnComplete run, in that order, on a thread of their own, with stats that say it was latched now, has
-// no present fence and releases every previous buffer at once (fence -1, "already signaled"), so a
-// client waiting on them goes on. What the transaction sets is kept on the surface but not shown: a
-// buffer set on a surface is let go (its acquire fence is closed, as SurfaceFlinger closes it once it
-// has waited on it). A client that must see its buffers on screen draws to the window instead (EGL on
-// ANativeWindow), as Chrome does once its own SurfaceControl output is off.
+// AHardwareBuffer to show and no compositor of surfaces. So no surface can be made: createFromWindow and
+// fromJava answer null, as a device whose SurfaceFlinger refuses the surface does, and a client falls
+// back to drawing to the window (EGL on ANativeWindow), where its frames are seen. Answering with a
+// surface whose buffers are dropped would have it draw for nothing: a library that prefers SurfaceControl
+// when it is there (Chrome's viz, a game's frame pacer) would show nothing. The functions are all there,
+// so a client that loads them at once (Chromium) goes on, and a transaction (with no surfaces, or the
+// tree of surfaces ASurfaceControl_create would make under one) is applied the way SurfaceFlinger answers
+// one: its OnCommit and OnComplete run, in that order, on a thread of their own, with stats that say it
+// was latched now, has no present fence and releases every previous buffer at once (fence -1, "already
+// signaled"), so a client waiting on them goes on; a buffer set on a surface is let go (its acquire fence
+// is closed, as SurfaceFlinger closes it once it has waited on it).
 
 #include "native_surface_control.h"
 
@@ -158,12 +161,8 @@ void callbacks_thread() {
 
 // ---- ASurfaceControl ----
 
-WINAPK_GUEST_ABI void* ASurfaceControl_createFromWindow(void* window, const char* name) {
-    if (!window) return nullptr;
-    auto* c = new SurfaceControl;
-    if (name) c->name = name;
-    return c;
-}
+// No surface of a window (the header says why): null, as Android answers when SurfaceFlinger refuses it.
+WINAPK_GUEST_ABI void* ASurfaceControl_createFromWindow(void*, const char*) { return nullptr; }
 WINAPK_GUEST_ABI void* ASurfaceControl_create(void* parent, const char* name) {
     SurfaceControl* p = control_of(parent);
     if (!p) return nullptr;
@@ -173,14 +172,8 @@ WINAPK_GUEST_ABI void* ASurfaceControl_create(void* parent, const char* name) {
     if (name) c->name = name;
     return c;
 }
-// A Java SurfaceControl (API 34): a surface of the window it belongs to, with the reference the caller
-// releases.
-WINAPK_GUEST_ABI void* ASurfaceControl_fromJava(void*, void* surface_control) {
-    if (!surface_control) return nullptr;
-    auto* c = new SurfaceControl;
-    c->name = "fromJava";
-    return c;
-}
+// A Java SurfaceControl (API 34): none to stand for, as for createFromWindow.
+WINAPK_GUEST_ABI void* ASurfaceControl_fromJava(void*, void*) { return nullptr; }
 WINAPK_GUEST_ABI void ASurfaceControl_acquire(void* control) { acquire_control(control_of(control)); }
 WINAPK_GUEST_ABI void ASurfaceControl_release(void* control) { release_control(control_of(control)); }
 

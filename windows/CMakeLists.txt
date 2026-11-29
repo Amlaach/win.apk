@@ -233,6 +233,14 @@ target_include_directories(winapk-print-layout-test PRIVATE host)
 add_executable(winapk-swap-pacing-test test/swap_pacing_test.cpp)
 target_include_directories(winapk-swap-pacing-test PRIVATE host)
 
+# libandroid's AChoreographer and ASurfaceControl as an app's native code calls them, on the shim's
+# own ALooper, timerfd and eventfd: delivery from the looper, order, the vsync grid, the refresh-rate
+# callback told after registering. No window. test/choreographer_test.cpp.
+add_executable(winapk-choreographer-test test/choreographer_test.cpp host/native_choreographer.cpp
+               host/native_surface_control.cpp)
+target_include_directories(winapk-choreographer-test PRIVATE host)
+target_link_libraries(winapk-choreographer-test PRIVATE winapk_loader)
+
 # An app's GL threads taking turns on their display (host/gl/gl_turn.h): a fake eglMakeCurrent in
 # place of ANGLE's renderer, many threads. No window, no ANGLE. test/gl_turn_test.cpp.
 add_executable(winapk-gl-turn-test test/gl_turn_test.cpp host/gl/gl_turn.cpp)

@@ -7,12 +7,22 @@
 // drives its display compositor with these when the platform has them (API 33 here, as every app is
 // shown API 36): looked up by name and called, a missing one was a call through a null pointer.
 //
-// The display runs at 60 Hz (win32_window's render thread presents at that rate, swap_pacing.h). Each
-// choreographer is a timerfd on its thread's ALooper (the shim's: Java's Looper and the native one are
-// one there, looper.cpp), armed for the next 16.7 ms tick while callbacks are pending; the looper calls
-// back on that thread, which runs what was posted before the tick, as Android's does.
+// The vsync is the one Java's Choreographer runs on (NativeDisplayEventReceiver): the display's period
+// from swap_pacing.h (kVsyncPeriodNs, what NativeCocoa.displayHz gives Java), on the frame grid of
+// CLOCK_MONOTONIC (the shim's clock_gettime and System.nanoTime both read QueryPerformanceCounter, and
+// the Java clock ticks on multiples of the period too), so a native frame callback and a Java frame of
+// the same vsync see the same frame time. Each choreographer is a timerfd on its thread's ALooper (the
+// shim's: Java's Looper and the native one are one there, looper.cpp), armed for the next grid tick while
+// callbacks are pending; the looper calls back on that thread, which runs what was posted before the
+// tick, as Android's does.
+//
+// Nothing runs inside a call that registers it: a refresh-rate callback hears the period from the
+// choreographer's looper, a message (an eventfd) after registerRefreshRateCallback returns, as
+// AOSP's Choreographer::registerRefreshRateCallback posts MSG_HANDLE_REFRESH_RATE_UPDATES. Frame pacers
+// register while holding the lock their callback takes (Swappy's NDKChoreographerThread).
 
 #include "native_choreographer.h"
+#include "swap_pacing.h"
 
 #include <algorithm>
 #include <atomic>
@@ -31,7 +41,6 @@ namespace winapk::host {
 
 namespace {
 
-constexpr int64_t kVsyncPeriodNs = 16666667;  // 60 Hz
 constexpr int kLooperEventInput = 1;
 
 using FrameCallback = void(WINAPK_GUEST_ABI*)(int64_t frame_time_ns, void* data);  // also the 32-bit-long one
@@ -71,10 +80,12 @@ struct Choreographer {
     uint32_t magic = 0x4f524843;  // 'CHRO'
     void* looper = nullptr;
     int timer_fd = -1;
+    int message_fd = -1;  // an eventfd: refresh-rate callbacks to tell, on the looper
     bool armed = false;
     std::mutex lock;
     std::vector<Pending> pending;
     std::vector<std::pair<RefreshRateCallback, void*>> rate_callbacks;
+    std::vector<std::pair<RefreshRateCallback, void*>> rate_untold;  // registered, not told the period yet
 };
 
 std::atomic<int64_t> g_vsync_id{1};
@@ -139,19 +150,59 @@ void post(Choreographer* c, Pending p) {
     if (!c->armed) arm(c, p.due_ns);
 }
 
+// The looper's callback for the message eventfd: tell the refresh-rate callbacks registered since, the
+// ones still registered, the period.
+int WINAPK_GUEST_ABI on_message(int fd, int, void* data) {
+    static const auto read = shim<int64_t(WINAPK_GUEST_ABI*)(int, void*, size_t)>("read");
+    uint64_t count = 0;
+    if (read) read(fd, &count, sizeof(count));
+    auto* c = static_cast<Choreographer*>(data);
+    std::vector<std::pair<RefreshRateCallback, void*>> tell;
+    {
+        std::lock_guard<std::mutex> hold(c->lock);
+        tell.swap(c->rate_untold);
+    }
+    for (const auto& r : tell) {
+        {
+            std::lock_guard<std::mutex> hold(c->lock);  // unregistered meanwhile (or by an earlier callback)
+            if (std::find(c->rate_callbacks.begin(), c->rate_callbacks.end(), r) == c->rate_callbacks.end()) continue;
+        }
+        reinterpret_cast<RefreshRateCallback>(arm64::host_callable(reinterpret_cast<void*>(r.first)))(kVsyncPeriodNs,
+                                                                                                    r.second);
+    }
+    return 1;  // keep watching
+}
+
+void signal_message(Choreographer* c) {
+    static const auto write = shim<int64_t(WINAPK_GUEST_ABI*)(int, const void*, size_t)>("write");
+    const uint64_t one = 1;
+    if (write && c->message_fd >= 0) write(c->message_fd, &one, sizeof(one));
+}
+
 WINAPK_GUEST_ABI void* AChoreographer_getInstance() {
     if (t_choreographer) return t_choreographer;
     static const auto for_thread = shim<void*(WINAPK_GUEST_ABI*)()>("ALooper_forThread");
     static const auto add_fd =
         shim<int(WINAPK_GUEST_ABI*)(void*, int, int, int, int(WINAPK_GUEST_ABI*)(int, int, void*), void*)>(
             "ALooper_addFd");
+    static const auto remove_fd = shim<int(WINAPK_GUEST_ABI*)(void*, int)>("ALooper_removeFd");
     static const auto timerfd_create = shim<int(WINAPK_GUEST_ABI*)(int, int)>("timerfd_create");
+    static const auto eventfd = shim<int(WINAPK_GUEST_ABI*)(unsigned, int)>("eventfd");
+    static const auto close = shim<int(WINAPK_GUEST_ABI*)(int)>("close");
     void* looper = for_thread ? for_thread() : nullptr;
-    if (!looper || !add_fd || !timerfd_create) return nullptr;  // no looper: Android answers null too
+    if (!looper || !add_fd || !timerfd_create || !eventfd) return nullptr;  // no looper: Android answers null too
     auto* c = new Choreographer;
     c->looper = looper;
     c->timer_fd = timerfd_create(1 /* CLOCK_MONOTONIC */, 04000 | 02000000 /* NONBLOCK | CLOEXEC */);
-    if (c->timer_fd < 0 || add_fd(looper, c->timer_fd, -2 /* ALOOPER_POLL_CALLBACK */, kLooperEventInput, &on_tick, c) != 1) {
+    c->message_fd = eventfd(0, 04000 | 02000000 /* EFD_NONBLOCK | EFD_CLOEXEC */);
+    const bool timer = c->timer_fd >= 0 &&
+                       add_fd(looper, c->timer_fd, -2 /* ALOOPER_POLL_CALLBACK */, kLooperEventInput, &on_tick, c) == 1;
+    const bool message = timer && c->message_fd >= 0 &&
+                         add_fd(looper, c->message_fd, -2, kLooperEventInput, &on_message, c) == 1;
+    if (!message) {
+        if (timer && remove_fd) remove_fd(looper, c->timer_fd);
+        if (close && c->timer_fd >= 0) close(c->timer_fd);
+        if (close && c->message_fd >= 0) close(c->message_fd);
         delete c;
         return nullptr;
     }
@@ -175,18 +226,19 @@ WINAPK_GUEST_ABI void AChoreographer_postFrameCallbackDelayed64(void* ch, void* 
 WINAPK_GUEST_ABI void AChoreographer_postVsyncCallback(void* ch, void* cb, void* data) {
     post(choreographer_of(ch), Pending{monotonic_ns(), nullptr, reinterpret_cast<VsyncCallback>(cb), data});
 }
-// The period never changes: a callback hears it once, as it registers (Android calls it with the current
-// rate, then on a change).
+// The period never changes: a callback hears it once, from the looper after it registers (Android tells
+// the current rate that way, then each change).
 WINAPK_GUEST_ABI void AChoreographer_registerRefreshRateCallback(void* ch, void* cb, void* data) {
     Choreographer* c = choreographer_of(ch);
     if (!c || !cb) return;
+    const std::pair<RefreshRateCallback, void*> r{reinterpret_cast<RefreshRateCallback>(cb), data};
     {
         std::lock_guard<std::mutex> hold(c->lock);
-        for (const auto& r : c->rate_callbacks)
-            if (r.first == reinterpret_cast<RefreshRateCallback>(cb) && r.second == data) return;
-        c->rate_callbacks.emplace_back(reinterpret_cast<RefreshRateCallback>(cb), data);
+        if (std::find(c->rate_callbacks.begin(), c->rate_callbacks.end(), r) != c->rate_callbacks.end()) return;
+        c->rate_callbacks.push_back(r);
+        c->rate_untold.push_back(r);
     }
-    reinterpret_cast<RefreshRateCallback>(arm64::host_callable(cb))(kVsyncPeriodNs, data);
+    signal_message(c);
 }
 WINAPK_GUEST_ABI void AChoreographer_unregisterRefreshRateCallback(void* ch, void* cb, void* data) {
     Choreographer* c = choreographer_of(ch);
