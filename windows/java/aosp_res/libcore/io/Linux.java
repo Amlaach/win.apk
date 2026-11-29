@@ -63,7 +63,7 @@ public final class Linux implements Os {
     }
 
     @Override public void chown(java.lang.String a0, int a1, int a2) throws android.system.ErrnoException {
-        throw new ErrnoException("chown", ENOSYS);
+        android.system.Os.chown(a0, a1, a2);
     }
 
     @Override public void close(java.io.FileDescriptor a0) throws android.system.ErrnoException {
@@ -121,7 +121,7 @@ public final class Linux implements Os {
     }
 
     @Override public void fchown(java.io.FileDescriptor a0, int a1, int a2) throws android.system.ErrnoException {
-        throw new ErrnoException("fchown", ENOSYS);
+        android.system.Os.fchown(a0, a1, a2);
     }
 
     @Override public int fcntlInt(java.io.FileDescriptor a0, int a1, int a2) throws android.system.ErrnoException {
@@ -292,7 +292,7 @@ public final class Linux implements Os {
     }
 
     @Override public void lchown(java.lang.String a0, int a1, int a2) throws android.system.ErrnoException {
-        throw new ErrnoException("lchown", ENOSYS);
+        android.system.Os.lchown(a0, a1, a2);
     }
 
     @Override public void link(java.lang.String a0, java.lang.String a1) throws android.system.ErrnoException {
