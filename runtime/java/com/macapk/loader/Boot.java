@@ -1058,6 +1058,11 @@ public final class Boot {
         System.setProperty("java.vm.version", HttpAgent.ART_VM_VERSION);
         // AOSP RuntimeInit.commonInit sets the default HTTP User-Agent here.
         HttpAgent.install();
+        // java.time's zone rules are the platform's alone, as on Android: an
+        // app's java.time.zone.DefaultZoneRulesProvider (ticktock's, for its
+        // desugared j$.time) must not reach the JDK's ZoneRulesProvider, which
+        // reads it once, at its first use (Wolt, issue #317). ZoneRules.java.
+        ZoneRules.pin();
 
         if (!NativeCocoa.init()) {
             NativeLog.e(TAG, "NativeCocoa.init() failed");

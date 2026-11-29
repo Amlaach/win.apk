@@ -595,6 +595,16 @@ jobs:
             windows/test/java/FileSeparatorRewriteTest.java
           cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/sep-test)"
           "$JAVA_HOME/bin/java" -cp "$cp" FileSeparatorRewriteTest
+      - name: Run the zone rules provider property test
+        run: |
+          # An app's java.time.zone.DefaultZoneRulesProvider (ticktock's, for its desugared j$.time)
+          # does not reach the JDK's ZoneRulesProvider after Boot's ZoneRules.pin(), as on Android
+          # (issue #317, Wolt). A child JVM without the pin shows the Error the app died of.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -cp stage/lib/macapk-loader.jar -d build/zone-rules-test             windows/test/java/ZoneRulesProviderPropertyTest.java
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/zone-rules-test)"
+          "$JAVA_HOME/bin/java" -cp "$cp" ZoneRulesProviderPropertyTest | tee zone-rules-test.log
+          grep -q "ALL PASSED" zone-rules-test.log
       - name: Run the app install test
         run: |
           # com.winapk.tools.AppInstall: a bundle installs as a device leaves it, and installs again from
