@@ -1362,7 +1362,8 @@ the shim once the manifest is read (`NativeCocoa.setAppUid`, its `getuid` and
 `stat`; `--exec --uid` for a program the app starts) and the java.base overlay
 (`winapk.app.uid`), and which `Os.getuid()` and `Os.stat`'s `st_uid` give
 (`u0_a<n>`, as the shim's `getpwuid`); a chown to anyone else fails with
-EPERM, as for an app on a phone. A read-only file is deleted, and replaced by
+EPERM, as for an app on a phone (the shim's `chown`, java.nio's owner view,
+and `Os.chown`/`lchown`/`fchown`, which `Os.fstat`'s `st_uid` agrees with). A read-only file is deleted, and replaced by
 a rename, a move or a copy over it, as `unlink(2)` and `rename(2)` do whatever
 its mode (the shim's `unlink` and `rename`, `Files.delete`, `File.delete`,
 `File.renameTo`, `Files.move` and `Files.copy` with `REPLACE_EXISTING`), which
