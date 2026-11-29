@@ -205,6 +205,38 @@ public class PosixFileAttributesTest {
             check(st.st_ino != 0 && st.st_ino == (Long) Files.getAttribute(file, "unix:ino"),
                   "st_ino is the file index, as the shim's stat");
             check(Os.lstat(dir.toString()).st_mode == 040771, "Os.lstat of a directory: 040771");
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file.toFile())) {
+                StructStat f = Os.fstat(in.getFD());
+                check(f.st_uid == uid && f.st_gid == Os.getgid(), "Os.fstat's owner is Os.getuid() " + f.st_uid);
+            }
+        });
+
+        step("Os.chown, as for an app on a phone", () -> {
+            Os.chown(file.toString(), uid, Os.getgid());
+            Os.chown(file.toString(), -1, -1);
+            Os.lchown(file.toString(), uid, -1);
+            check(true, "chown and lchown to the app's own uid and gid, or -1, succeed");
+            try {
+                Os.chown(file.toString(), 0, -1);
+                check(false, "chown to root is refused");
+            } catch (android.system.ErrnoException e) {
+                check(e.errno == android.system.OsConstants.EPERM, "chown to root is EPERM, got " + e.errno);
+            }
+            try {
+                Os.chown(dir.resolve("missing").toString(), uid, -1);
+                check(false, "chown of a missing file is refused");
+            } catch (android.system.ErrnoException e) {
+                check(e.errno == android.system.OsConstants.ENOENT, "chown of a missing file is ENOENT");
+            }
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file.toFile())) {
+                Os.fchown(in.getFD(), uid, -1);
+                try {
+                    Os.fchown(in.getFD(), -1, uid + 1);
+                    check(false, "fchown to another group is refused");
+                } catch (android.system.ErrnoException e) {
+                    check(e.errno == android.system.OsConstants.EPERM, "fchown to another group is EPERM");
+                }
+            }
         });
 
         step("a symbolic link's own attributes", () -> {

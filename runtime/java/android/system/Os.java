@@ -117,12 +117,11 @@ public class Os {
         int r = com.macapk.loader.NativeOs.unsetenv(name);
         if (r < 0) throw new ErrnoException("unsetenv", -r);
     }
-    /** AOSP Os.chmod / fchmod -> Libcore.os (chmod(2)). The POSIX bits are
-     *  applied where the file system has them; on Windows (NTFS) there are
-     *  none to set, and AOSP's own behaviour on such a volume (FAT sdcards:
-     *  the mode is ignored) is to succeed, so the call succeeds. Key Mapper's
-     *  start-up ran it on its own files directory and died on the missing
-     *  method. */
+    /** AOSP Os.chmod / fchmod -> Libcore.os (chmod(2)), through java.nio's posix view where the
+     *  file system has one. Win.apk's (the java.base overlay's WinApkPosixFileAttributeView) keeps
+     *  owner-write as the file's read-only attribute, as the guest shim's chmod does, and accepts
+     *  the other bits without keeping them, as a FAT sdcard does on a device. Key Mapper's
+     *  start-up ran it on its own files directory and died on the missing method. */
     public static void chmod(String path, int mode) throws ErrnoException {
         if (path == null) throw new ErrnoException("chmod", OsConstants.EINVAL);
         java.nio.file.Path p = java.nio.file.Paths.get(path);
@@ -231,7 +230,33 @@ public class Os {
 
     public static void fchmod(java.io.FileDescriptor fd, int mode) throws ErrnoException {
         if (fd == null || !fd.valid()) throw new ErrnoException("fchmod", OsConstants.EBADF);
-        // The descriptor names no path here; the bits would not apply anyway.
+        // The descriptor names no path here, so its mode is left as it is (native code's fchmod,
+        // which has the path, keeps owner-write: the guest shim's g_fchmod).
+    }
+
+    /** AOSP Os.chown / lchown / fchown (chown(2)): an app's files are its own (stat's st_uid
+     *  and st_gid, java.nio's owner, are getuid()). To its own uid and gid, or -1 (unchanged),
+     *  a chown succeeds and changes nothing; to anyone else it is EPERM, as for an app on a
+     *  phone. The guest shim's chown answers the same. */
+    public static void chown(String path, int uid, int gid) throws ErrnoException {
+        chown("chown", path, uid, gid);
+    }
+    public static void lchown(String path, int uid, int gid) throws ErrnoException {
+        chown("lchown", path, uid, gid, LinkOption.NOFOLLOW_LINKS);
+    }
+    public static void fchown(java.io.FileDescriptor fd, int uid, int gid) throws ErrnoException {
+        if (fd == null || !fd.valid()) throw new ErrnoException("fchown", OsConstants.EBADF);
+        checkOwnIds("fchown", uid, gid);
+    }
+    private static void chown(String call, String path, int uid, int gid, LinkOption... options)
+            throws ErrnoException {
+        if (path == null) throw new ErrnoException(call, OsConstants.EINVAL);
+        if (!Files.exists(new File(path).toPath(), options)) throw new ErrnoException(call, OsConstants.ENOENT);
+        checkOwnIds(call, uid, gid);
+    }
+    private static void checkOwnIds(String call, int uid, int gid) throws ErrnoException {
+        if ((uid != -1 && uid != getuid()) || (gid != -1 && gid != getgid()))
+            throw new ErrnoException(call, OsConstants.EPERM);
     }
 
     public static String gethostname() {
@@ -498,6 +523,8 @@ public class Os {
         s.st_dev = v[0]; s.st_ino = v[1]; s.st_mode = (int) v[2]; s.st_nlink = v[3];
         s.st_size = v[4]; s.st_atime = v[5]; s.st_mtime = v[6]; s.st_ctime = v[7];
         s.st_blksize = v[8]; s.st_blocks = v[9]; s.st_rdev = v[10];
+        // The owner of the app's files, as stat and the shim's fstat give it.
+        s.st_uid = getuid(); s.st_gid = getgid();
         return s.times();
     }
     public static void ftruncate(java.io.FileDescriptor fd, long length) throws ErrnoException {
