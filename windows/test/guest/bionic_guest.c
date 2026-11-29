@@ -2411,6 +2411,22 @@ static void test_missing_forms(const char* dir) {
         if (sealed >= 0) close(sealed);
         if (open_fd >= 0) close(open_fd);
     }
+    // F_GETFL answers the access mode a file was opened with (Chrome's mojo ReadOnlyFile CHECKs
+    // (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY for a file it sends).
+    {
+        char mode_path[1024];
+        snprintf(mode_path, sizeof mode_path, "%s/access_mode.bin", dir);
+        const int rw = open(mode_path, 0102, 0600);                         // O_RDWR | O_CREAT
+        const int ro = open(mode_path, 0);                                  // O_RDONLY
+        const int wo = open(mode_path, 01);                                 // O_WRONLY
+        check("F_GETFL: O_RDONLY, O_WRONLY and O_RDWR as the file was opened",
+              rw >= 0 && ro >= 0 && wo >= 0 && (fcntl(ro, 3) & 3) == 0 && (fcntl(wo, 3) & 3) == 1 &&
+              (fcntl(rw, 3) & 3) == 2, 0);
+        if (rw >= 0) close(rw);
+        if (ro >= 0) close(ro);
+        if (wo >= 0) close(wo);
+        unlink(mode_path);
+    }
     if (fd > 2) close(fd);
     // A call the kernel writes its answer for fails with EFAULT on memory the process cannot write
     // (Chrome's AssertMemoryIsReadOnly: getrlimit into a read-only page, then CHECK(errno == EFAULT)).

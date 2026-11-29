@@ -625,8 +625,37 @@ int anon_set_prot(AnonRegion& r, int prot) {
     return 0;
 }
 
+// F_GETFL's access mode for a CRT descriptor: what the file was opened for, as
+// Linux keeps it in the open file description. Windows keeps it as the handle's
+// granted access (NtQueryInformationFile, FileAccessInformation): FILE_READ_DATA
+// and FILE_WRITE_DATA / FILE_APPEND_DATA. Chrome's mojo ReadOnlyFile CHECKs that a file
+// it sends is O_RDONLY (read_only_file_mojom_traits.cc); answering O_RDWR for
+// every descriptor ended Chrome about 88 s after its start (BRK after
+// fcntl(F_GETFL)). O_RDWR when the handle cannot be asked.
+int crt_access_mode(int fd) {
+    struct IoStatus {
+        union {
+            LONG Status;
+            void* Pointer;
+        };
+        ULONG_PTR Information;
+    };
+    using QueryFn = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const QueryFn query =
+        reinterpret_cast<QueryFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (!query || h == INVALID_HANDLE_VALUE || !h) return kORdWr;
+    IoStatus io{};
+    ACCESS_MASK access = 0;
+    if (query(h, &io, &access, sizeof(access), 8 /* FileAccessInformation */) < 0) return kORdWr;
+    const bool read = (access & (FILE_READ_DATA | GENERIC_READ)) != 0;
+    const bool write = (access & (FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE)) != 0;
+    return read && write ? kORdWr : write ? kOWrOnly : read ? 0 : kORdWr;
+}
+
 // fcntl: descriptor flags are accepted and ignored (no fork, so close-on-exec
-// has nothing to protect); F_GETFL answers read-write.
+// has nothing to protect); F_GETFL answers the descriptor's access mode
+// (crt_access_mode; an object's, a socket's or a pipe's of fd.cpp, is read-write).
 WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
     if (auto o = fd_object(fd)) {
         // O_NONBLOCK is the status flag that matters for objects.
@@ -659,7 +688,7 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
         case 0: return g_dup(fd);                      // F_DUPFD
         case 1030: return g_dup(fd);                   // F_DUPFD_CLOEXEC
         case 1: case 2: case 4: return 0;              // F_GETFD, F_SETFD, F_SETFL
-        case 3: return kORdWr;                         // F_GETFL
+        case 3: return crt_access_mode(fd);            // F_GETFL
         // Locks are always granted, so F_GETLK answers that nothing holds
         // one: l_type, the struct flock's first field on both ABIs, is
         // F_UNLCK. Left as the caller set it, SQLite's own VFS (an app's
