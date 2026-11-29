@@ -55,6 +55,7 @@
 #include <ctime>
 #include <memory>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
 #include <deque>
 #include <map>
@@ -70,6 +71,7 @@
 #include "host_natives.h"
 #include "webview2_host.h"
 #include "webview_file_urls.h"
+#include "webview_universal.h"
 #include "win32_window.h"
 
 namespace winapk::host {
@@ -210,6 +212,9 @@ struct View {
     std::deque<std::function<void(View*)>> pending;
     // settings
     bool js = true;
+    // WebSettings.setAllowUniversalAccessFromFileURLs at creation (webview_universal.h)
+    bool universal = false;
+    bool universal_logged = false;
     std::wstring ua;
     bool have_base = false;
     COREWEBVIEW2_COLOR base{255, 255, 255, 255};
@@ -250,6 +255,9 @@ struct View {
 };
 
 std::map<int, View*> g_views;  // WebView2 thread only
+// Views to be created with universal access from file URLs (nativeCreateOptions, before nativeCreate).
+std::mutex g_universal_lock;
+std::vector<int> g_universal_ids;
 std::map<int, Dialog> g_dialogs;  // WebView2 thread only
 std::atomic<int> g_next_dialog{1};
 
@@ -1230,6 +1238,76 @@ void apply_settings(View* v) {
     }
 }
 
+// Universal access from file URLs (webview_universal.h): the DevTools protocol's Fetch domain pauses this view's
+// CORS preflights and responses, and decide() answers each: a file: document's cross-origin request gets the grant a
+// device's WebView gives it, everything else goes on untouched. Later operations (the first load) wait until Fetch is
+// on, so the page's first request is already covered.
+void enable_universal(View* v) {
+    const int id = v->id;
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> paused;
+    v->wv->GetDevToolsProtocolEventReceiver(L"Fetch.requestPaused", paused.put());
+    if (!paused) {
+        std::fprintf(stderr, "[win.apk] webview %d: universal access from file URLs not available (no DevTools "
+                             "protocol)\n", id);
+        return;
+    }
+    EventRegistrationToken tok;
+    paused->add_DevToolsProtocolEventReceived(
+        wv2::handler<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+            IID_ICoreWebView2DevToolsProtocolEventReceivedEventHandler,
+            [id](ICoreWebView2* wv, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* a) -> HRESULT {
+                LPWSTR raw = nullptr;
+                a->get_ParameterObjectAsJson(&raw);
+                const std::wstring params = wv2::take_co_string(raw);
+                wvuni::Answer ans = wvuni::decide(params, wvfile::kFileOrigin);
+                if (ans.method.empty()) {
+                    // JSON decide() could not read: the request still goes on, untouched, never left paused.
+                    const std::wstring rid = wvuni::request_id_of(params);
+                    if (rid.empty()) return S_OK;
+                    ans.method = L"Fetch.continueRequest";
+                    ans.params = L"{\"requestId\":" + wvuni::quote(rid) + L"}";
+                }
+                if (!wv) return S_OK;
+                const std::wstring method = ans.method;
+                auto sent = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                    IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler,
+                    [id, method](HRESULT hr, LPCWSTR result) -> HRESULT {
+                        if (FAILED(hr)) {
+                            std::fprintf(stderr, "[win.apk] webview %d: %s refused (0x%08lx %s)\n", id,
+                                         wv2::narrow(method).c_str(), static_cast<unsigned long>(hr),
+                                         result ? wv2::narrow(result).c_str() : "");
+                        }
+                        return S_OK;
+                    });
+                wv->CallDevToolsProtocolMethod(ans.method.c_str(), ans.params.c_str(), sent.get());
+                View* v = find_view(id);
+                if (ans.granted && v && !v->universal_logged) {
+                    v->universal_logged = true;
+                    std::fprintf(stderr, "[win.apk] webview %d: a file: page read another origin (universal access "
+                                         "from file URLs, as on a device)\n", id);
+                }
+                return S_OK;
+            })
+            .get(),
+        &tok);
+    ++v->busy;
+    auto done = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+        IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, [id](HRESULT hr, LPCWSTR result) -> HRESULT {
+            View* v = find_view(id);
+            if (!v) return S_OK;
+            std::fprintf(stderr, "[win.apk] webview %d: universal access from file URLs %s (0x%08lx %s)\n", id,
+                         SUCCEEDED(hr) ? "on" : "could not be turned on", static_cast<unsigned long>(hr),
+                         result ? wv2::narrow(result).c_str() : "");
+            if (v->busy > 0) --v->busy;
+            drain(v);
+            return S_OK;
+        });
+    if (FAILED(v->wv->CallDevToolsProtocolMethod(L"Fetch.enable", wvuni::enable_params().c_str(), done.get())) &&
+        v->busy > 0) {
+        --v->busy;
+    }
+}
+
 void controller_ready(int id, HRESULT hr, ICoreWebView2Controller* c) {
     View* v = find_view(id);
     if (!v) {
@@ -1256,6 +1334,7 @@ void controller_ready(int id, HRESULT hr, ICoreWebView2Controller* c) {
         }
     }
     hook(v);
+    if (v->universal) enable_universal(v);
     c->put_IsVisible(TRUE);
     v->ready = true;
     place(v);
@@ -1518,6 +1597,15 @@ void JNICALL Wv_nativeCreate(JNIEnv* env, jclass, jint id, jstring, jstring ua, 
         v->id = id;
         v->ua = agent;
         v->js = script;
+        {
+            std::lock_guard<std::mutex> hold(g_universal_lock);
+            for (auto it = g_universal_ids.begin(); it != g_universal_ids.end(); ++it) {
+                if (*it != id) continue;
+                v->universal = true;
+                g_universal_ids.erase(it);
+                break;
+            }
+        }
         g_views[id] = v;
         create_on_thread(id);
     });
@@ -1527,7 +1615,12 @@ void JNICALL Wv_nativeDestroy(JNIEnv*, jclass, jint id) {
     wv2::post([id] { destroy_on_thread(id); });
 }
 
-void JNICALL Wv_nativeCreateOptions(JNIEnv*, jclass, jint, jboolean) {}
+// The options a view takes only at creation, before its nativeCreate: universal access from file URLs.
+void JNICALL Wv_nativeCreateOptions(JNIEnv*, jclass, jint id, jboolean universal) {
+    if (universal != JNI_TRUE) return;
+    std::lock_guard<std::mutex> hold(g_universal_lock);
+    g_universal_ids.push_back(id);
+}
 
 void JNICALL Wv_nativeSetFrame(JNIEnv*, jclass, jint id, jint x, jint y, jint w, jint h, jint sw, jint sh,
                                jboolean visible) {
