@@ -2179,6 +2179,7 @@ public final class Manifest {
         if (appTheme != null) {
             NativeLog.i(TAG, "  application theme: " + appTheme);
         }
+        resolveAliases(activities);
         Manifest built = new Manifest(pkg, appClass, appComponentFactory, launch, target, meta, version,
                             providers, services, appTheme, metaTypes,
                             minSdk, versionCode, versionRaw,
@@ -2361,6 +2362,42 @@ public final class Manifest {
             attrFlags(child, "windowSoftInputMode", SOFT_INPUT_MODES),
             attrFlags(child, "uiOptions", UI_OPTIONS),
             enabled, exported, dba, isAlias, md, mdTypes, filters);
+    }
+
+    /**
+     * An `<activity-alias>` is its target activity under another name: AOSP
+     * ParsedActivityUtils.parseActivityAlias builds it with
+     * ParsedActivityImpl.makeAlias(targetActivity, target), which copies the
+     * target's configChanges, launch and document modes, screen orientation,
+     * soft input mode, ui options, task affinity, theme, parent and process; the
+     * alias keeps its own name, label, icon, enabled, exported, permission (the
+     * target's when it sets none), meta-data and intent filters. Read as its own
+     * element instead, an alias handled no configuration change: Chrome's launcher
+     * entry (com.google.android.apps.chrome.Main, an alias of ChromeTabbedActivity,
+     * which declares screenSize|smallestScreenSize|...) was destroyed and made
+     * again on every window resize, and its page was white for 10-30 s while the
+     * new compositor started. A target declared after its alias, or in a feature
+     * split, is found in the same map. An alias whose target is missing stays as
+     * parsed (AOSP rejects that package; Win.apk keeps what it has).
+     */
+    static void resolveAliases(java.util.Map<String, ActivityEntry> activities) {
+        for (java.util.Map.Entry<String, ActivityEntry> me : activities.entrySet()) {
+            ActivityEntry a = me.getValue();
+            if (!a.isAlias || a.targetActivity == null) continue;
+            ActivityEntry t = activities.get(a.targetActivity);
+            if (t == null || t.isAlias) continue;
+            me.setValue(new ActivityEntry(a.name, a.targetActivity,
+                t.parentActivityName,
+                a.permission != null ? a.permission : t.permission,
+                t.taskAffinity, t.processName, t.themeRaw,
+                a.labelRaw != null ? a.labelRaw : t.labelRaw,
+                a.iconRaw != null ? a.iconRaw : t.iconRaw,
+                a.logoRaw != null ? a.logoRaw : t.logoRaw,
+                t.launchMode, t.documentLaunchMode, t.screenOrientation, t.configChanges,
+                t.softInputMode, t.uiOptions,
+                a.enabled, a.exported, t.directBootAware, true,
+                a.metaData, a.metaDataTypes, a.filters));
+        }
     }
 
     private static IntentFilterEntry parseIntentFilter(Element f) {
