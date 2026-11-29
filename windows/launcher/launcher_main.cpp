@@ -59,6 +59,7 @@
 //   Win.apk.exe uninstall --package <name> --source android [--requestor-label <app>] --json
 //   Win.apk.exe runtime-permission | special-access | app-details ... --source android --json
 //   Win.apk.exe app-not-responding --source android --json
+//   Win.apk.exe wifi-connect --ssid <network> --source android --json
 //   Win.apk.exe remove-shortcuts     the uninstaller's: the apps' shortcuts (remove_shortcuts_main)
 //
 // The last two are the install helper, upstream's macapk-installhelper: an app
@@ -611,6 +612,11 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Close app", L"סגירת האפליקציה"},
         {L"{0} isn't responding", L"האפליקציה {0} לא מגיבה"},
         {L"Wait", L"להמתין"},
+        // Android's own Hebrew (Settings, iw): network_connection_request_dialog_title, network_connection_connect.
+        {L"Device to use with {0}", L"מכשיר לשימוש עם {0}"},
+        {L"Connect", L"התחברות"},
+        {L"{0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of your network.",
+         L"{0}\nכל עוד האפליקציה משתמשת במכשיר, המחשב מחובר אליו ב-Wi-Fi במקום לרשת שלך."},
         {L"Starting…", L"מתחיל…"},
         {L"Still starting. The first start can take a minute.", L"עדיין בהפעלה. ההפעלה הראשונה עשויה להימשך כדקה."},
         {L"Stop installing", L"עצירת ההתקנה"},
@@ -11503,6 +11509,7 @@ int helper_main(int argc, wchar_t** argv) {
 //               --perm <p>... [--member <p>...] [--partial <p>...] --json
 //   Win.apk.exe special-access --op <op> --source android --json
 //   Win.apk.exe app-details --source android --level <api> [--group <NAME>=<p>,<p>...] [--op <op>...] --json
+//   Win.apk.exe wifi-connect --ssid <network> --source android --json
 //
 // The app asking is the parent process (winapk-runtime.exe, whose --apk names
 // the library file), never an argument. The answer is the user's, in a task
@@ -12862,6 +12869,30 @@ int not_responding() {
     return close ? 3 : 0;
 }
 
+// ---- wifi-connect -------------------------------------------------------------------
+//
+// The runtime asks it before the PC joins a Wi-Fi network for the app (com.macapk.loader.WifiConnections:
+// ConnectivityManager.requestNetwork with a WifiNetworkSpecifier, or an old app's enableNetwork): Android's
+// "Device to use with <app>" dialog (Settings' NetworkRequestDialogFragment), the network's name and what
+// joining it means on a PC. Enter is Cancel: the PC leaves the user's network. Exit 0 Connect, 3 Cancel
+// (also Esc, the caption's close, and no answer in five minutes), 5 no identity. Nothing is recorded: the
+// runtime remembers the approval for the app's run.
+
+int wifi_connect(const std::string& ssid) {
+    if (ssid.empty() || ssid.size() > 32) return usage("--ssid takes the network's name, 1 to 32 bytes");
+    Caller c;
+    std::string why;
+    if (!resolve(&c, &why)) return refused(why);
+    const int answer = ask(c, fmt(L"Device to use with {0}", {quoted(c.id)}),
+                           fmt(L"{0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of "
+                               L"your network.",
+                               {utf8_to_wide(ssid)}),
+                           {{kAnswerAllow, tr(L"Connect")}, {kAnswerDeny, tr(L"Cancel")}}, kAnswerDeny);
+    const bool connect = answer == kAnswerAllow;
+    emit({{"status", connect ? "allowed" : "denied"}, {"ssid", ssid}});
+    return connect ? 0 : 3;
+}
+
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
@@ -12904,7 +12935,7 @@ std::vector<Row> permission_rows(const App& a) {
 
 int permission_main(int argc, wchar_t** argv) {
     const std::wstring verb = argv[1];
-    std::string source, prompt;
+    std::string source, prompt, ssid;
     std::vector<std::string> perms, members, partial, groups, ops;
     int level = 0;
     bool automatic = false;
@@ -12920,6 +12951,7 @@ int permission_main(int argc, wchar_t** argv) {
         else if (a == L"--group" && has) groups.push_back(next());
         else if (a == L"--op" && has) ops.push_back(next());
         else if (a == L"--level" && has) level = std::atoi(next().c_str());
+        else if (a == L"--ssid" && has) ssid = next();
         else if (a == L"--auto") automatic = true;
         else if (a == L"--json") {}
         else return appops::usage("unknown argument " + wide_to_utf8(a));
@@ -12931,6 +12963,7 @@ int permission_main(int argc, wchar_t** argv) {
     if (verb == L"runtime-permission")
         return appops::runtime_permission(level, prompt, automatic, perms, members, partial);
     if (verb == L"app-not-responding") return appops::not_responding();
+    if (verb == L"wifi-connect") return appops::wifi_connect(ssid);
     if (verb == L"special-access") {
         if (ops.size() != 1) return appops::usage("--op takes one op");
         return appops::special_access(ops[0]);
@@ -13134,7 +13167,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     const bool permission = argc >= 2 && (wcscmp(argv[1], L"runtime-permission") == 0 ||
                                           wcscmp(argv[1], L"special-access") == 0 ||
                                           wcscmp(argv[1], L"app-details") == 0 ||
-                                          wcscmp(argv[1], L"app-not-responding") == 0);
+                                          wcscmp(argv[1], L"app-not-responding") == 0 ||
+                                          wcscmp(argv[1], L"wifi-connect") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
     } else if (!permission) {
