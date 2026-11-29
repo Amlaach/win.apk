@@ -346,6 +346,8 @@ struct __attribute__((packed)) epoll_event { unsigned events; unsigned long data
 int epoll_ctl(int, int, int, struct epoll_event*);
 int epoll_wait(int, struct epoll_event*, int, int);
 int fcntl(int, int, ...);
+int ioctl(int, int, ...);
+int dup(int);
 int usleep(unsigned);
 struct itimerspec { long interval_sec, interval_nsec, value_sec, value_nsec; };
 int timerfd_create(int, int);
@@ -2067,6 +2069,8 @@ void* gethostbyname2(const char*, int);
 int* __get_h_errno(void);
 int ASharedMemory_create(const char*, size_t);
 size_t ASharedMemory_getSize(int);
+int ASharedMemory_setProt(int, int);
+int memfd_create(const char*, unsigned);
 
 static int only_txt(const struct dirent* e) {
     const size_t n = strlen(e->d_name);
@@ -2364,6 +2368,48 @@ static void test_missing_forms(const char* dir) {
     check("ASharedMemory_create gives a region of the size asked, to map",
           fd > 2 && ASharedMemory_getSize(fd) == 8192 && shared != (char*)-1 && (shared[8191] = 'm') == 'm', 0);
     if (shared != (char*)-1) munmap(shared, 8192);
+    // The ashmem driver's answers for the region (Chrome's SharedMemoryRegionGetProtectionFlags): its
+    // protection mask, which ASharedMemory_setProt and ASHMEM_SET_PROT_MASK only narrow, its size,
+    // pinning; a dup'd descriptor is the same region. A plain file is no region: ENOTTY.
+    {
+        const int dup_fd = fd > 2 ? dup(fd) : -1;
+        const int seals0 = fd > 2 ? fcntl(fd, 1034) : -1;                   // F_GET_SEALS
+        const int prot0 = fd > 2 ? ioctl(fd, 0x7706, 0) : -1;               // ASHMEM_GET_PROT_MASK
+        const int size = fd > 2 ? ioctl(fd, 0x7704, 0) : -1;                // ASHMEM_GET_SIZE
+        const int narrowed = fd > 2 ? ASharedMemory_setProt(fd, 1) : -1;    // PROT_READ
+        const int prot1 = dup_fd > 2 ? ioctl(dup_fd, 0x7706, 0) : -1;
+        const int seals1 = dup_fd > 2 ? fcntl(dup_fd, 1034) : -1;
+        const int widen = fd > 2 ? ioctl(fd, 0x40087705, (void*)3) : 0;    // ASHMEM_SET_PROT_MASK, rw
+        const int widen_errno = *__errno();
+        const int unpin = fd > 2 ? ioctl(fd, 0x40087708, 0) : -1;           // ASHMEM_UNPIN
+        check("an ASharedMemory region answers ashmem's protection mask, narrowed only, and its size",
+              prot0 == 7 && size == 8192 && narrowed == 0 && prot1 == 1 && widen == -1 && widen_errno == 22 &&
+              unpin == 0, 0);
+        // F_SEAL_GROW | F_SEAL_SHRINK, as Android 16's memfd regions; read-only adds F_SEAL_FUTURE_WRITE.
+        check("an ASharedMemory region is a memfd sealed to its size, F_SEAL_FUTURE_WRITE once read-only",
+              seals0 == 6 && seals1 == 0x16, 0);
+        if (dup_fd > 2) close(dup_fd);
+        char plain_path[1024];
+        snprintf(plain_path, sizeof plain_path, "%s/not_ashmem.bin", dir);
+        const int plain = open(plain_path, 0102, 0600);                      // O_RDWR | O_CREAT
+        check("ashmem's requests on a plain file: ENOTTY",
+              plain >= 0 && ioctl(plain, 0x7706, 0) == -1 && *__errno() == 25 &&
+              fcntl(plain, 1034) == -1 && *__errno() == 22, 0);
+        if (plain >= 0) close(plain);
+        unlink(plain_path);
+    }
+    // memfd's seals: F_SEAL_SEAL without MFD_ALLOW_SEALING; F_SEAL_FUTURE_WRITE takes write away.
+    {
+        const int sealed = memfd_create("sealed", 0);
+        const int open_fd = memfd_create("sealable", 2);                     // MFD_ALLOW_SEALING
+        check("a memfd without MFD_ALLOW_SEALING is sealed against seals",
+              sealed >= 0 && fcntl(sealed, 1034) == 1 && fcntl(sealed, 1033, 0x10) == -1 && *__errno() == 1, 0);
+        check("F_SEAL_FUTURE_WRITE on a sealable memfd: in its seals, and write gone from its mask",
+              open_fd >= 0 && fcntl(open_fd, 1034) == 0 && fcntl(open_fd, 1033, 0x10) == 0 &&
+              fcntl(open_fd, 1034) == 0x10 && ioctl(open_fd, 0x7706, 0) == 5, 0);
+        if (sealed >= 0) close(sealed);
+        if (open_fd >= 0) close(open_fd);
+    }
     if (fd > 2) close(fd);
 
     check_str("nl_langinfo(CODESET)", nl_langinfo(1), "UTF-8");

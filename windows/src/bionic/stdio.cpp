@@ -571,6 +571,60 @@ WINAPK_GUEST_ABI int g_fallocate(int fd, int mode, int64_t offset, int64_t len) 
     return -1;
 }
 WINAPK_GUEST_ABI int g_isatty(int fd) { return !fd_object(fd) && _isatty(fd) ? 1 : 0; }
+// Anonymous shared memory: the files memfd_create and libandroid's ASharedMemory_create make (temporary
+// files deleted on close, below), with what Linux and the ashmem driver keep for one: the protection
+// mask (ASHMEM_GET_PROT_MASK / _SET_PROT_MASK, ASharedMemory_setProt, which only ever take rights
+// away), memfd's seals (F_ADD_SEALS / F_GET_SEALS; F_SEAL_WRITE or F_SEAL_FUTURE_WRITE take write away)
+// and the region's name. They are kept by the file's identity, which every descriptor dup'd from one
+// shares. Chrome checks a region's protection before it maps it (SharedMemoryRegionGetProtectionFlags:
+// F_GET_SEALS on a memfd sealed against growing and shrinking, else ASHMEM_GET_PROT_MASK on ashmem's
+// device); answered EINVAL and ENOTTY, the check failed and its CHECK aborted the process.
+struct AnonRegion {
+    int prot = 7;   // PROT_READ | PROT_WRITE | PROT_EXEC
+    int seals = 0;
+    std::string name;
+};
+std::mutex g_anon_lock;
+std::map<std::pair<DWORD, uint64_t>, AnonRegion>& anon_regions() {
+    static std::map<std::pair<DWORD, uint64_t>, AnonRegion> regions;
+    return regions;
+}
+bool anon_key(int fd, std::pair<DWORD, uint64_t>* key) {
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    BY_HANDLE_FILE_INFORMATION info;
+    if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(h, &info)) return false;
+    *key = {info.dwVolumeSerialNumber, (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+    return true;
+}
+// A new region (a file index Windows reuses after a close starts afresh).
+void anon_register(int fd, const char* name, int seals) {
+    std::pair<DWORD, uint64_t> key;
+    if (!anon_key(fd, &key)) return;
+    std::lock_guard<std::mutex> hold(g_anon_lock);
+    AnonRegion& r = anon_regions()[key];
+    r = AnonRegion{};
+    r.seals = seals;
+    if (name) r.name = name;
+}
+// Runs `f` on the region `fd` is, under the lock; false when it is not one.
+template <typename F> bool with_anon_region(int fd, F f) {
+    std::pair<DWORD, uint64_t> key;
+    if (!anon_key(fd, &key)) return false;
+    std::lock_guard<std::mutex> hold(g_anon_lock);
+    auto it = anon_regions().find(key);
+    if (it == anon_regions().end()) return false;
+    f(it->second);
+    return true;
+}
+// ashmem's ASHMEM_SET_PROT_MASK and ASharedMemory_setProt: rights can be dropped, never added back.
+// Without write, a memfd-backed region (Android 16's) has F_SEAL_FUTURE_WRITE, which is what Chrome reads.
+int anon_set_prot(AnonRegion& r, int prot) {
+    if (prot & ~r.prot & 7) return kEINVAL;
+    r.prot = prot & 7;
+    if (!(r.prot & 2)) r.seals |= 0x10;  // F_SEAL_FUTURE_WRITE
+    return 0;
+}
+
 // fcntl: descriptor flags are accepted and ignored (no fork, so close-on-exec
 // has nothing to protect); F_GETFL answers read-write.
 WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
@@ -581,6 +635,25 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
             o->set_nonblocking((arg & 04000) != 0);
             return 0;
         }
+    }
+    if (cmd == 1033 || cmd == 1034) {                  // F_ADD_SEALS, F_GET_SEALS (memfd)
+        int answer = 0, err = 0;
+        const bool region = with_anon_region(fd, [&](AnonRegion& r) {
+            if (cmd == 1034) {
+                answer = r.seals;
+            } else if (r.seals & 1) {                  // F_SEAL_SEAL: no more seals
+                err = kEPERM;
+            } else {
+                r.seals |= static_cast<int>(arg);
+                if (arg & (0x8 | 0x10)) r.prot &= ~2;  // F_SEAL_WRITE, F_SEAL_FUTURE_WRITE
+            }
+        });
+        if (!region) err = kEINVAL;                    // not a memfd, as Linux answers
+        if (err) {
+            *guest_errno() = err;
+            return -1;
+        }
+        return answer;
     }
     switch (cmd) {
         case 0: return g_dup(fd);                      // F_DUPFD
@@ -606,6 +679,51 @@ WINAPK_GUEST_ABI int g_ioctl(int fd, int request, void* arg) {
             return 0;
         }
         return o->ioctl(request, arg);
+    }
+    // The ashmem driver's requests (<linux/ashmem.h>, type 0x77) on an anonymous region.
+    const uint32_t req = static_cast<uint32_t>(request);
+    if (((req >> 8) & 0xff) == 0x77) {
+        int64_t answer = -1;
+        int err = 0;
+        bool set_size = false, get_size = false;
+        const bool region = with_anon_region(fd, [&](AnonRegion& r) {
+            switch (req & 0xff) {
+                case 1:                                   // ASHMEM_SET_NAME
+                    r.name.assign(static_cast<const char*>(arg), strnlen(static_cast<const char*>(arg), 255));
+                    answer = 0;
+                    break;
+                case 2: {                                 // ASHMEM_GET_NAME
+                    const size_t n = std::min<size_t>(r.name.size(), 255);
+                    std::memcpy(arg, r.name.data(), n);
+                    static_cast<char*>(arg)[n] = 0;
+                    answer = 0;
+                    break;
+                }
+                case 3: set_size = true; break;           // ASHMEM_SET_SIZE, below (outside the lock)
+                case 4: get_size = true; break;           // ASHMEM_GET_SIZE
+                case 5:                                   // ASHMEM_SET_PROT_MASK: the mask is the argument
+                    err = anon_set_prot(r, static_cast<int>(reinterpret_cast<intptr_t>(arg)));
+                    answer = 0;
+                    break;
+                case 6: answer = r.prot; break;           // ASHMEM_GET_PROT_MASK
+                case 7: case 8: answer = 0; break;        // ASHMEM_PIN (NOT_PURGED), _UNPIN: never purged
+                case 9: answer = 1; break;                // ASHMEM_GET_PIN_STATUS: ASHMEM_IS_PINNED
+                case 10: answer = 0; break;               // ASHMEM_PURGE_ALL_CACHES
+                default: err = kEINVAL; break;
+            }
+        });
+        if (region) {
+            if (set_size) return g_ftruncate(fd, static_cast<int64_t>(reinterpret_cast<intptr_t>(arg)));
+            if (get_size) {
+                const int64_t size = _filelengthi64(fd);
+                return size < 0 ? 0 : static_cast<int>(size);
+            }
+            if (err) {
+                *guest_errno() = err;
+                return -1;
+            }
+            return static_cast<int>(answer);
+        }
     }
     *guest_errno() = 25;  // ENOTTY
     return -1;
@@ -690,7 +808,7 @@ WINAPK_GUEST_ABI int g_fstat(int fd, GuestStat* g) {
 }
 // memfd_create: an anonymous file. A temporary file deleted on close behaves
 // the same for its uses (ftruncate, read/write, mmap of a private copy).
-WINAPK_GUEST_ABI int g_memfd_create(const char*, unsigned) {
+WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mfd", 0, path)) {
         set_errno_from_win32(GetLastError());
@@ -709,6 +827,8 @@ WINAPK_GUEST_ABI int g_memfd_create(const char*, unsigned) {
         CloseHandle(h);
         return fail_crt();
     }
+    // Without MFD_ALLOW_SEALING (2) a memfd starts with F_SEAL_SEAL, as on Linux.
+    anon_register(fd, name, (flags & 2) ? 0 : 1);
     return fd;
 }
 
@@ -2380,11 +2500,16 @@ WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 
 // libandroid's ASharedMemory: an anonymous file of `size` bytes to mmap (memfd_create above). Missing,
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
-// setProt only ever takes rights away from later mmaps, which nothing else here could make.
+// setProt takes rights away from the region's mask (AnonRegion above); adding one back is EINVAL.
 WINAPK_GUEST_ABI int g_ASharedMemory_create(const char* name, size_t size) {
-    const int fd = g_memfd_create(name, 0);
+    const int fd = g_memfd_create(name, 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
     if (fd < 0) return -1;
-    if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) return fd;
+    if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) {
+        // Its size is fixed: F_SEAL_GROW | F_SEAL_SHRINK, as libcutils' memfd regions (Android 16) have.
+        // Chrome takes a descriptor for a region only when it is ashmem's device or a memfd so sealed.
+        with_anon_region(fd, [](AnonRegion& r) { r.seals |= 0x4 | 0x2; });
+        return fd;
+    }
     const int e = *guest_errno();
     g_close(fd);
     return *guest_errno() = e, -1;
@@ -2393,7 +2518,13 @@ WINAPK_GUEST_ABI size_t g_ASharedMemory_getSize(int fd) {
     const int64_t size = _filelengthi64(fd);
     return size < 0 ? 0 : static_cast<size_t>(size);  // 0 is its answer for a descriptor that is not one
 }
-WINAPK_GUEST_ABI int g_ASharedMemory_setProt(int, int) { return 0; }
+WINAPK_GUEST_ABI int g_ASharedMemory_setProt(int fd, int prot) {
+    int err = 0;
+    if (!with_anon_region(fd, [&](AnonRegion& r) { err = anon_set_prot(r, prot); })) return 0;
+    if (!err) return 0;
+    *guest_errno() = err;
+    return -1;
+}
 
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimensat", g_utimensat),
