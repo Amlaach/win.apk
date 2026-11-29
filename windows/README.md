@@ -294,7 +294,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-aot-guard-test <scratch dir>` | The translation's crash guard (`host/aot_guard.h`) through the real crash path, each step a child process with `winapk-aot-guard-dll.dll` loaded as its translation: a fault with translated code loaded is counted, a clean run sets the count back, a crash with nothing translated loaded is not counted; after a fault and an `abort()` in a row the next start has translation off and logs the `off for this app` line naming the state file; two crashes on the JIT log `crashes on the JIT too: not the translation` and the next start turns it on for good; another build of the app, or deleting the file, starts over |
 | `winapk-cds-test <scratch dir>` | Class-data sharing's pure parts (`host/cds_util.h`): the patch digest equals `bake_jre.sh`'s recipe on the same files, which `--patch-module` flags a JRE's record lets go (a rebuilt patch and an unbaked module keep theirs), the archive's key and file stamps, the per-launch options, the class list merge, which working files of the archive folder name a process (`leftover_pid`) |
 | `winapk-crash-test` | The crash path of `host/crash_report.cpp`: a child with a guest SIGSEGV handler that declines three times, then the report line with the faulting module and offset, a minidump (`MDMP`) in the logs folder, pruning to the last three |
-| `winapk-bluetooth-test` | The Bluetooth host's pure parts without a radio: SHA-1 against the FIPS vectors, the parameterized WinRT interface ids derived from type signatures against five published ones, UUID and address conversions, advertisement bytes |
+| `winapk-bluetooth-test` | The Bluetooth host's pure parts without a radio: SHA-1 against the FIPS vectors, the parameterized WinRT interface ids derived from type signatures against five published ones, UUID and address conversions, the service classes of SDP records, advertisement bytes |
 | `ScanRecordTest` (`test/java/`) | `ScanRecord`'s advertisement parser and `ScanFilter` against the built jars |
 | `Camera2StillTest` (`test/java/`) | A camera2 still on the virtual camera against the built jars, in `winapk-runtime --java-test` (the JPEG is AOSP's `Bitmap.compress`): JPEG sizes in the stream map, a `TEMPLATE_STILL_CAPTURE` into an `ImageReader(JPEG)` giving a one-plane Image that `javax.imageio` decodes at the reader's size, EXIF orientation and thumbnail, one timestamp across Image and result, callback order, `maxImages`, a still beside a repeating YUV reader, a recorder-only session failing to configure |
 | `CameraOrientationTest` (`test/java/`) | The camera's orientation as apps compute with it, on a plain JVM (`MACAPK_LOG_LEVEL=7`): Scanovate's cheque-scanner angle `(orientation - rotation*90) mod 360` is 0 in a landscape and a portrait window, so are camera1's documented formula and CameraX's `rotationDegrees` at every rotation, back and front; AOSP's `degToTransform`, `getRotationTransform` and GLConsumer's matrix; the virtual camera as a fixed-focus camera without a torch (`setParameters` refusing "auto" and "torch", `autoFocus` answering true, camera2's AF OFF only, minimum focus distance 0, `setTorchMode` throwing); no accelerometer, gyroscope or other sensor in `SensorManager` or the features |
@@ -2537,6 +2537,30 @@ every such change is listed here:
   (`host/bluetooth_util.h` `ScanReassembler`). A host without these natives (the Mac) keeps the old answers: the
   sockets' "no Bluetooth radio", a GATT client that reports the failure, a
   scan that fails.
+- `runtime/java/com/macapk/loader/HostBluetoothClassic.java` and
+  `android/bluetooth/BluetoothClassicService.java` (new), with
+  `BluetoothAdapter.java`, `BluetoothDevice.java` and `HostBluetooth.java`
+  (`canScan`, `denied`): classic discovery, pairing and service UUIDs, from
+  `windows/host/native_bluetooth_classic.cpp`. `startDiscovery` runs five
+  2.56 s inquiries (AOSP's 12.8 s) and broadcasts `DISCOVERY_STARTED`,
+  `ACTION_FOUND` (device, class, name; no RSSI), `ACTION_NAME_CHANGED` and
+  `DISCOVERY_FINISHED`; `createBond` asks Windows' own pairing UI and
+  broadcasts `ACTION_BOND_STATE_CHANGED` (BONDING, then `ACTION_UUID` and
+  BONDED, or NONE with the hidden `EXTRA_UNBOND_REASON`, also when the
+  host's pairing call fails; a device an LE scan found answers false as
+  before: LE pairing is not offered); `removeBond` answers false and unpairs nothing
+  (AOSP 14: a system API needing `BLUETOOTH_PRIVILEGED`; a Windows pairing is
+  the user's, for every program); `getBondState` is live (Windows' paired
+  list read at most once a second); `getUuids` and `fetchUuidsWithSdp` as
+  AOSP's `RemoteDevices` (`ACTION_UUID` at the latest 6 s after the request).
+  A device's name, class and type come from what the service learned, by
+  address, as on AOSP. Permission and location checks as AOSP 14's
+  `AdapterService` for what is new (`startDiscovery`, `createBond`,
+  `fetchUuidsWithSdp`); the queries that answered before (`getBondState`,
+  `getType`, `getBluetoothClass`, `getUuids`, `isDiscovering`,
+  `cancelDiscovery`) answer as before without the permission instead of
+  throwing. A host without the natives (the Mac): no inquiry, pairing
+  fails, no UUIDs.
 - `runtime/java/com/macapk/loader/ActivityHost.java` and
   `MacApkPackageManager.java`: a Custom Tab launch opens in
   `HostBrowserTab` (new, with `HostCustomTabsService`) when the host has a

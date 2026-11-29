@@ -7,7 +7,8 @@
 // IIDs the SDK headers publish (IAsyncOperation<boolean>, IReference<int>,
 // TypedEventHandler<IInspectable, IInspectable>) and the two Geolocator
 // handlers native_location.cpp already uses; the UUID and address
-// conversions both ways; the advertisement bytes a scan result carries, and
+// conversions both ways; the service classes read from SDP records; the
+// advertisement bytes a scan result carries, and
 // an advertisement joined with its scan response before it is reported, as
 // Android's LeScanningReassembler does.
 // Builds on any host: no Windows header is involved.
@@ -168,6 +169,41 @@ int main() {
         check("at most 17 advertisers held", r.held() == bt::ScanReassembler<Report>::kMaximumCacheSize + 1);
         check("the oldest dropped", !r.process({100, rsp, false, true, -70}, false, true) &&
                                         r.process({139, rsp, false, true, -70}, false, true));
+    }
+
+    std::printf("SDP records\n");
+    {
+        auto classes = [](const std::vector<uint8_t>& r) {
+            std::string s;
+            for (const bt::Guid& g : bt::sdp_service_classes(r.data(), r.size())) {
+                s += (s.empty() ? "" : " ") + bt::guid_text(g);
+            }
+            return s;
+        };
+        // A serial port (SPP) record: its handle, ServiceClassIDList {0x1101}, then the protocols
+        // (L2CAP, RFCOMM channel 1), whose UUIDs are not service classes.
+        const std::vector<uint8_t> spp = {0x35, 0x1A, 0x09, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x00, 0x00,
+                                          0x09, 0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x01,
+                                          0x09, 0x00, 0x04, 0x35, 0x0C, 0x35, 0x03, 0x19, 0x01, 0x00,
+                                          0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x01};
+        check("SPP: its class only", classes(spp) == "00001101-0000-1000-8000-00805f9b34fb");
+        // A headset record listing two classes, the second as a 32-bit UUID, with a two-byte length.
+        const std::vector<uint8_t> headset = {0x36, 0x00, 0x0D, 0x09, 0x00, 0x01, 0x35, 0x08,
+                                              0x19, 0x11, 0x08, 0x1A, 0x00, 0x00, 0x12, 0x03};
+        check("two classes, 16- and 32-bit",
+              classes(headset) == "00001108-0000-1000-8000-00805f9b34fb 00001203-0000-1000-8000-00805f9b34fb");
+        // A vendor's 128-bit class, big-endian on the wire.
+        std::vector<uint8_t> vendor = {0x35, 0x16, 0x09, 0x00, 0x01, 0x35, 0x11, 0x1C};
+        const uint8_t id[16] = {0xA8, 0x2E, 0xFA, 0x21, 0xAE, 0x5C, 0x34, 0x56,
+                                0x9B, 0x55, 0xB2, 0x5A, 0x8B, 0x3E, 0xA0, 0x0D};
+        vendor.insert(vendor.end(), id, id + 16);
+        check("128-bit class", classes(vendor) == "a82efa21-ae5c-3456-9b55-b25a8b3ea00d");
+        // Cut inside the class list: the attribute is not read.
+        std::vector<uint8_t> cut(spp.begin(), spp.begin() + 16);
+        cut[1] = 0x0E;
+        check("a record cut short", classes(cut).empty());
+        check("not a sequence", classes({0x19, 0x11, 0x01}).empty());
+        check("empty", classes({}).empty());
     }
 
     std::printf("%s\n", g_failures ? "FAILED" : "OK");
