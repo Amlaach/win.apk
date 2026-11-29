@@ -2609,7 +2609,8 @@ int wmain(int argc, wchar_t** argv) {
     // --system: the broker. One per user session: a second one exits at once.
     if (b.options.system) {
         // One per session and name: a broker published under another name (MACAPK_SYSTEM_NAME, a
-        // test's) is another broker, and must not find this one's lock held.
+        // test's, or an app's child-processes broker: SystemServer.childProcessesName) is another
+        // broker, and must not find this one's lock held, nor hold it.
         const std::wstring system_name = env_var(L"MACAPK_SYSTEM_NAME");
         const std::wstring lock =
             system_name.empty() ? std::wstring(L"Local\\WinApk-system") : L"Local\\WinApk-system-" + system_name;

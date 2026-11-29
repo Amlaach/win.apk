@@ -1090,14 +1090,22 @@ for those alone Win.apk starts real separate processes, as Android does:
   (`ActiveServices.bindService`, `SystemClient.bindsInChildProcess`) goes to
   the system broker, as a bind into another app does. With Google services off
   the app is not attached to the broker; its first child-process bind starts
-  one for child processes alone (`WindowsBroker.start(true)`,
+  one for child processes alone (`WindowsBroker.start`,
   `MACAPK_BROKER_CHILD_PROCESSES=1`) and registers the app's process with it
   (`SystemClient.childLink`): that broker boots no system app, runs no jobs,
   sends no boot broadcasts, binds nothing but the caller's own child-process
   services, and learns a package the registry does not list from the APK file
-  its process runs (an app started from its file). It stops a minute after
+  its process runs (an app started from its file). It has a name of its own,
+  `<the session broker's name>.children.<the app's pid>`
+  (`SystemServer.childProcessesName`, given to it and to the processes it
+  starts as `MACAPK_SYSTEM_NAME`), and so a lock of its own in `runtime_main`
+  (`Local\WinApk-system-<name>`): an app with Google services on looks up the
+  session's broker by its name and never reaches it, the session's broker runs
+  beside it, and the launcher's `broker_running` does not count it. It leaves
+  the session broker's state alone (no account ownership, no job store, no
+  readiness file) and does not serve under the session's name. It stops a minute after
   the app closes, with the processes it started, as the Google-services broker
-  does; with Google services on, the one broker serves both. The broker starts
+  does; with Google services on, the session's broker serves both. The broker starts
   the child as any service host, `winapk-runtime --apk <the app's file>`,
   headless, with `MACAPK_PROCESS_NAME` (the manifest's process name, which
   `Application.getProcessName` reports) and, for an isolated service,
@@ -1124,7 +1132,7 @@ for those alone Win.apk starts real separate processes, as Android does:
 `BinderTransportTest`'s child-process checks test the rule and a
 child-processes broker: an isolated service per instance in a process of its
 own, told its name and record, the privileged one by its process name, nothing
-else bound.
+else bound, and the broker's own name, which the session's name never looks up.
 
 ### Descriptors across processes
 

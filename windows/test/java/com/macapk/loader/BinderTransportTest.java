@@ -130,6 +130,7 @@ public final class BinderTransportTest {
         else if (args[0].equals("childbroker")) rc = childBroker(args);
         else if (args[0].equals("childclient")) rc = childClient(args);
         else if (args[0].equals("childhost")) rc = childHost(args);
+        else if (args[0].equals("childmain")) { SystemServer.main(new String[0]); rc = 3; }
         else rc = 2;
         System.out.flush();
         System.exit(rc);
@@ -1187,13 +1188,36 @@ public final class BinderTransportTest {
         check("...and none in a package without isolated services (its android:process stays in the app's)",
                 !plain.runsInChildProcess("com.example.plain.PrivilegedProcessService0")
                         && !plain.runsInChildProcess("com.example.plain.SandboxedProcessService0"), "");
-        String name = "winapk-test-" + myPid() + "-children";
+        // Its name is its own (SystemClient.childLink: the session broker's name and the app's pid), so
+        // an app that looks up the session's broker (Google services on) never reaches it.
+        String session = "winapk-test-" + myPid() + "-session";
+        String name = SystemServer.childProcessesName(session, myPid());
+        check("a child-processes broker's name is its own, never the session broker's",
+                SystemServer.isChildProcessesName(name) && !name.equals(session)
+                        && !SystemServer.isChildProcessesName(session)
+                        && !SystemServer.isChildProcessesName(SystemServer.DEFAULT_NAME)
+                        && !SystemServer.childProcessesName(SystemServer.DEFAULT_NAME, myPid()).equals(SystemServer.DEFAULT_NAME),
+                name);
+        // Started under the session's name (as the first version did), it does not serve it.
+        ProcessBuilder mp = new ProcessBuilder(self("childmain")).inheritIO();
+        mp.environment().put("MACAPK_BROKER_CHILD_PROCESSES", "1");
+        mp.environment().put("MACAPK_SYSTEM_NAME", session);
+        mp.environment().put("MACAPK_BROKER_APKS", apk.getPath());
+        mp.environment().put("MACAPK_BROKER_READY_FILE", new File(dir, "ready").getPath());
+        Process wrong = mp.start();
+        boolean exited = wrong.waitFor(60, TimeUnit.SECONDS);
+        if (!exited) wrong.destroyForcibly();
+        check("a child-processes broker under the session broker's name exits without serving it",
+                exited && wrong.exitValue() == 0 && MacApkBinderTransport.lookUp(session) == null,
+                exited ? "exit " + wrong.exitValue() : "still running");
         ProcessBuilder bp = new ProcessBuilder(self("childbroker", name, dir.getPath())).inheritIO();
         bp.environment().put("MACAPK_BROKER_CHILD_PROCESSES", "1");
         Process broker = bp.start();
         IBinder sys = waitFor(name);
         check("the child-processes broker is published", sys != null, "");
         if (sys == null) { broker.destroy(); return; }
+        check("...and the session broker's name does not find it",
+                MacApkBinderTransport.lookUp(session) == null, "");
         ProcessBuilder cp = new ProcessBuilder(self("childclient", name, "--apk", apk.getPath())).inheritIO();
         Process client = cp.start();
         boolean done = client.waitFor(180, TimeUnit.SECONDS);

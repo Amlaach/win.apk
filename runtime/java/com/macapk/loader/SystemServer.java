@@ -115,6 +115,11 @@
 // alone (MACAPK_BROKER_CHILD_PROCESSES=1, WindowsBroker.start): it boots no system app, runs no jobs,
 // sends no boot broadcasts, binds nothing but the calling app's own child-process services, and learns
 // a package the registry does not list from the APK its process runs (an app started from its file).
+// It is published under a name of its own (childProcessesName: "<session broker's name>.children.<the
+// app's pid>", its lock in runtime_main follows the name), never the session's: an app with Google
+// services on looks up the session's name and never reaches it, and the session's broker can run
+// beside it. It leaves the session broker's state alone (no account ownership, no job store, no
+// readiness file), and refuses to serve under the session's name.
 // An isolated service gets a process per service record, as AMS gives it one (its process key is
 // "<process>#<class>[:<instance name>]", bindIsolatedService's instance name included); the others one
 // per process name, as every process.
@@ -256,6 +261,23 @@ public final class SystemServer {
     /** MACAPK_BROKER_CHILD_PROCESSES=1: started by an app for its child processes alone, with Google
      *  services off (WindowsBroker.start). See CHILD PROCESSES above. */
     static final boolean CHILD_PROCESSES_ONLY = "1".equals(System.getenv("MACAPK_BROKER_CHILD_PROCESSES"));
+
+    /** What a child-processes broker's name has in it: it is published under a name of its own,
+     *  childProcessesName, never the session's broker's (systemName), so an app with Google services
+     *  on never finds it, and the two run side by side, each under its own lock (runtime_main). */
+    static final String CHILD_PROCESSES_INFIX = ".children.";
+
+    /** The name of the child-processes broker the app process `pid` starts (SystemClient.childLink)
+     *  under the session's broker name `base`: one per app process, and its child processes reach it
+     *  by it (MACAPK_SYSTEM_NAME, as every process this broker starts). */
+    static String childProcessesName(String base, long pid) {
+        return base + CHILD_PROCESSES_INFIX + pid;
+    }
+
+    /** Whether `name` is a child-processes broker's (childProcessesName). */
+    static boolean isChildProcessesName(String name) {
+        return name != null && name.contains(CHILD_PROCESSES_INFIX);
+    }
 
     /** The process KEY a service runs in: an android:isolatedProcess service's own process per service
      *  record (AMS starts a new isolated process for each ServiceRecord; bindIsolatedService's instance
@@ -2019,6 +2041,7 @@ public final class SystemServer {
 
     /** A process died: the jobs it held are the broker's now. */
     private void jobsProcessDied(String pkg, String proc) {
+        if (CHILD_PROCESSES_ONLY) return;   // it holds no jobs (jobReport)
         List<BrokerJobs.Job> held = jobs().processDied(pkg, proc, System.currentTimeMillis(), stopping);
         if (!held.isEmpty()) {
             log("jobs: " + proc + " died holding " + held.size() + " job(s); the system keeps them");
@@ -2031,6 +2054,11 @@ public final class SystemServer {
      *  process is the one the manifest puts its service in, never the caller's word. */
     private void jobReport(Parcel data) {
         String caller = callerPackage(data.readString());
+        if (CHILD_PROCESSES_ONLY) {
+            // No jobs here: the session's broker owns the job store (jobs.bin) and may run beside this one.
+            log("jobs: a report from " + caller + " ignored: this broker serves child processes only");
+            return;
+        }
         data.readString();   // the reporting process: informative only
         int op = data.readInt(), id = data.readInt();
         long value = data.readLong();
@@ -2335,7 +2363,7 @@ public final class SystemServer {
     private boolean stopIdle() {
         log("idle: no open Android app for " + (BrokerIdle.graceMs() / 1000) + "s; stopping Google services");
         stopping = true;
-        readyFile().delete();   // a stopped broker's readiness is nobody's
+        if (!CHILD_PROCESSES_ONLY) readyFile().delete();   // a stopped broker's readiness is nobody's
         List<Process> victims = new ArrayList<>(spawned.values());
         for (Process p : victims) p.destroy();   // SIGTERM, as the runtime's own shutdown expects
         long deadline = System.currentTimeMillis() + 5_000;
@@ -2373,12 +2401,20 @@ public final class SystemServer {
     public static void main(String[] args) throws Exception {
         String name = System.getenv("MACAPK_SYSTEM_NAME");
         if (name != null && !name.isEmpty()) sName = name;
+        if (CHILD_PROCESSES_ONLY && !isChildProcessesName(sName)) {
+            // Under the session's broker name every app would find it and be refused everything.
+            log("a child-processes broker under " + sName + ", the session broker's name: not serving");
+            System.exit(0);
+        }
         // The broker's account service holds the Google account as AccountManagerService
-        // does: it reads the master token (com.macapk.gms.GmsStore), no app does.
-        com.macapk.gms.GmsStore.becomeOwner();
+        // does: it reads the master token (com.macapk.gms.GmsStore), no app does. A
+        // child-processes broker is not the account's owner (the session's broker may run too).
+        if (!CHILD_PROCESSES_ONLY) com.macapk.gms.GmsStore.becomeOwner();
         SystemServer s = new SystemServer();
         String apks = System.getenv("MACAPK_BROKER_APKS");
-        readyFile().delete();   // a previous broker's readiness is not this one's
+        // A previous broker's readiness is not this one's; a child-processes broker boots no system
+        // app and leaves the session broker's readiness alone.
+        if (!CHILD_PROCESSES_ONLY) readyFile().delete();
         MacApkBinderTransport.setThreadPoolSize(16);
         // Win.apk: Binder.getCallingUid() of a caller is its registered
         // package's uid, from the pid the OS reports (osIdentity).

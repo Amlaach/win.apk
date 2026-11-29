@@ -34,8 +34,10 @@
 // services, and the other android:process services of a package that has such: Chromium's renderer,
 // GPU and utility processes) always run in processes of their own, Google services on or off. With
 // them off nothing above is enabled and every other component stays in this process; the first bind
-// of a child-process service starts the broker for child processes alone (WindowsBroker.start(true))
-// and registers this process with it (childLink), and that bind, alone, goes through it.
+// of a child-process service starts the broker for child processes alone (WindowsBroker.start with
+// childBrokerName) and registers this process with it (childLink), and that bind, alone, goes through
+// it. That broker has a name of its own (SystemServer.childProcessesName: the session broker's name and
+// this process's pid), never systemName(): an app looking up the session's broker never finds it.
 package com.macapk.loader;
 
 import android.app.Application;
@@ -141,8 +143,10 @@ public final class SystemClient {
                                 + ", which is not this Win.apk's runtime (another install or build)");
                     }
                     if (sBroker == null && foreign == 0 && enabled() && WinProcesses.available()) {
-                        // A child process of a child-processes broker's app has that broker or none.
-                        WindowsBroker.start("1".equals(System.getenv("MACAPK_BROKER_CHILD_PROCESSES")));
+                        // A child process of a child-processes broker's app has that broker or none:
+                        // its MACAPK_SYSTEM_NAME is that broker's own name (childProcessesName).
+                        boolean childOnly = "1".equals(System.getenv("MACAPK_BROKER_CHILD_PROCESSES"));
+                        WindowsBroker.start(childOnly ? systemName() : null);
                         long deadline = System.currentTimeMillis() + WindowsBroker.START_WAIT_MS;
                         while (sBroker == null && System.currentTimeMillis() < deadline
                                 && WinProcesses.foreignServerOf(systemName()) == 0) {
@@ -337,13 +341,14 @@ public final class SystemClient {
             if (l != null && l.isBinderAlive()) return l;
             Application app = sLocalApp;
             if (app == null || sLocalPkg == null || !WinProcesses.available()) return null;
-            IBinder b = lookUpBroker();
-            if (b == null && WinProcesses.foreignServerOf(systemName()) == 0) {
-                WindowsBroker.start(true);
+            String name = childBrokerName();
+            IBinder b = lookUpBroker(name);
+            if (b == null && WinProcesses.foreignServerOf(name) == 0) {
+                WindowsBroker.start(name);
                 long deadline = System.currentTimeMillis() + WindowsBroker.START_WAIT_MS;
                 while (b == null && System.currentTimeMillis() < deadline) {
                     try { Thread.sleep(250); } catch (InterruptedException e) { break; }
-                    b = lookUpBroker();
+                    b = lookUpBroker(name);
                 }
             }
             if (b == null) {
@@ -357,13 +362,19 @@ public final class SystemClient {
                 return null;
             }
             sChildLink = b;
-            NativeLog.i(TAG, "attached " + sProcess + " to " + systemName() + " for its child processes");
+            NativeLog.i(TAG, "attached " + sProcess + " to " + name + " for its child processes");
             return b;
         }
     }
 
-    private static IBinder lookUpBroker() {
-        try { return MacApkBinderTransport.lookUp(systemName()); } catch (Throwable t) { return null; }
+    /** The name of this process's child-processes broker: its own, scoped to this process
+     *  (SystemServer.childProcessesName), so no other app ever looks it up as the session's broker. */
+    static String childBrokerName() {
+        return SystemServer.childProcessesName(systemName(), ProcessHandle.current().pid());
+    }
+
+    private static IBinder lookUpBroker(String name) {
+        try { return MacApkBinderTransport.lookUp(name); } catch (Throwable t) { return null; }
     }
 
     /** A service host the broker started cannot serve anyone without the broker: it exits (not a crash). */

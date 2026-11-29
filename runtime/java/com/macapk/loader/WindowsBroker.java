@@ -41,16 +41,26 @@ public final class WindowsBroker {
     }
 
     /** Start the broker (never waits for it). Its output goes to
-     *  logs\system.log in the data folder. `childProcessesOnly`: started by an
-     *  app with Google services off, for its child processes alone
-     *  (SystemServer.CHILD_PROCESSES_ONLY). */
-    static void start(boolean childProcessesOnly) {
+     *  logs\system.log in the data folder. `childProcessesName`: null for the
+     *  session's broker (under this process's MACAPK_SYSTEM_NAME, or the default),
+     *  else the name of a broker started by an app with Google services off, for
+     *  its child processes alone (SystemServer.CHILD_PROCESSES_ONLY,
+     *  SystemServer.childProcessesName): it is published, and locked, under that
+     *  name, never the session broker's. */
+    static void start(String childProcessesName) {
         try {
             List<String> cmd = runtimeCommand();
             cmd.add("--system");
             ProcessBuilder pb = new ProcessBuilder(cmd);
-            if (childProcessesOnly) pb.environment().put("MACAPK_BROKER_CHILD_PROCESSES", "1");
-            else pb.environment().remove("MACAPK_BROKER_CHILD_PROCESSES");
+            if (childProcessesName != null) {
+                if (!SystemServer.isChildProcessesName(childProcessesName)) {
+                    throw new IllegalArgumentException(childProcessesName + " is no child-processes broker's name");
+                }
+                pb.environment().put("MACAPK_BROKER_CHILD_PROCESSES", "1");
+                pb.environment().put("MACAPK_SYSTEM_NAME", childProcessesName);
+            } else {
+                pb.environment().remove("MACAPK_BROKER_CHILD_PROCESSES");
+            }
             // The broker gets no app's identity or window from this process.
             for (String k : new String[] { "MACAPK_SERVICE_HOST", "MACAPK_PROCESS_NAME", "MACAPK_SECONDARY_PROCESS",
                     "MACAPK_PROCESS_INSTANCE",
