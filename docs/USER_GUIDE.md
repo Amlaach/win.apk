@@ -705,6 +705,19 @@ printers, TVs, media servers and other devices that announce themselves on
 the local network, and a service the app offers is announced under your PC's
 name (Windows 10 version 1809 or later).
 
+Some apps set up a device by joining the device's own Wi-Fi first: a camera,
+a smart plug, an OBD car dongle, a robot vacuum. When an app asks to, Win.apk
+asks you as a phone does, over the app's window: **Device to use with Wiz**,
+the network's name, and that your PC's Wi-Fi is on the device's network
+instead of yours while the app uses it. **Connect** joins it (nothing is
+saved among your Windows networks); **Cancel**, Enter or Esc does not. The
+app is not asked about again for the same network until it is closed. When
+the app is done with the device, or the device's network goes away, your PC
+goes back to the network it was on. Meanwhile your PC has no internet over
+Wi-Fi (a phone keeps its own; a PC has one Wi-Fi connection), unless a cable
+carries it. Networks that need a user name (802.1X, Enterprise) and WEP
+networks are not joined.
+
 An app's **Print** opens Windows' own Print dialog over the app's window:
 choose the printer, its preferences (paper, orientation, colour, two-sided),
 the number of copies and the pages, and the app's document is printed on that

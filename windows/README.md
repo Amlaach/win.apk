@@ -321,6 +321,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-webview-urls-test` | The app's `file:` URLs on WebView2 (`host/webview_file_urls.h`): `file:///X` (and `file://localhost/X`, `file:/X`) to the file origin `https://winapk-file.example/X` and back (query and fragment kept, host without case, its default port, a share and web URLs left alone, a look-alike host or another port not the origin); a `loadDataWithBaseURL` page's `file:///` references made the origin's where an attribute, a string or `url(` starts, not in its text; a base's request form; origins as a browser writes them (default ports dropped, user info, IPv6); who may read the origin: a `file:` page, the app's data page (`Origin: null`, or its web base), not a web page, a web frame in a `file:` page, nor another origin's CORS request; a `Range` header's one byte range (open end, suffix, cut to the body, 416 past it, the whole body for several ranges or junk) |
 | `winapk-applink-test` | The App Link sign-in window's decision (`host/applink_match.h`): the navigation that returns to the app is the `redirect_uri` without its query, exactly (scheme and host without case, a default port as none); another path, host, port, scheme, a subdomain, userinfo or the address inside a query is not |
 | `winapk-data-protection-test` | DPAPI sealing of secrets at rest (`host/data_protection.h`: the Google account's `tokens.dat`, the broker's `accounts_ce.dat`): a round trip of any bytes; a changed byte never opens as another secret and a changed signature or a truncated blob not at all; a blob sealed without Win.apk's entropy does not open as one, nor one of Win.apk's without it |
+| `winapk-wifi-connect-test` | Joining a Wi-Fi network for an app, with no adapter touched (`host/wifi_profile.h`, `host/wifi_session.h` over a stand-in for Windows' WLAN service): the temporary profile for open, Enhanced Open, WPA2 and WPA3 personal (the SSID in hex and by name, hidden networks, a 64-digit raw key, XML's special characters, an old hotspot's WPA/TKIP as listed); what Windows could not join; the saved network in use remembered and joined again on release, a second join keeping the first's, a failed join going back, a refusal leaving the network alone, the network before not known (Windows' auto-connect picks), another program's temporary network, a drop, a network the user chose meanwhile kept, no adapter. `test/java/android/net/wifi/WifiConnectTest.java` (CI runs it on a plain JVM) drives `requestNetwork` with a `WifiNetworkSpecifier`, a legacy app's `addNetwork`/`enableNetwork` and network suggestions over stand-ins for the host and the dialog |
 | `winapk-host-url-test` | Which URLs the runtime hands to Windows to open (`host/host_url.h`): only the schemes an implicit intent has a host action for (http and https with `//`, mailto, tel, geo, the `ms-settings:` page), in any case; not Windows' other protocol handlers (search-ms, ms-msdt, shell...), an app's own scheme, `file:`, a drive path or share, a malformed scheme or a control character |
 | `winapk-aot-cache-test <scratch dir>` | The arm64 translation's files (`include/winapk/aot_files.h`) in real processes, with `winapk-aot-test-dll.dll` as the translation: a seal against DLLs cut short, emptied, zeroed or changed; eight processes taking, making, putting and loading one cache entry at once (hard links and copies); writers killed at random moments and at each step of a write; broken cache entries deleted and replaced; eviction and replacement while another process has the DLL loaded; the clock (60 days, dates in the future, the size cap); stamps rewritten by four processes while another reads them |
 | `winapk-audio-test <test/audio>` | The WASAPI mixer and the decoders: WAV, Ogg Vorbis, Ogg Opus (libopus) and MP3 (skipped under Wine) |
@@ -2476,6 +2477,21 @@ every such change is listed here:
   (a Hyper-V or VPN adapter as readily), every network was Wi-Fi and no DNS
   server was listed. A host without the native (the Mac) answers "not known"
   and asks its tools as before.
+- `runtime/java/android/net/WifiNetworkRequests.java` (new), `ConnectivityManager.java`, `Network.java`,
+  `NetworkCapabilities.java`, `LinkProperties.java`, `MacAddress.java` (`ALL_ZEROS_ADDRESS`),
+  `android/net/wifi/WifiNetworkSpecifier.java` (AOSP 14's Builder, checks and hidden fields),
+  `WifiNetworkSuggestion.java` (new), `WifiManager.java`, `ScanResult.java` (the bands),
+  `android/os/PatternMatcher.java` (`getPattern()`, its only caller gone), and
+  `com/macapk/loader/WifiConnections.java`, `HostWifiConnection.java` (new): an app joins a Wi-Fi
+  network (a device's setup hotspot). `requestNetwork` with a `WifiNetworkSpecifier` was answered as
+  the default network (onAvailable at once, the PC never on the device's network); now the user is
+  asked (`Win.apk.exe wifi-connect`), the network joined through `windows/host/native_wifi_connect.cpp`
+  and handed to the app as AOSP's local-only network with its own netId, capabilities and link
+  properties, and the PC goes back to its network on unregister or a drop. A legacy app's
+  `addNetwork`/`enableNetwork`/`disconnect`/`removeNetwork` (targetSdk 28 or lower) join the same way,
+  and a current app gets AOSP's -1/false; `addNetworkSuggestions` and the rest of the suggestions API
+  answer as AOSP's and never join. A host without the natives (the Mac) fails every join
+  (`onUnavailable`), as a device without Wi-Fi.
 - `runtime/java/android/net/nsd/NsdManager.java`: the failure every request
   ends in (`FAILURE_INTERNAL_ERROR`; there is no mDNS behind it) reaches the
   listener from an "NsdManager" handler thread after the call returned, as
