@@ -824,6 +824,27 @@ jobs:
           "$JAVA_HOME/bin/javac" -d build/pbe-test windows/test/java/PbeProvidersTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/pbe-test)" PbeProvidersTest
+      - name: Run the POSIX file attributes test
+        run: |
+          # java.nio's "posix" and "unix" views as Android's file system has them (the java.base
+          # overlay's sun/nio/fs/WinApkPosixFileAttributeView.java): the modes the shim's stat
+          # gives, chmod as the read-only attribute, the app's uid as owner, Os.stat agreeing, a
+          # read-only file deleted as unlink(2) does; then zip4j 2.11.5 (react-native-zip-archive
+          # 7.0.2's, issue #228) extracting a zip made on Unix with mode 0644. In winapk-runtime
+          # (--java-test): the overlay as staged.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          mkdir -p build/zip4j
+          curl -fsSL -o build/zip4j/zip4j-2.11.5.jar \
+            https://repo1.maven.org/maven2/net/lingala/zip4j/zip4j/2.11.5/zip4j-2.11.5.jar
+          echo "fee9a941f286166d4a19719d818f20e9f3addb3cbd7291c08b67f0e0ce75a9fd  build/zip4j/zip4j-2.11.5.jar" \
+            | sha256sum -c -
+          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar)" -d build/posix-attrs-test \
+            windows/test/java/PosixFileAttributesTest.java
+          ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/posix-attrs-test);$(cygpath -w build/zip4j/zip4j-2.11.5.jar)" \
+            PosixFileAttributesTest 2>&1 | tee posix-attrs-test.log
+          grep -q "ALL PASSED" posix-attrs-test.log
+          ! grep -q "^\[SKIP\]" posix-attrs-test.log
       - name: Run the AndroidKeyStoreBCWorkaround test
         run: |
           # The second provider AndroidKeyStoreProvider.install() registers, as on a device, which apps

@@ -12,30 +12,52 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.FileTime;
 
 public class Os {
     public Os() {}
 
     /** lstat — stat the *link* itself, not the target. AOSP throws
-     *  ErrnoException on missing. Our impl handles symlinks via
-     *  java.nio.file with NOFOLLOW_LINKS. */
+     *  ErrnoException on missing. */
     public static StructStat lstat(String path) throws ErrnoException {
-        if (path == null) throw new ErrnoException("lstat", OsConstants.ENOENT);
+        return stat("lstat", path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** stat — like lstat, but follows symlinks. */
+    public static StructStat stat(String path) throws ErrnoException {
+        return stat("stat", path);
+    }
+
+    /** Win.apk: the file system's "unix" view (the java.base overlay's
+     *  sun.nio.fs.WinApkPosixFileAttributeView), which gives the mode, owner,
+     *  device and inode the guest shim's stat gives for the same file, so that
+     *  java.nio, Os and native code agree. A JVM without that view (a plain JDK)
+     *  gets the type and java.io's access bits. */
+    private static StructStat stat(String call, String path, LinkOption... options) throws ErrnoException {
+        if (path == null) throw new ErrnoException(call, OsConstants.ENOENT);
         File f = new File(path);
         try {
             Path p = f.toPath();
-            BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             StructStat s = new StructStat();
+            if (p.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                java.util.Map<String, Object> a = Files.readAttributes(p, "unix:*", options);
+                s.st_dev = (Long) a.get("dev");
+                s.st_ino = (Long) a.get("ino");
+                s.st_mode = (Integer) a.get("mode");
+                s.st_nlink = (Integer) a.get("nlink");
+                s.st_uid = (Integer) a.get("uid");
+                s.st_gid = (Integer) a.get("gid");
+                s.st_size = (Long) a.get("size");
+                s.st_blksize = 4096;
+                s.st_blocks = (s.st_size + 511) / 512;
+                // The shim's st_ctime is the CRT's, which on Windows is the creation time ("ctime").
+                times(s, (FileTime) a.get("lastAccessTime"), (FileTime) a.get("lastModifiedTime"),
+                      (FileTime) a.get("ctime"));
+                return s.times();
+            }
+            BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, options);
             s.st_size  = a.size();
-            s.st_mtime = a.lastModifiedTime().toMillis() / 1000L;
-            s.st_ctime = a.creationTime().toMillis() / 1000L;
-            s.st_atime = a.lastAccessTime().toMillis() / 1000L;
-            s.st_mtime_nsec = Math.floorMod(a.lastModifiedTime().toMillis(), 1000L) * 1_000_000L;
-            s.st_ctime_nsec = Math.floorMod(a.creationTime().toMillis(), 1000L) * 1_000_000L;
-            s.st_atime_nsec = Math.floorMod(a.lastAccessTime().toMillis(), 1000L) * 1_000_000L;
-            // Approximate POSIX mode bits: dir=040000, regular=0100000,
-            // symlink=0120000; rwx for owner from java.io.File.
+            times(s, a.lastAccessTime(), a.lastModifiedTime(), a.creationTime());
             if (a.isSymbolicLink())            s.st_mode |= OsConstants.S_IFLNK;
             else if (a.isDirectory())          s.st_mode |= OsConstants.S_IFDIR;
             else if (a.isRegularFile())        s.st_mode |= OsConstants.S_IFREG;
@@ -44,34 +66,20 @@ public class Os {
             if (f.canExecute()) s.st_mode |= 0100;
             return s.times();
         } catch (java.nio.file.NoSuchFileException nse) {
-            throw new ErrnoException("lstat", OsConstants.ENOENT);
+            throw new ErrnoException(call, OsConstants.ENOENT);
         } catch (IOException ioe) {
-            throw new ErrnoException("lstat", OsConstants.EIO);
+            throw new ErrnoException(call, OsConstants.EIO);
         }
     }
 
-    /** stat — like lstat, but follows symlinks. */
-    public static StructStat stat(String path) throws ErrnoException {
-        if (path == null) throw new ErrnoException("stat", OsConstants.ENOENT);
-        File f = new File(path);
-        try {
-            BasicFileAttributes a = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
-            StructStat s = new StructStat();
-            s.st_size  = a.size();
-            s.st_mtime = a.lastModifiedTime().toMillis() / 1000L;
-            s.st_ctime = a.creationTime().toMillis() / 1000L;
-            s.st_atime = a.lastAccessTime().toMillis() / 1000L;
-            s.st_mtime_nsec = Math.floorMod(a.lastModifiedTime().toMillis(), 1000L) * 1_000_000L;
-            s.st_ctime_nsec = Math.floorMod(a.creationTime().toMillis(), 1000L) * 1_000_000L;
-            s.st_atime_nsec = Math.floorMod(a.lastAccessTime().toMillis(), 1000L) * 1_000_000L;
-            if (a.isDirectory())          s.st_mode |= OsConstants.S_IFDIR;
-            else if (a.isRegularFile())   s.st_mode |= OsConstants.S_IFREG;
-            return s.times();
-        } catch (java.nio.file.NoSuchFileException nse) {
-            throw new ErrnoException("stat", OsConstants.ENOENT);
-        } catch (IOException ioe) {
-            throw new ErrnoException("stat", OsConstants.EIO);
-        }
+    /** st_*time and st_*time_nsec, with the milliseconds Windows keeps as nanoseconds. */
+    private static void times(StructStat s, FileTime atime, FileTime mtime, FileTime ctime) {
+        s.st_atime = Math.floorDiv(atime.toMillis(), 1000L);
+        s.st_mtime = Math.floorDiv(mtime.toMillis(), 1000L);
+        s.st_ctime = Math.floorDiv(ctime.toMillis(), 1000L);
+        s.st_atime_nsec = Math.floorMod(atime.toMillis(), 1000L) * 1_000_000L;
+        s.st_mtime_nsec = Math.floorMod(mtime.toMillis(), 1000L) * 1_000_000L;
+        s.st_ctime_nsec = Math.floorMod(ctime.toMillis(), 1000L) * 1_000_000L;
     }
 
     // --- process environment ---------------------------------------------
@@ -230,8 +238,10 @@ public class Os {
         try { return java.net.InetAddress.getLocalHost().getHostName(); }
         catch (Throwable t) { return "localhost"; }
     }
-    public static int getuid() { return 1000; }
-    public static int getgid() { return 1000; }
+    /** The app's uid, as on a device: Os.getuid() is Process.myUid(), and the owner
+     *  and group of its files (stat, java.nio's posix view). */
+    public static int getuid() { return android.os.Process.myUid(); }
+    public static int getgid() { return android.os.Process.myUid(); }
     public static int getpid() { return (int) ProcessHandle.current().pid(); }
     /** AOSP Os.gettid (libcore Linux_gettid -> gettid(2)); android.os.Process.myTid()
      *  is defined as this on Android, so both answer the same id here. Play Store's

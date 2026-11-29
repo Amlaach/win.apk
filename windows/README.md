@@ -39,7 +39,7 @@ this repository.
 | `src/arm64/` | The arm64 engines: interpreter (`arm64_cpu.cpp`, `arm64_simd.cpp`), JIT (`arm64_jit.cpp`, dynarmic), ahead-of-time translator (`arm64_aot.cpp`) and the AAPCS64 bridge (`arm64_guest.cpp`, `arm64_abi.cpp`) |
 | `host/` | `winapk-runtime.exe` (`runtime_main.cpp`), the app window (`win32_window.cpp`), the host natives (`native_*.cpp`, one file per Java class; `host_natives.cpp` binds them), the GL layer (`gl/`), the app-library loading path (`guest_libs.cpp`, `guest_stub.cpp`, `translator_main.cpp`), shared storage (`user_folders.cpp`), java.io's file opens with `FILE_SHARE_DELETE` (`java_io_open.cpp`), class-data sharing (`cds.cpp`, `cds_util.cpp`), `WINAPK_AOSP_GFX`, and AOSP's resources and views on the class path (`aosp_gfx.cpp`, `aosp_gfx_redirect.cpp`) |
 | `launcher/` | `Win.apk.exe`, the app library, the install helper and the permission dialogs (`launcher_main.cpp`, `launcher.rc`, the icon), and its state machines, each a header the unit test drives (`app_runs.h`: an app's run; `installs.h`: an install; `updates.h`: the update check and download) |
-| `java/` | Windows-only Java: `com.winapk.tools.AppInstall` and `AppMeta` (`winapk-tools.jar`), `java_base_patch/` (an overlay for `java.base`), `aosp_gfx/` (the stand-ins in `aosp-graphics.jar`: ART's, Robolectric's, and an `android.icu.text.Bidi` on `java.text.Bidi`), and `winapk-framework.classlist` (the classes of the framework archive, `host/cds.h`) |
+| `java/` | Windows-only Java: `com.winapk.tools.AppInstall` and `AppMeta` (`winapk-tools.jar`), `java_base_patch/` (an overlay for `java.base`: Android paths, `posix`/`unix` file attributes, `ProcessBuilder` for Android programs), `aosp_gfx/` (the stand-ins in `aosp-graphics.jar`: ART's, Robolectric's, and an `android.icu.text.Bidi` on `java.text.Bidi`), and `winapk-framework.classlist` (the classes of the framework archive, `host/cds.h`) |
 | `tools/` | `winapk-elfrun` (the loader test runner), `winapk-jvm-run` (the real-JVM test), `winapk-aot` (`arm64_aot_main.cpp`), and the generators `gen_jni_slots.py`, `gen_gl_stubs.py`, `gen_icon.py` |
 | `scripts/` | `build_java.sh`, `build_aosp_gfx.sh` (AOSP graphics' files; `redirect_decoders.sh`, its HEIF/AVIF step), `fetch_angle.sh`, `fetch_webview2.sh`, `fetch_apkeep.sh` (apkeep for the Google services setup's Download, built from source with cargo; the versions it downloads are `launcher/google_apps.h`'s), `stage_clang.sh`, `stage_runtime.sh`, `bake_jre.sh` (the JRE Win.apk ships), `merge_classlists.py` |
 | `test/` | The unit tests (`*_test.cpp`), the guest test libraries (`guest/`, built with plain clang + lld, no NDK), the Java tests (`java/`), the Wine runners (`run_*_wine.sh`), the compatibility sweep and the screens crawl (`compat/`) |
@@ -342,6 +342,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-jvm-run <jni_guest.so> <classes>` | A real HotSpot JVM loads a guest library through the linker: its `JNI_OnLoad` registers a native through the guest `RegisterNatives`, another native is bound by name through the `NativeMethodBind` hook, both are called from Java and call back through the variadic bridge. Run with the x86_64 and the arm64 build of the library, and again on the staged `android-framework.jar` for libjnigraphics |
 | `test/java/android/net/HostNetworkTest.java` | Run by hand against the built jars (`MACAPK_LOG_LEVEL=7`, no natives): what `ConnectivityManager` makes of the host's default network (`MacApkHostNetwork.fromHost`: the transport for each adapter type, addresses with prefix lengths, DNS servers, no default route, junk in the answer) |
 | `test/java/FrameworkStubsTest.java` | Framework methods that were stubs (`test/apicheck/Completeness.java` lists them) against what Android's do: `AnimatorSet`'s interpolator, `View`'s clip bounds and the drawing cut to them. One check per stub given a body. Like `Camera2StillTest`, it runs in `winapk-runtime --data <scratch> --java-test "<build>\java\android-framework.jar;<classes>" <class>`: the framework's JVM with AOSP's graphics bound (which a plain JVM lacks, the framework having no graphics of its own) and AOSP's resources and views left off, so the framework as compiled brings Win.apk's own back, which these tests exercise |
+| `test/java/PosixFileAttributesTest.java` (CI) | java.nio's `posix` and `unix` views in `winapk-runtime --java-test` (the java.base overlay's `WinApkPosixFileAttributeView`): the default file system and the file's store list them, a file reads 0660 (0440 read-only) and a directory 0771 as the shim's `stat` gives them, `setPosixFilePermissions` and `setAttribute("posix:permissions"/"unix:mode")` set the read-only attribute by owner-write, a create's `posix:permissions` (`Files.createTempFile`'s, a 0444 file still written through its channel), the owner and group the app's uid (`Os.getuid()`, `u0_a<n>`) through `Files.getOwner` too, `Os.stat`'s mode, uid and inode agreeing, a read-only file deleted by `Files.delete` and `File.delete`; then zip4j 2.11.5 (CI fetches it from Maven Central, by SHA-256) extracting a zip whose entries were made on Unix with mode 0644, Sefaria's offline library (#228) |
 | `test/java/PbeProvidersTest.java` (CI) | The password-based crypto an app gets by name, in `winapk-runtime --java-test` (the preference is the host's, set straight after `JNI_CreateJavaVM`, which a plain JVM lacks): `PBEWithMD5AndDES` (Cipher, SecretKeyFactory) and the `PBEWithHmacSHA*` Macs from BC as on Android, with the ciphertexts and MAC AOSP 14's BC gives for 4-, 8- and 16-byte salts and a non-ASCII password; `getParameters()` null after a `PBEWithMD5AndDES` init with a password-only key, as on a device, the JDK's AlgorithmParameters of the name still decrypting, and a key carrying its salt giving it back; a SunJCE key or a `SecretKeySpec` with an 8-byte salt still working; `PBEWithSHA1AndDESede` left on SunJCE with its `getParameters()` round trip; AES, GCM, ChaCha20, HMAC, PBKDF2, SHA and TLS still on the JDK's providers |
 | `test/java/com/macapk/icu/IcuCalendarTest.java` | Run by hand against the built jars: `android.icu.util.Calendar` against the values Android 14's own ICU gives (week data per region, the weekend, the ICU-only fields and limits, set/clear, add/roll, `fieldDifference`, equality, `getInstance`'s class) |
 | `test/java/com/macapk/loader/BrokerPermissionsTest.java` (CI) | The system broker's permission checks (`BrokerPermissions`) on APKs it signs with two keys: a signature permission held by the declarer's signer and not another's (Play services' `c2dm.permission.SEND`: Play services and the Play Store hold it and may send to an app's FCM receiver; another app may not), a normal one held when requested only, one nobody declares held by nobody, the platform's from `framework-res-34.apk` (normal, signature, signature\|privileged, dangerous granted or by a legacy target), the same app always; a provider opened with its read or write permission and AOSP's denial, read and write per operation, path-permissions; URI grants: made by the provider's app, refused when the provider does not allow them or the granter has no access, the one uri only, read not write, passed on, a prefix, ClipData, revoked, gone with the package |
@@ -2375,6 +2376,11 @@ every such change is listed here:
   Windows keeps as nanoseconds (File Manager+ died on `NoSuchFieldError:
   st_mtim`; AOSP's `SharedPreferencesImpl` reads the field itself now, no
   longer through `Compat`). Not Windows-specific.
+- `runtime/java/android/system/Os.java`: `getuid`/`getgid` are `Process.myUid()`,
+  as on a device (they answered 1000, the system uid), and `stat`/`lstat` read
+  the `unix:` view (the java.base overlay's `WinApkPosixFileAttributeView`), so
+  their mode, uid, device and inode are the ones java.nio and the shim's `stat`
+  give.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeJavaProcMirror`,
   `writeProcCmdline`): the `/proc` mirror also writes
   `<android root>/proc/<pid>/cmdline`, the process name (the manifest's, `Boot.processName`: AOSP's
@@ -2867,6 +2873,29 @@ every such change is listed here:
   through `java.io.File` and `java.nio.file.Path`, and maps it to the host file
   it names for every call that reaches Win32 (`host0`, bound in
   `windows/host/java_io_open.cpp`). `file.separator` stays `\`.
+- `windows/java/java_base_patch/sun/nio/fs/WinApkPosixFileAttributeView.java`
+  (new), `WindowsFileSystemProvider.java`, `WindowsFileSystem.java`,
+  `WindowsFileStore.java` (OpenJDK 21u's, with `// Win.apk` changes): the
+  default file system has Android's `posix` and `unix` views, and the `owner`
+  view over them. Code that takes the system for Linux (`os.name`) calls
+  `Files.setPosixFilePermissions`; zip4j does after every entry it extracts and
+  catches only `IOException`, so the JDK's `UnsupportedOperationException` on
+  Windows ended Sefaria's offline-library download (#228; react-native-zip-archive
+  then rejected its promise with a null code and the app died). The modes are the
+  shim's `stat`'s (a directory 0771, a file 0660, 0440 when read-only, a symbolic
+  link 0777); owner-write is the read-only attribute, the only bit Windows keeps,
+  and the rest of a chmod is accepted and not kept, a directory's all of it. The
+  owner and group are the app's uid (`android.os.Process.myUid()`, looked up on the
+  system class loader; 10000 in a JVM without the framework), named `u0_a<n>` as
+  the shim's `getpwuid` names it; a chown to another uid is EPERM. A create's
+  `posix:permissions` (the JDK's `TempFileHelper` passes `rw-------` once
+  `posix` is listed) is taken out of what `WindowsSecurityDescriptor` sees, and
+  without owner-write makes a file the open created read-only. `implDelete`, and
+  `java/io/WinNTFileSystem.java`'s `delete`, clear a read-only file's attribute
+  and delete it, as `unlink(2)` ignores the file's mode. Differences from a
+  phone: group, other and execute bits and set-id are not stored, a
+  directory's mode is not stored, the shim's `unlink` and a move onto a
+  read-only file still fail. `test/java/PosixFileAttributesTest.java` checks it.
 - `windows/host/java_io_open.cpp`, `sqlite_paths.cpp` (new),
   `native_media_video.cpp`: `FileInputStream`/`FileOutputStream`/
   `RandomAccessFile` opens, the replacing rename, the framework's default SQLite
