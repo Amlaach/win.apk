@@ -193,6 +193,11 @@ target_include_directories(winapk-applink-test PRIVATE host)
 add_executable(winapk-webview-urls-test test/webview_file_urls_test.cpp)
 target_include_directories(winapk-webview-urls-test PRIVATE host)
 
+# Universal access from file URLs on WebView2 (host/webview_universal.h): which paused requests of a
+# file: document get the grant, preflights answered here. No window. test/webview_universal_test.cpp.
+add_executable(winapk-webview-universal-test test/webview_universal_test.cpp)
+target_include_directories(winapk-webview-universal-test PRIVATE host)
+
 # DPAPI sealing of the Google account's tokens at rest (host/data_protection.h). No window.
 # test/data_protection_test.cpp.
 add_executable(winapk-data-protection-test test/data_protection_test.cpp)

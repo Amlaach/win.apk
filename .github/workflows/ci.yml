@@ -476,6 +476,8 @@ jobs:
         run: ./build/winapk-applink-test.exe
       - name: Run the WebView file URL test (the file origin both ways, which pages may read it)
         run: ./build/winapk-webview-urls-test.exe
+      - name: Run the WebView universal access test (a file: document's cross-origin requests, as on a device)
+        run: ./build/winapk-webview-universal-test.exe
       - name: Run the data protection test (the Google account's tokens sealed at rest)
         run: ./build/winapk-data-protection-test.exe
       - name: Run the host URL test (which URLs go to Windows' protocol handlers)
