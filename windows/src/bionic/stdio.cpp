@@ -841,6 +841,18 @@ WINAPK_GUEST_ABI int g_fstat(int fd, GuestStat* g) {
 // memfd_create: an anonymous file. A temporary file deleted on close behaves
 // the same for its uses (ftruncate, read/write, mmap of a private copy).
 WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
+    // Linux's flags: MFD_CLOEXEC 1, MFD_ALLOW_SEALING 2, MFD_HUGETLB 4 with its size in bits 26-31,
+    // MFD_NOEXEC_SEAL 8 or MFD_EXEC 0x10 (not both). Anything else is EINVAL, which is how a caller
+    // probes for memfd_create: Chromium's mojo passes ~0 and CHECKs that the call failed
+    // (ChannelLinux::KernelSupportsUpgradeRequirements); created anyway, its renderer ended at start.
+    if ((flags & ~(0x1fu | (0x3fu << 26))) || (flags & 0x18) == 0x18 || ((flags >> 26) && !(flags & 4))) {
+        *guest_errno() = kEINVAL;
+        return -1;
+    }
+    if (!name) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mfd", 0, path)) {
         set_errno_from_win32(GetLastError());
@@ -2618,7 +2630,8 @@ WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
 // setProt takes rights away from the region's mask (AnonRegion above); adding one back is EINVAL.
 WINAPK_GUEST_ABI int g_ASharedMemory_create(const char* name, size_t size) {
-    const int fd = g_memfd_create(name, 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
+    // The name is optional (NDK); libcutils' ashmem_create_region names a nameless memfd "none".
+    const int fd = g_memfd_create(name ? name : "none", 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
     if (fd < 0) return -1;
     if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) {
         // Its size is fixed: F_SEAL_GROW | F_SEAL_SHRINK, as libcutils' memfd regions (Android 16) have.
@@ -2877,6 +2890,29 @@ const ShimSymbol kSymbols[] = {
 
 // The text of /proc/self/maps, for the file java.io opens for it (paths.cpp).
 std::string proc_maps_file_text() { return proc_maps_text(); }
+
+// A region's record travels with its handle (fd_transfer.cpp): the receiver's process has never seen the
+// file, and Chrome's renderer checks the protection of every region the browser sends it
+// (SharedMemoryRegionGetProtectionFlags) before it maps it. prot (int32), seals (int32), the name.
+std::string anon_region_state(int fd) {
+    std::string out;
+    with_anon_region(fd, [&](AnonRegion& r) {
+        const int32_t v[2] = {r.prot, r.seals};
+        out.assign(reinterpret_cast<const char*>(v), sizeof(v));
+        out += r.name;
+    });
+    return out;
+}
+void anon_region_adopt(int fd, const std::string& state) {
+    if (state.size() < 2 * sizeof(int32_t)) return;
+    int32_t v[2];
+    std::memcpy(v, state.data(), sizeof(v));
+    anon_register(fd, nullptr, v[1]);
+    with_anon_region(fd, [&](AnonRegion& r) {
+        r.prot = v[0] & 7;
+        r.name = state.substr(sizeof(v));
+    });
+}
 
 size_t file_write(void* f, const char* data, size_t n) { return std::fwrite(data, 1, n, host_file(f)); }
 int64_t fd_write(int fd, const void* data, size_t n) { return g_write(fd, data, n); }

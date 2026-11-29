@@ -287,6 +287,7 @@ private:
             c.v[i].d[0] = v[0];
             c.v[i].d[1] = v[1];
         }
+        c.x[8] = jit_->GetRegister(8);  // the indirect result register (mallinfo's struct)
         c.x[30] = jit_->GetRegister(30);
         c.sp = jit_->GetSP();
         c.pc = target;

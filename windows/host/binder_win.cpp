@@ -15,10 +15,13 @@
 //   FLAG_ONEWAY           a request with no reply, on the endpoint's one
 //                         oneway connection, so oneway calls arrive in order
 //   linkToDeath           a wait on the endpoint's process handle
-//   a file descriptor     the open file's HANDLE duplicated into the receiving
-//                         process (DuplicateHandle), where it becomes a NEW CRT
-//                         fd (_open_osfhandle), the fd Win.apk's
-//                         ParcelFileDescriptor and NativeOs use
+//   a file descriptor     the guest descriptor's handle duplicated into the
+//                         receiving process (DuplicateHandle), with what the
+//                         Bionic shim keeps for it (winapk/fd_transfer.h: a
+//                         file, a memfd or ASharedMemory region with its
+//                         protection and seals, a socket, a socketpair end),
+//                         where it becomes a NEW descriptor of the same kind,
+//                         the fd Win.apk's ParcelFileDescriptor and NativeOs use
 //   the calling pid       GetNamedPipeClientProcessId: the OS's answer, never
 //                         a value the caller wrote. The calling uid is derived
 //                         from it in Java (MacApkBinderTransport.callingUidFor:
@@ -50,6 +53,7 @@
 
 #include "host_natives.h"
 #include "winapk/binder_wire.h"
+#include "winapk/fd_transfer.h"
 
 #include <atomic>
 #include <cstdint>
@@ -158,6 +162,7 @@ struct WireObject {
     std::wstring endpoint;
     uint32_t id = 0;
     uint64_t handle = 0;
+    std::string fd;  // a descriptor's kind and state (write_fd_transfer), next to its handle
 };
 
 struct Message {
@@ -193,6 +198,7 @@ std::vector<uint8_t> encode(const Message& m) {
             b.insert(b.end(), p, p + o.endpoint.size() * sizeof(wchar_t));
         } else if (o.kind == kKindPfd || o.kind == kKindFd) {
             put(b, o.handle);
+            b.insert(b.end(), o.fd.begin(), o.fd.end());
         }
     }
     const uint32_t len = static_cast<uint32_t>(b.size() - sizeof(uint32_t));
@@ -235,6 +241,10 @@ bool decode(const std::vector<uint8_t>& frame, Message* m) {
             r.left -= n * sizeof(wchar_t);
         } else if (o.kind == kKindPfd || o.kind == kKindFd) {
             if (!r.get(&o.handle)) return false;
+            const uint8_t* start = r.p;
+            winapk::FdTransfer t;
+            if (!winapk::read_fd_transfer(&r.p, &r.left, &t)) return false;
+            o.fd.assign(reinterpret_cast<const char*>(start), static_cast<size_t>(r.p - start));
         } else if (o.kind != kKindNull) {
             return false;
         }
@@ -400,16 +410,19 @@ int32_t incoming_binder(const WireObject& o) {
 }
 
 // Ports and kinds as MacApkBinderTransport reads them, from a decoded message.
-// A handle that arrived becomes a new CRT fd of this process.
+// A descriptor that arrived becomes a new one of this process (fd_import).
 void incoming_objects(const Message& m, std::vector<int32_t>* ports, std::vector<int32_t>* kinds) {
     for (const WireObject& o : m.objects) {
         int32_t port = 0;
         if (o.kind == kKindBinder) {
             port = incoming_binder(o);
         } else if (o.kind == kKindPfd || o.kind == kKindFd) {
-            HANDLE h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(o.handle));
-            port = h ? _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_BINARY) : -1;
-            if (port < 0 && h) CloseHandle(h);
+            winapk::FdTransfer t;
+            const auto* p = reinterpret_cast<const uint8_t*>(o.fd.data());
+            size_t left = o.fd.size();
+            winapk::read_fd_transfer(&p, &left, &t);
+            t.handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(o.handle));
+            port = t.handle ? winapk::fd_import(t) : -1;
         }
         ports->push_back(port);
         kinds->push_back(o.kind);
@@ -417,7 +430,8 @@ void incoming_objects(const Message& m, std::vector<int32_t>* ports, std::vector
 }
 
 // What a message carries for our ports and kinds. File descriptors are
-// duplicated into `target`; `sent` collects them so a failed send can close them.
+// exported (fd_export) and their handles moved into `target`; `sent` collects
+// them so a failed send can close them.
 bool outgoing_objects(const std::vector<int32_t>& ports, const std::vector<int32_t>& kinds, HANDLE target,
                       std::vector<WireObject>* out, std::vector<HANDLE>* sent) {
     for (size_t i = 0; i < ports.size(); ++i) {
@@ -439,14 +453,19 @@ bool outgoing_objects(const std::vector<int32_t>& ports, const std::vector<int32
                 }
             }
         } else if (o.kind == kKindPfd || o.kind == kKindFd) {
-            const HANDLE mine = reinterpret_cast<HANDLE>(_get_osfhandle(ports[i]));
+            winapk::FdTransfer t;
+            if (!target || !winapk::fd_export(ports[i], &t)) {
+                std::fprintf(stderr, "[binder] descriptor %d cannot be sent to another process\n", ports[i]);
+                return false;
+            }
             HANDLE theirs = nullptr;
-            if (mine == INVALID_HANDLE_VALUE || !target ||
-                !DuplicateHandle(GetCurrentProcess(), mine, target, &theirs, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            if (!DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(t.handle), target, &theirs, 0, FALSE,
+                                 DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
                 return false;
             }
             sent->push_back(theirs);
             o.handle = reinterpret_cast<uintptr_t>(theirs);
+            winapk::write_fd_transfer(t, &o.fd);
         } else {
             o.kind = kKindNull;
         }
