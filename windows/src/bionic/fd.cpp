@@ -999,7 +999,14 @@ WINAPK_GUEST_ABI int g_pipe2(int fds[2], int flags) {
 }
 WINAPK_GUEST_ABI int g_pipe(int fds[2]) { return g_pipe2(fds, 0); }
 
+// A flag Linux does not know is EINVAL (EFD_SEMAPHORE 1, EFD_NONBLOCK, EFD_CLOEXEC): that is how a
+// caller probes for eventfd, Chromium's mojo with all bits set (EventFDNotifier::KernelSupported, which
+// CHECKs that the call failed).
 WINAPK_GUEST_ABI int g_eventfd(unsigned initial, int flags) {
+    if (flags & ~(1 | kONonblock | 02000000)) {
+        *guest_errno() = kEINVAL;
+        return -1;
+    }
     auto e = std::make_shared<EventFd>(initial, (flags & 1) != 0);  // EFD_SEMAPHORE
     e->nonblocking = (flags & kONonblock) != 0;
     return fd_install(e);

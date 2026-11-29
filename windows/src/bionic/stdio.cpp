@@ -841,6 +841,18 @@ WINAPK_GUEST_ABI int g_fstat(int fd, GuestStat* g) {
 // memfd_create: an anonymous file. A temporary file deleted on close behaves
 // the same for its uses (ftruncate, read/write, mmap of a private copy).
 WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
+    // Linux's flags: MFD_CLOEXEC 1, MFD_ALLOW_SEALING 2, MFD_HUGETLB 4 with its size in bits 26-31,
+    // MFD_NOEXEC_SEAL 8 or MFD_EXEC 0x10 (not both). Anything else is EINVAL, which is how a caller
+    // probes for memfd_create: Chromium's mojo passes ~0 and CHECKs that the call failed
+    // (ChannelLinux::KernelSupportsUpgradeRequirements); created anyway, its renderer ended at start.
+    if ((flags & ~(0x1fu | (0x3fu << 26))) || (flags & 0x18) == 0x18 || ((flags >> 26) && !(flags & 4))) {
+        *guest_errno() = kEINVAL;
+        return -1;
+    }
+    if (!name) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mfd", 0, path)) {
         set_errno_from_win32(GetLastError());
@@ -2618,7 +2630,8 @@ WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
 // setProt takes rights away from the region's mask (AnonRegion above); adding one back is EINVAL.
 WINAPK_GUEST_ABI int g_ASharedMemory_create(const char* name, size_t size) {
-    const int fd = g_memfd_create(name, 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
+    // The name is optional (NDK); libcutils' ashmem_create_region names a nameless memfd "none".
+    const int fd = g_memfd_create(name ? name : "none", 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
     if (fd < 0) return -1;
     if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) {
         // Its size is fixed: F_SEAL_GROW | F_SEAL_SHRINK, as libcutils' memfd regions (Android 16) have.
