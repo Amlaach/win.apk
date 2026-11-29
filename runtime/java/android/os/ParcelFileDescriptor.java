@@ -427,6 +427,19 @@ public class ParcelFileDescriptor implements Parcelable, java.io.Closeable {
      *  broken by, holds exactly: the returned PFD closes only its own fd. */
     public static ParcelFileDescriptor fromFd(int fd) throws java.io.IOException {
         if (fd < 0) throw new java.io.IOException("Invalid fd " + fd);
+        if (com.macapk.loader.HostAppSupport.windowsHost()) {
+            // Windows has no /dev/fd: dup(2) itself, through the Bionic shim, so that any descriptor
+            // native code holds (a file, a memfd region, a socket, a socketpair end) gives a PFD of
+            // the same kind, which Binder then sends as what it is (winapk/fd_transfer.h). Chromium
+            // hands its child processes their IPC socket this way (ChildProcessLauncherHelperImpl).
+            final int copy = com.macapk.loader.NativeOs.dup(fd);
+            if (copy < 0) throw new java.io.IOException("Unable to dup fd " + fd + ": errno " + -copy);
+            final java.io.FileDescriptor d = com.macapk.loader.NativeOs.wrap(copy);
+            return macapkWrap(d, () -> {
+                com.macapk.loader.NativeOs.closeHandleOf(d);
+                com.macapk.loader.NativeOs.close(copy);
+            }, 0);
+        }
         java.io.File node = new java.io.File("/dev/fd/" + fd);
         try {
             java.io.RandomAccessFile r = new java.io.RandomAccessFile(node, "rw");

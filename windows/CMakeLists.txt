@@ -43,6 +43,7 @@ add_library(winapk_loader STATIC
   src/bionic/cpuinfo.cpp
   src/bionic/fd.cpp
   src/bionic/socket.cpp
+  src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
   src/bionic/setjmp.cpp
@@ -216,6 +217,12 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
 
+# Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
+# profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
+# service. No adapter is touched. test/wifi_connect_test.cpp.
+add_executable(winapk-wifi-connect-test test/wifi_connect_test.cpp)
+target_include_directories(winapk-wifi-connect-test PRIVATE host)
+
 # Where a printed page goes on the printer's paper and the order of pages and copies
 # (host/print_layout.h). No printer. test/print_layout_test.cpp.
 add_executable(winapk-print-layout-test test/print_layout_test.cpp)
@@ -379,6 +386,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
+                              host/native_wifi_connect.cpp
                               host/native_bluetooth_classic.cpp host/native_location.cpp host/machine_load.cpp
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
@@ -459,7 +467,8 @@ if(WINAPK_JNI_INCLUDE)
   add_executable(winapk-binder-test test/binder_test.cpp host/binder_win.cpp host/java_io_open.cpp
                                     host/native_data_protection.cpp)
   target_include_directories(winapk-binder-test PRIVATE host include "${WINAPK_JNI_INCLUDE}" "${WINAPK_JNI_INCLUDE}/win32")
-  target_link_libraries(winapk-binder-test PRIVATE advapi32 bcrypt crypt32)
+  # The Bionic shim too: a descriptor crosses as the shim's own (winapk/fd_transfer.h).
+  target_link_libraries(winapk-binder-test PRIVATE winapk_loader advapi32 bcrypt crypt32)
   target_link_options(winapk-binder-test PRIVATE -static -municode)
 
   # NativeAudio's backend on its own (test/audio_test.cpp).

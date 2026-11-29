@@ -532,6 +532,99 @@ static void test_sockets(void) {
     if (res) freeaddrinfo(res);
 }
 
+// socketpair's ends carry descriptors (SCM_RIGHTS) and keep a SOCK_SEQPACKET pair's message
+// boundaries, as an AF_UNIX pair does on Linux: Chromium's mojo sends its child processes every
+// shared-memory region and channel this way. Here within one process; BinderTransportTest sends an
+// end to another process and the descriptors back over it.
+struct guest_iovec { void* base; size_t len; };
+struct guest_msghdr { void* name; unsigned namelen; struct guest_iovec* iov; size_t iovlen; void* control;
+                      size_t controllen; int flags; };
+struct guest_cmsg_fd { size_t len; int level, type; int fd; int pad; };
+long sendmsg(int, const struct guest_msghdr*, int);
+long recvmsg(int, struct guest_msghdr*, int);
+int ASharedMemory_create(const char*, size_t);
+size_t ASharedMemory_getSize(int);
+int ASharedMemory_setProt(int, int);
+
+static long send_with_fd(int sock, const char* bytes, size_t n, int fd) {
+    struct guest_iovec v = {(void*)bytes, n};
+    struct guest_cmsg_fd c = {sizeof(size_t) + 2 * sizeof(int) + sizeof(int), 1, 1, fd, 0};  // SOL_SOCKET, SCM_RIGHTS
+    struct guest_msghdr m = {0, 0, &v, 1, fd >= 0 ? &c : 0, fd >= 0 ? sizeof c : 0, 0};
+    return sendmsg(sock, &m, 0);
+}
+static long recv_with_fd(int sock, char* buf, size_t n, int* fd) {
+    struct guest_iovec v = {buf, n};
+    struct guest_cmsg_fd c = {0, 0, 0, -1, 0};
+    struct guest_msghdr m = {0, 0, &v, 1, &c, sizeof c, 0};
+    const long r = recvmsg(sock, &m, 0);
+    *fd = r >= 0 && m.controllen >= sizeof(size_t) + 3 * sizeof(int) && c.level == 1 && c.type == 1 ? c.fd : -1;
+    return r;
+}
+
+static void test_socketpair_rights(void) {
+    int sv[2];
+    char b[16] = {0};
+    int got = -1;
+    const int region = ASharedMemory_create("passed", 8192);
+    char* w = region > 2 ? mmap(0, 8192, 3, 1, region, 0) : (char*)-1;
+    if (w != (char*)-1) memcpy(w, "shared bytes", 13);
+    check("SCM_RIGHTS over a socketpair: a read-only ASharedMemory region arrives as a new descriptor",
+          socketpair(1, 1, 0, sv) == 0 && region > 2 && ASharedMemory_setProt(region, 1) == 0 &&
+              send_with_fd(sv[0], "R", 1, region) == 1 && recv_with_fd(sv[1], b, sizeof b, &got) == 1 && b[0] == 'R' &&
+              got > 2 && got != region, 0);
+    char* r = got > 2 ? mmap(0, 8192, 1, 1, got, 0) : (char*)-1;
+    check("...the same region: its size, its protection mask (PROT_READ) and its bytes",
+          got > 2 && ASharedMemory_getSize(got) == 8192 && ioctl(got, 0x7706, 0) == 1 && r != (char*)-1 &&
+              !strcmp(r, "shared bytes"), r != (char*)-1 ? r : 0);
+    if (r != (char*)-1) munmap(r, 8192);
+    if (w != (char*)-1) munmap(w, 8192);
+    if (got > 2) close(got);
+    if (region > 2) close(region);
+
+    // A read takes the descriptors of the first record it reads and stops before the next one that
+    // carries its own; read() closes what it does not take.
+    int p[2];
+    pipe(p);
+    const int file = dup(1);
+    check("a stream read stops before a record that carries descriptors",
+          write(sv[0], "ab", 2) == 2 && send_with_fd(sv[0], "c", 1, file) == 1 && read(sv[1], b, sizeof b) == 2 &&
+              b[0] == 'a' && recv_with_fd(sv[1], b, sizeof b, &got) == 1 && b[0] == 'c' && got > 2, 0);
+    if (got > 2) close(got);
+    // An eventfd can: its counter is shared from then on (fd.cpp, SharedEvent).
+    {
+        const int ev = eventfd(0, 04000);  // EFD_NONBLOCK
+        int arrived = -1;
+        unsigned long long one = 1, got_count = 0;
+        check("an eventfd crosses a socketpair (SCM_RIGHTS) and shares its counter",
+              ev >= 0 && send_with_fd(sv[0], "e", 1, ev) == 1 && recv_with_fd(sv[1], b, sizeof b, &arrived) == 1 &&
+                  arrived >= 0 && write(ev, &one, 8) == 8 && read(arrived, &got_count, 8) == 8 && got_count == 1 &&
+                  read(arrived, &got_count, 8) == -1 && *__errno() == 11, 0);
+        struct pollfd pe = {arrived, 1, 0};
+        write(arrived, &one, 8);
+        check("...and a write to one end makes the other readable for poll", poll(&pe, 1, 1000) == 1 && (pe.revents & 1) &&
+              read(ev, &got_count, 8) == 8 && got_count == 1, 0);
+        if (arrived >= 0) close(arrived);
+        if (ev >= 0) close(ev);
+    }
+    check("a pipe cannot leave the process: sendmsg fails with EBADF and sends nothing",
+          send_with_fd(sv[0], "x", 1, p[0]) == -1 && *__errno() == 9, 0);
+    close(file);
+    close(p[0]);
+    close(p[1]);
+    const int fl = fcntl(sv[1], 3);
+    check("a non-blocking end with nothing to read: EAGAIN",
+          fcntl(sv[1], 4, fl | 04000) == 0 && read(sv[1], b, sizeof b) == -1 && *__errno() == 11, 0);
+    close(sv[0]);
+    check("...and 0 (end of stream) once the other end is closed", read(sv[1], b, sizeof b) == 0, 0);
+    close(sv[1]);
+
+    check("a SOCK_SEQPACKET pair keeps message boundaries",
+          socketpair(1, 5, 0, sv) == 0 && write(sv[0], "xy", 2) == 2 && write(sv[0], "z", 1) == 1 &&
+              read(sv[1], b, sizeof b) == 2 && read(sv[1], b, sizeof b) == 1 && b[0] == 'z', 0);
+    close(sv[0]);
+    close(sv[1]);
+}
+
 // Datagrams, multicast, interface names, and epoll on sockets: what a
 // Flutter or Rust app's discovery and event loop are made of. Loopback only.
 long sendto(int, const void*, size_t, int, const void*, unsigned);
@@ -2417,6 +2510,13 @@ static void test_missing_forms(const char* dir) {
     deadline = in_ms(50);
     check("sem_clockwait takes a posted one", sem_clockwait(&sem, 1, &deadline) == 0, 0);
 
+    // A flag Linux does not know is EINVAL: how a caller probes for the call (Chromium's mojo passes ~0
+    // to both and CHECKs that they failed).
+    check("memfd_create and eventfd refuse flags Linux does not know: EINVAL",
+          memfd_create("", ~0u) == -1 && *__errno() == 22 && eventfd(0, ~0) == -1 && *__errno() == 22, 0);
+    fd = ASharedMemory_create(0, 4096);  // the name is optional
+    check("ASharedMemory_create with no name still makes a region", fd > 2, 0);
+    if (fd > 2) close(fd);
     fd = ASharedMemory_create("region", 8192);
     char* shared = fd > 2 ? mmap(0, 8192, 3, 1, fd, 0) : (char*)-1;  // PROT_READ | PROT_WRITE, MAP_SHARED
     check("ASharedMemory_create gives a region of the size asked, to map",
@@ -2726,6 +2826,7 @@ EXPORT int bionic_test(const char* dir) {
     test_event_fds();
     test_select_short_sets();
     test_sockets();
+    test_socketpair_rights();
     test_network();
     test_looper();
     test_files(dir);

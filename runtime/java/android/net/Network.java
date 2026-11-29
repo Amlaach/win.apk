@@ -28,17 +28,31 @@ public class Network implements android.os.Parcelable {
      *  in their own caches. Stable for the lifetime of this Network. */
     public long getNetworkHandle() { return netId; }
 
-    /** AOSP: bind a socket so its traffic goes via THIS network. Mac.apk has a
-     *  single host network, so binding is a no-op (traffic already goes the one
-     *  way out). cronet's NetworkChangeNotifierAutoDetect only calls this on the
-     *  VPN-filter branch, which our "non-VPN WIFI" capabilities never trigger;
-     *  the no-op exists defensively so that branch can't NoSuchMethodError. */
-    public void bindSocket(java.net.Socket socket) {}
-    public void bindSocket(java.net.DatagramSocket socket) {}
-    /** AOSP also binds a raw FileDescriptor's traffic to this Network.
-     *  Single-host network => no-op, mirroring the Socket/DatagramSocket
-     *  overloads above. */
-    public void bindSocket(java.io.FileDescriptor fd) {}
+    /** The netId, for ConnectivityManager. */
+    int netId() { return netId; }
+
+    /** AOSP: bind a socket so its traffic goes via THIS network. The default
+     *  network is the host's one way out, so binding to it changes nothing
+     *  (cronet's NetworkChangeNotifierAutoDetect calls it on its VPN-filter
+     *  branch). A WifiNetworkSpecifier's network (WifiNetworkRequests) binds
+     *  the socket to the Wi-Fi interface's address, so Windows sends its
+     *  traffic out of that interface; a connected socket is refused, as AOSP
+     *  refuses it. */
+    public void bindSocket(java.net.Socket socket) throws java.io.IOException {
+        java.net.InetAddress local = WifiNetworkRequests.localAddressOf(this);
+        if (local == null) return;
+        if (socket.isConnected()) throw new java.net.SocketException("Socket is connected");
+        if (!socket.isBound()) socket.bind(new java.net.InetSocketAddress(local, 0));
+    }
+    public void bindSocket(java.net.DatagramSocket socket) throws java.io.IOException {
+        java.net.InetAddress local = WifiNetworkRequests.localAddressOf(this);
+        if (local == null) return;
+        if (socket.isConnected()) throw new java.net.SocketException("Socket is connected");
+        if (!socket.isBound()) socket.bind(new java.net.InetSocketAddress(local, 0));
+    }
+    /** AOSP also binds a raw FileDescriptor's traffic to this Network. A
+     *  descriptor has no Java socket to bind here: unchanged. */
+    public void bindSocket(java.io.FileDescriptor fd) throws java.io.IOException {}
 
     /** AOSP Network.openConnection(URL): opens a URLConnection whose traffic
      *  is routed via THIS network (per-network sockets + DNS). Mac.apk models

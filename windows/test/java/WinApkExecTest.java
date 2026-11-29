@@ -40,6 +40,7 @@ public final class WinApkExecTest {
 
         System.setProperty("winapk.app.package", "com.example.app");
         System.setProperty("winapk.app.data", "C:\\data\\com.example.app");
+        System.setProperty("winapk.app.job", "1234:5678");
         Map<String, String> env = new HashMap<>(System.getenv());
         env.put("WINAPK_EXEC_TEST", "set by the app");
         String[] cmd = jdk.internal.util.WinApkExec.command(new String[] {elf.getPath(), "a b", "c"}, env);
@@ -49,6 +50,8 @@ public final class WinApkExecTest {
         int dash = c.indexOf("--");
         check("the mapping and the app's data", c.contains("--android-root") && c.contains("--app")
                 && c.contains("com.example.app"), c);
+        int job = c.indexOf("--app-job");
+        check("the app's process group", job > 0 && job < dash && c.get(job + 1).equals("1234:5678"), c);
         check("only the variable the app changed", c.contains("WINAPK_EXEC_TEST=set by the app")
                 && c.stream().filter("--env"::equals).count() == 1, c);
         check("then the program and the app's argv", dash > 0 && c.get(dash + 1).equals(elf.getPath())
@@ -65,6 +68,8 @@ public final class WinApkExecTest {
         text.delete();
 
         if (args.length > 0) {
+            // No app's job here (the runtime holds one): the program is this test's child as it is.
+            System.clearProperty("winapk.app.job");
             // For real: ProcessBuilder, the Process's streams, waitFor.
             ProcessBuilder pb = new ProcessBuilder(new File(args[0]).getAbsolutePath(), "exit=5", "from java");
             pb.environment().put("WINAPK_EXEC_TEST", "from the builder");

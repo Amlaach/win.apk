@@ -476,12 +476,15 @@ HostFunction host_function(uint64_t fn) {
 // bound to marker addresses (guest_intrinsic) that host_call handles here.
 // The jmp_buf layout is private to the pair; bionic's arm64 jmp_buf has room
 // for 32 words and this uses 22: x19..x30, sp, d8..d15, and a check word.
-// strtold is here too, for its result: a binary128 in all of q0.
+// strtold is here too, for its result: a binary128 in all of q0. And mallinfo, for
+// its: a struct of ten size_t that AAPCS64 returns through the indirect result
+// register x8, where the x86_64 shim takes a hidden first argument (rdi, which
+// the bridge fills from x0).
 
 // The TLSDESC resolver is one too: AArch64's TLSDESC call may change only x0
 // (and lr, flags), where a host call also writes x1 and v0.
 
-enum Intrinsic { kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kIntrinsicCount };
+enum Intrinsic { kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo, kIntrinsicCount };
 const uint8_t g_intrinsics[kIntrinsicCount] = {};
 constexpr uint64_t kJmpBufMagic = 0x77696e61706b6a62ull;  // "winapkjb"
 
@@ -510,6 +513,21 @@ bool run_intrinsic(Cpu& c, uint64_t target) {
             c.v[0] = VReg{};
             c.v[0].d[0] = static_cast<uint64_t>(q[0]);
             c.v[0].d[1] = static_cast<uint64_t>(q[1]);
+            c.pc = c.x[30];
+            break;
+        }
+        case kMallinfo: {
+            // Called as a plain function, the shim wrote its 80 bytes wherever the
+            // caller's x0 happened to point: Chrome's memory metrics (it asks every
+            // few seconds) corrupted the browser's heap, the JVM's among it, and the
+            // app ended at a random place a minute in.
+            struct Mallinfo {
+                uint64_t field[10];
+            };
+            using Fn = Mallinfo(__attribute__((sysv_abi))*)();
+            static const auto fn = reinterpret_cast<Fn>(mini_bionic_resolve("mallinfo"));
+            const Mallinfo m = fn ? fn() : Mallinfo{};
+            if (c.x[8]) std::memcpy(reinterpret_cast<void*>(c.x[8]), &m, sizeof(m));
             c.pc = c.x[30];
             break;
         }
@@ -935,6 +953,7 @@ void* guest_intrinsic(const char* name) {
         {"setjmp", kSetjmp}, {"_setjmp", kSetjmp}, {"sigsetjmp", kSigsetjmp},
         {"longjmp", kLongjmp}, {"_longjmp", kLongjmp}, {"siglongjmp", kLongjmp},
         {"strtold", kStrtold}, {"strtold_l", kStrtold},
+        {"mallinfo", kMallinfo},
         {"__winapk_tlsdesc", kTlsDesc},  // ElfImage's R_AARCH64_TLSDESC, never an import
     };
     for (const auto& n : kNames) {

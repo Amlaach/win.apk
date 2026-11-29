@@ -309,11 +309,12 @@ functions, every one declared with the System V calling convention
 | `printf.cpp` | A printf engine that reads the System V `va_list`; the printf and scanf families; liblog's variadic calls |
 | `pthread.cpp` | Mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress`, over Bionic's struct layouts; cleanup handlers (`pthread_exit` runs the pending ones); semaphores |
 | `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, `fcntl(F_GETFL)` with the access mode the file was opened for (its handle's granted access), directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
-| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback |
+| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback. `socketpair`'s ends carry `SCM_RIGHTS` and keep a `SOCK_SEQPACKET` pair's boundaries ("Descriptors across processes") |
+| `fd_transfer.cpp` | A descriptor as it leaves for another process and arrives there (`winapk/fd_transfer.h`): files and shared-memory regions with their protection and seals, sockets, socketpair ends |
 | `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device; `/proc/self/exe` is `app_process64` to `readlink` and to `open`, and that image's `DT_DEBUG` holds the linker's `r_debug` in memory (`include/winapk/process_image.h`; app packers choose their loader's build by them, DexProtector keys its code by `r_debug.r_brk`); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
 | `looper.cpp` | The NDK's `ALooper` |
 | `misc.cpp` | Clocks and time, `strptime`, `mmap` on `VirtualAlloc` (with `PROT_NONE` as a reservation; a file mapped `MAP_SHARED`, or read-only, is a view of the file (`MapViewOfFile`), also `MAP_FIXED` into an untouched reservation, so writes reach the file and every mapping sees them; a writable private one is a copy); `mprotect`, `munmap` and `madvise(MADV_DONTNEED)` go region by region (`VirtualQuery`), as a range may hold reserved and committed pages of several allocations: opening a reserved page commits it, `PROT_NONE` leaves a reserved one as it is and keeps a committed one's contents, `MADV_DONTNEED` decommits and commits again in a mapping made here, system properties, the guest environment (`setenv`, `putenv`, `clearenv`), `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap` (Gecko's allocator), `sysconf`, `uname`, `getauxval`, `sched_getaffinity` (the process's affinity), `fork`/`vfork` (-1, `ENOSYS`: a Windows process cannot be copied; `process.cpp` starts programs), `random(3)` as Bionic's (NetBSD's) generator, libm (the `long double` rounding functions on binary128), libandroid's `ATrace` (tracing off) |
-| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay) |
+| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay). The programs an app starts are its process group, as on Android, where the activity manager kills an app's process group when its process dies (`ProcessList.killProcessGroup`): a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that the app's process holds (`app_process_group`; the app's process is not in it, so the system broker and the AOT worker it starts outlive it), which every program joins before it runs (`--exec --app-job <pid>:<handle>`, `join_app_process_group`; ProcessBuilder's by `winapk.app.job`) and a program's own programs are born in. A program lives as long as the app, whichever program started it (a helper that starts a daemon and exits leaves the daemon running), and none outlives the app's process however it ends, so none holds the app's files after it; a program whose app has already ended ends at once |
 | `locale.cpp` | The C and C.UTF-8 locales libc++ builds on, UTF-8 conversion, `wctype.h` |
 | `signal.cpp` | Signals delivered to guest handlers: a vectored exception handler maps access violations, illegal instructions, divide errors and breakpoints to SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and calls the handler with Bionic's `siginfo_t` and `ucontext_t` (registers written back, so a handler can fix the fault or redirect `rip`); `SA_SIGINFO`, `SA_ONSTACK` with `sigaltstack`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`; `raise`, `kill`, `tgkill`, `abort` synchronously (`abort()`'s log line carries the message `android_set_abort_message` kept, libc++abi's "terminating due to uncaught exception ..." among them), `pthread_kill` by suspending the target and injecting the call when it is in guest code, else by posting the signal to it and waking the wait it sleeps in (a futex, condition variable, semaphore, `pthread_join`, poll, read, sleep), which then runs the handler and returns `EINTR` or waits on (`SA_RESTART`) as Linux's call would, so a Windows lock the target holds is never under a handler; a handler that declines three times leaves the fault to the crash report. Not delivered: faults in HotSpot or in Windows DLLs, faults in arm64 guest code, handlers in arm64 libraries. POSIX timers do not fire |
 | `setjmp.cpp` | `setjmp` and `longjmp` for guest code |
@@ -525,7 +526,10 @@ the one its sp is on, as Bionic does (Dart, ART and V8 check their sp against
 it); converts AAPCS64 arguments and `va_list`s to System V
 for calls into the shim (a `va_list` by the shim function's address, so a
 function that takes one is never a no-op shared with other names:
-`register_shim_functions` refuses one that is, with a log line); and turns a host call into guest code (a callback)
+`register_shim_functions` refuses one that is, with a log line; a struct
+returned in memory, `mallinfo`'s, through AAPCS64's indirect result register
+x8, where System V takes a hidden first argument: a guest intrinsic writes it
+there); and turns a host call into guest code (a callback)
 into interpretation through an execute-fault handler, since arm64 text is
 never mapped executable. A raw system call (`SVC #0`, or the `syscall()`
 import) carries arm64's numbers, which `arm64_abi.cpp` maps onto the shim:
@@ -725,6 +729,7 @@ how CI boots apps.
 | Connectivity | `ConnectivityManager`, `NetworkCapabilities` and `LinkProperties` answer from the adapter that carries the default route (`HostRadios.defaultNetwork`: `GetBestInterfaceEx` for a public address, then that adapter in `GetAdaptersAddresses`): Ethernet, Wi-Fi, mobile broadband or a tunnel as the transport and the legacy network type, its addresses, DNS servers, MTU and the JDK's name for it; no default route is "no network". Polled every two seconds for `NetworkCallback`. "Validated" means only that there is a default route, and no connection is reported as metered. `NsdManager` (mDNS service discovery) is not implemented: every request reports `FAILURE_INTERNAL_ERROR` to its listener | `native_radios.cpp` |
 | Proxy | Windows' own: the JVM runs with `java.net.useSystemProxies=true`, so java.net's default `ProxySelector` asks WinHTTP per address (a manual proxy with its exceptions, a PAC script, WPAD); an app's own selector or `http.proxyHost` comes first. `ConnectivityManager.getDefaultProxy` reports none | `runtime_main.cpp` (`jvm_options`) |
 | Wi-Fi | `HostRadios` over the Native Wifi API: state, the current connection (SSID, BSSID, RSSI, frequency, link speed), the DHCP configuration from `GetAdaptersAddresses`, scans, and `WlanRegisterNotification` events pumped by one Java thread into the state, connection, signal and scan-results broadcasts. Network names need Windows' location access, as Android needs the location permission | `native_radios.cpp` |
+| Joining a Wi-Fi network for an app | `ConnectivityManager.requestNetwork` with a `WifiNetworkSpecifier` goes to `android.net.WifiNetworkRequests` (the matching network: an exact SSID by name, a pattern in the scans; the `Network` with AOSP's local-only capabilities and the callbacks in AOSP's order), a legacy app's `WifiManager.enableNetwork` likewise; both are served by `com.macapk.loader.WifiConnections` (AOSP's WifiNetworkFactory: one request at a time, the user's approval through `Win.apk.exe wifi-connect`, the launcher's **Device to use with <app>** over the app's window, remembered for the run; the join; the watch for a drop; the way back). `HostWifiConnection` joins through `host/wifi_session.h` over the Native Wifi API: the network in use is remembered, the device's joined with `WlanConnect` on a temporary profile (`host/wifi_profile.h`: nothing saved, `connectionMode` manual, the cipher the network advertises), its outcome and its end from the connection notifications on a client handle of its own; on release, a drop, a failed or timed-out join (and one Windows completes after it timed out) the device's network is left and the saved profile in use before joined again (else Windows' auto-connect picks); a join counts once the interface has an address (DHCP), as Android's onAvailable waits for provisioning. Before every join `host/wifi_guard.h` starts `Win.apk.exe wifi-guard`, a windowless watchdog holding only the app's process handle, which the library's `end_background_work` never ends: once the app's process ends without having given the network back (a crash, a kill), it leaves the device's network the same way, then exits; the app stops it once it has. The dialog gets the SSID as hex (`--ssid-hex`) and shows it quoted and escaped. Windows has one Wi-Fi connection, so unlike a phone's local-only network the whole PC is on the device's network meanwhile; `Network.bindSocket` binds to the interface's address. Tested over stand-ins for Windows' Wi-Fi and the dialog: `winapk-wifi-connect-test`, `WifiConnectTest.java` | `native_wifi_connect.cpp` |
 | Bluetooth | `HostBluetooth`: the paired devices (bluetoothapis), RFCOMM sockets both ways on Winsock `AF_BTH` (the SDP query for the channel, `WSASetService` for a server's record), LE scans on the `BluetoothLEAdvertisementWatcher` and the GATT client (services, reads, writes, notifications through the CCCD, MTU) on the WinRT `Windows.Devices.Bluetooth` APIs through their C ABI, declared in the file. `HostBluetoothClassic`: classic discovery (`startDiscovery`: five 2.56 s inquiries, `BluetoothFindFirstDevice` with `fIssueInquiry`, the devices Windows has not paired reported as `ACTION_FOUND` with name and class, no RSSI; `ACTION_NAME_CHANGED`, `DISCOVERY_STARTED`/`FINISHED`), pairing (`createBond` through Windows' own pairing UI, `BluetoothAuthenticateDeviceEx` with no callback, so the user confirms there; `ACTION_BOND_STATE_CHANGED`, a failure as BOND_NONE with its reason; `removeBond` answers false and never removes a Windows pairing: on AOSP 14 it needs `BLUETOOTH_PRIVILEGED`) and service UUIDs (`getUuids` from the services Windows installed for a paired device, `fetchUuidsWithSdp` by a fresh SDP search, `ACTION_UUID`), kept by `android.bluetooth.BluetoothClassicService`, AOSP's AdapterService/RemoteDevices/BondStateMachine in the app's process. Permissions as AOSP's service: `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN`, location for scan and discovery results unless `neverForLocation`. Not there: `ACTION_PAIRING_REQUEST` (Windows asks), LE advertising and the GATT server, profiles, L2CAP | `native_bluetooth.cpp`, `native_bluetooth_classic.cpp`, `bluetooth_util.h` |
 | Clipboard | Text, HTML, URLs, with the concealed formats for sensitive clips | `native_clipboard.cpp` |
 | File and folder pickers | `IFileOpenDialog` / `IFileSaveDialog` | `native_picker.cpp` |
@@ -896,9 +901,9 @@ the user installed run as apps, as upstream runs them on the Mac:
   pipe, `\\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>`, one thread
   per connection. A binder travels as (endpoint, number) and comes back as the
   same proxy, or as the same local object in its own process; oneway calls go
-  over one connection per peer, in order; a file descriptor is the open file's
-  handle duplicated into the receiver, where it becomes a new CRT fd;
-  `linkToDeath` waits on the peer's process handle.
+  over one connection per peer, in order; a file descriptor travels as what it
+  is, its handle duplicated into the receiver ("Descriptors across processes"
+  below); `linkToDeath` waits on the peer's process handle.
 - **The system broker** (`winapk-runtime --system`, upstream's
   `com.macapk.loader.SystemServer`): binds, starts, providers, broadcasts and
   jobs between apps, the accounts service, per-package uids (`AppUids`). The
@@ -1061,6 +1066,61 @@ tests the transport and the broker's checks across three processes
 package changes with a copy of the test program as `Win.apk.exe` above a
 `bin\` copy: a package added while the broker runs, replaced, removed, and
 the change refused from anyone but the launcher.
+
+### Descriptors across processes
+
+On Linux a descriptor crosses processes two ways, and Android uses both: a
+Binder transaction (`BINDER_TYPE_FD`: a `ParcelFileDescriptor`, also inside a
+Bundle) and a Unix socket's `SCM_RIGHTS`. Chromium uses both to start its
+child processes: `IChildProcessService.setupConnection` hands the child a
+Bundle of descriptors (its mojo channel, a socketpair end; shared-memory
+regions; the APK's `.pak` and snapshot files), and mojo then sends every
+further region and channel over that socketpair as `SCM_RIGHTS`.
+
+- **A Transfer** (`windows/include/winapk/fd_transfer.h`,
+  `src/bionic/fd_transfer.cpp`). A guest descriptor leaves its process as the
+  handle that carries the open object, duplicated within the process, and
+  what the shim keeps for it that no handle carries: a memfd or
+  `ASharedMemory` region's protection mask, seals and name (so the receiver's
+  `ASHMEM_GET_PROT_MASK` and `F_GET_SEALS` answer as the sender's), a socket's
+  `O_NONBLOCK`, a socketpair end's framing and what it had buffered. The
+  receiver makes a new descriptor of the same kind (`fd_import`). A Winsock
+  socket is a handle another process of the user can use once it holds a
+  duplicate, as an inherited one. An eventfd moves its counter into a section
+  both processes map the first time it leaves, and each process holding it
+  has a loopback datagram socket a write sends a byte to, so a wait in another
+  process wakes (Chromium's mojo hands its peer one with each channel it moves
+  to shared memory). Pipes, epoll and timerfds live in one process's memory
+  and cannot leave (`EBADF`, with a line in the log).
+- **Binder** (`binder_win.cpp`) moves the handle into the receiving process
+  and sends the Transfer's state beside it in the frame (`binder_wire.h`).
+- **socketpair** (`socket.cpp`). Winsock has neither socketpair nor descriptor
+  passing, so an end is a loopback TCP connection that carries records:
+  payload length, descriptor count and bytes, each descriptor as its sender's
+  pid, its handle in the sender and its Transfer, then the payload. The
+  receiver takes each handle out of the sender's process
+  (`DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE)`) as the record arrives, so
+  neither side has to know where the other end has gone (over Binder, or
+  itself as `SCM_RIGHTS`). Reads follow Linux's `unix_stream_recvmsg`: a read
+  takes the descriptors of the first record it reads and stops before the next
+  record that carries its own; `read()` closes the descriptors it does not
+  take; a `SOCK_SEQPACKET` or `SOCK_DGRAM` pair reads one record per call.
+  The connection is non-blocking underneath (a blocking call waits in
+  `WSAPoll`); what Winsock does not take at once waits in the end's buffer and
+  is reported written, and a send is at most 256 KiB. A socket made with
+  `socket()` stays Winsock's own, with no ancillary data.
+- **`ParcelFileDescriptor.fromFd`** is `dup(2)` through the shim on Windows
+  (there is no `/dev/fd`), so a PFD of any guest descriptor is the same kind
+  of descriptor and travels as one.
+
+`windows/test/guest/bionic_guest.c` tests the socketpair within one process (a
+region passed with `SCM_RIGHTS` arrives with its bytes and protection, a read
+stops before a record with descriptors, a pipe cannot be sent, a
+`SOCK_SEQPACKET` pair keeps its boundaries, an eventfd sent keeps one counter
+on both ends), `BinderTransportTest` across two
+(a socketpair end sent over Binder reads what was written before it left and
+carries a region back with `SCM_RIGHTS`; a read-only region crosses Binder
+with its protection).
 
 ## An install, step by step
 
