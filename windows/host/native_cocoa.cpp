@@ -861,6 +861,9 @@ void JNICALL Cocoa_setAppData(JNIEnv* env, jclass, jstring package, jstring host
     };
     winapk::set_app_data(text(package).c_str(), text(host_dir).c_str());
 }
+// Boot: the app's uid, android.os.Process.myUid(), for the guest shim's getuid and the owner of
+// the app's files in stat (set_app_uid), as Os.getuid() and java.nio's posix view answer.
+void JNICALL Cocoa_setAppUid(JNIEnv*, jclass, jint uid) { winapk::set_app_uid(static_cast<uint32_t>(uid)); }
 void JNICALL Cocoa_setSharedStorageRoot(JNIEnv*, jclass, jstring) {}
 // java.io.FileReader's hook for a /proc path (Boot installs it): the file Boot
 // wrote for it under <android root>/proc (meminfo, this process's cmdline), as
@@ -1628,6 +1631,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "setNativeLibDir", "(Ljava/lang/String;)V", Cocoa_setNativeLibDir),
     WINAPK_HOST_NATIVE(kCls, "setDataSubdir", "(Ljava/lang/String;)V", Cocoa_setDataSubdir),
     WINAPK_HOST_NATIVE(kCls, "setAppData", "(Ljava/lang/String;Ljava/lang/String;)V", Cocoa_setAppData),
+    WINAPK_HOST_NATIVE(kCls, "setAppUid", "(I)V", Cocoa_setAppUid),
     WINAPK_HOST_NATIVE(kCls, "applyWindowOrientation", "(I)V", Cocoa_applyWindowOrientation),
     WINAPK_HOST_NATIVE(kCls, "applyWindowOrientationFor", "(Ljava/lang/String;III)V", Cocoa_applyWindowOrientationFor),
     WINAPK_HOST_NATIVE(kCls, "restoreUserOrientation", "()V", Cocoa_restoreUserOrientation),
