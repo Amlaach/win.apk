@@ -1105,9 +1105,17 @@ further region and channel over that socketpair as `SCM_RIGHTS`.
   takes the descriptors of the first record it reads and stops before the next
   record that carries its own; `read()` closes the descriptors it does not
   take; a `SOCK_SEQPACKET` or `SOCK_DGRAM` pair reads one record per call.
-  The connection is non-blocking underneath (a blocking call waits in
-  `WSAPoll`); what Winsock does not take at once waits in the end's buffer and
-  is reported written, and a send is at most 256 KiB. A socket made with
+  A stream read with `MSG_WAITALL` waits for the whole request (or the end of
+  the stream, or a record with descriptors). The connection is non-blocking
+  underneath (a blocking call waits in `WSAPoll`). A record is at most
+  256 KiB: a blocking stream send larger than that goes as several records and
+  returns when all of it is queued, as Linux's does; a non-blocking one is a
+  short write. What Winsock does not take at once waits in the end's outbox
+  (one record) and is reported written; one thread of the process (the
+  Flusher) sends it on whatever the guest does next, so `close()` and
+  `shutdown()` return at once and the bytes still arrive, before the end of
+  stream. An end that leaves for another process takes along the records it
+  read and has not delivered, descriptors included. A socket made with
   `socket()` stays Winsock's own, with no ancillary data.
 - **`ParcelFileDescriptor.fromFd`** is `dup(2)` through the shim on Windows
   (there is no `/dev/fd`), so a PFD of any guest descriptor is the same kind
@@ -1117,7 +1125,9 @@ further region and channel over that socketpair as `SCM_RIGHTS`.
 region passed with `SCM_RIGHTS` arrives with its bytes and protection, a read
 stops before a record with descriptors, a pipe cannot be sent, a
 `SOCK_SEQPACKET` pair keeps its boundaries, an eventfd sent keeps one counter
-on both ends), `BinderTransportTest` across two
+on both ends, a blocking 1 MiB write is written whole, `MSG_WAITALL` waits,
+`close()` and `shutdown()` with bytes not yet out return at once and the bytes
+arrive, an end sent on keeps the descriptor it had read), `BinderTransportTest` across two
 (a socketpair end sent over Binder reads what was written before it left and
 carries a region back with `SCM_RIGHTS`; a read-only region crosses Binder
 with its protection).
