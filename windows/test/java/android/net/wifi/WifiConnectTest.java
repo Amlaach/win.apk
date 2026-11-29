@@ -276,6 +276,25 @@ public final class WifiConnectTest {
         check("no restore asked (the host went back itself)", host.count("restore") == 0, host.calls);
 
         reset();
+        host.answer = HostWifiConnection.NO_ADDRESS;  // joined, but the device's DHCP never answered
+        Recorder a = new Recorder();
+        cm.requestNetwork(requestFor(new WifiNetworkSpecifier.Builder().setSsid("Cam").build()), a);
+        check("joined without an address: onUnavailable, never onAvailable (Android's provisioning)",
+                await(a.unavailable) && !a.events.contains("available"), a.events);
+
+        reset();
+        host.answer = HostWifiConnection.TIMED_OUT;
+        Recorder t = new Recorder();
+        cm.requestNetwork(requestFor(new WifiNetworkSpecifier.Builder().setSsid("Slow").build()), t);
+        check("a join that timed out: onUnavailable, never onAvailable", await(t.unavailable)
+                && !t.events.contains("available"), t.events);
+
+        check("the dialog gets the SSID as hex: a quote cannot split the command line",
+                "6122622063".equals(com.macapk.loader.WifiConnections.ssidHex("a\"b c"))
+                && "d7a9".equals(com.macapk.loader.WifiConnections.ssidHex("\u05e9")),
+                com.macapk.loader.WifiConnections.ssidHex("a\"b c"));
+
+        reset();
         WifiEnterpriseConfig eap = new WifiEnterpriseConfig();
         Recorder e = new Recorder();
         cm.requestNetwork(requestFor(new WifiNetworkSpecifier.Builder().setSsid("Corp").setWpa2EnterpriseConfig(eap)

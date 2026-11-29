@@ -4,10 +4,11 @@
 //
 // The network is joined with WlanConnect on a temporary profile (wifi_profile.h): nothing is added to
 // the user's saved networks, and Windows forgets it once it is left. The outcome comes from the
-// connection's notifications on a client handle of this file's own (WlanRegisterNotification keeps one
-// callback per handle; native_radios.cpp's handle carries WifiManager's broadcasts), which also say when
-// the app's network drops. Asking the user first is the Java side's (com.macapk.loader.WifiConnections,
-// the launcher's dialog).
+// connection's notifications (wlan_port_windows.h), which also say when the app's network drops; the
+// join counts once the interface has an address on it (DHCP done), as Android's onAvailable comes once
+// the network is provisioned. Before every join a watchdog (wifi_guard.h, Win.apk.exe wifi-guard)
+// starts waiting on this process, so the PC goes back to its network however the app ends. Asking the
+// user first is the Java side's (com.macapk.loader.WifiConnections, the launcher's dialog).
 //
 // Windows has one connection per Wi-Fi adapter, so unlike a phone's local-only network the whole PC is
 // on the device's network meanwhile: other programs lose the internet over Wi-Fi unless another adapter
@@ -16,46 +17,33 @@
 #include "host_natives.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
-#include <cstring>
+#include <cstdlib>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
-#include <wlanapi.h>
+#include <iphlpapi.h>
+#include <objbase.h>
 
-#include "wifi_session.h"
-#include "wlan_interface.h"
+#include "wifi_guard.h"
+#include "wlan_port_windows.h"
 
 namespace winapk::host {
 
 namespace {
 
-using wifi::Advertised;
-using wifi::Current;
 using wifi::Outcome;
-
-std::wstring wide(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
-
-std::string utf8(const wchar_t* w, size_t len) {
-    if (!len) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(len), &s[0], n, nullptr, nullptr);
-    return s;
-}
 
 std::string utf8(JNIEnv* env, jstring s) {
     if (!s) return {};
     const jchar* c = env->GetStringChars(s, nullptr);
-    std::string out = utf8(reinterpret_cast<const wchar_t*>(c), static_cast<size_t>(env->GetStringLength(s)));
+    std::string out =
+        wifi::wlan_utf8(reinterpret_cast<const wchar_t*>(c), static_cast<size_t>(env->GetStringLength(s)));
     env->ReleaseStringChars(s, c);
     return out;
 }
@@ -71,179 +59,123 @@ bool parse_bssid(const std::string& text, unsigned char out[6]) {
     return true;
 }
 
-// The Native Wifi API as wifi::Session needs it.
-class WindowsWlan final : public wifi::WlanPort {
-public:
-    WindowsWlan() {
-        DWORD version = 0;
-        if (WlanOpenHandle(2, nullptr, &version, &handle_) != ERROR_SUCCESS) {
-            handle_ = nullptr;
-            return;
-        }
-        DWORD previous = 0;
-        if (WlanRegisterNotification(handle_, WLAN_NOTIFICATION_SOURCE_ACM, TRUE, on_notification, this, nullptr,
-                                     &previous) != ERROR_SUCCESS) {
-            std::fprintf(stderr, "[win.apk] Wi-Fi connect: no connection notifications (%lu)\n", GetLastError());
-        }
-    }
+std::wstring guid_text(const GUID& g) {
+    wchar_t buf[64];
+    const int n = StringFromGUID2(g, buf, 64);
+    return n > 0 ? std::wstring(buf) : std::wstring();
+}
 
-    bool has_interface() override {
-        WLAN_INTERFACE_STATE state;
-        return wifi_interface(handle_, &guid_, &state);
+// Whether the adapter `guid` has an address an app can use on the device's network: an IPv4 one from
+// DHCP (or set by hand), not the 169.254 one Windows takes when DHCP failed, or a global IPv6 one.
+bool has_address(const std::wstring& guid) {
+    ULONG size = 16 * 1024;
+    std::vector<unsigned char> buf;
+    ULONG rc = ERROR_BUFFER_OVERFLOW;
+    for (int tries = 0; tries < 3 && rc == ERROR_BUFFER_OVERFLOW; ++tries) {
+        buf.resize(size);
+        rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                  nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &size);
     }
-
-    Current current() override {
-        Current c;
-        WLAN_INTERFACE_STATE state;
-        if (!wifi_interface(handle_, &guid_, &state)) return c;
-        if (state != wlan_interface_state_connected) {
-            c.known = true;
-            return c;
-        }
-        DWORD size = 0;
-        PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
-        if (WlanQueryInterface(handle_, &guid_, wlan_intf_opcode_current_connection, nullptr, &size,
-                               reinterpret_cast<void**>(&conn), nullptr) != ERROR_SUCCESS ||
-            !conn) {
-            return c;  // withheld (no location access): not known
-        }
-        c.known = true;
-        c.connected = conn->isState == wlan_interface_state_connected;
-        c.temporary = conn->wlanConnectionMode == wlan_connection_mode_temporary_profile;
-        c.profile = utf8(conn->strProfileName, wcsnlen(conn->strProfileName, WLAN_MAX_NAME_LENGTH));
-        WlanFreeMemory(conn);
-        return c;
-    }
-
-    Advertised advertised(const std::string& ssid) override {
-        Advertised a;
-        PWLAN_AVAILABLE_NETWORK_LIST nets = nullptr;
-        if (WlanGetAvailableNetworkList(handle_, &guid_, 0, nullptr, &nets) != ERROR_SUCCESS || !nets) return a;
-        for (DWORD i = 0; i < nets->dwNumberOfItems; ++i) {
-            const WLAN_AVAILABLE_NETWORK& n = nets->Network[i];
-            if (n.dot11BssType == dot11_BSS_type_infrastructure && ssid_text(n.dot11Ssid) == ssid) {
-                a = {true, static_cast<int>(n.dot11DefaultAuthAlgorithm), static_cast<int>(n.dot11DefaultCipherAlgorithm)};
-                break;
+    if (rc != NO_ERROR) return false;
+    for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); a; a = a->Next) {
+        std::wstring name;
+        for (const char* c = a->AdapterName; c && *c; ++c) name += static_cast<wchar_t>(*c);
+        if (_wcsicmp(name.c_str(), guid.c_str()) != 0) continue;
+        if (a->OperStatus != IfOperStatusUp) return false;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (u->DadState != IpDadStatePreferred || !u->Address.lpSockaddr) continue;
+            if (u->Address.lpSockaddr->sa_family == AF_INET) {
+                const auto* in = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
+                const auto* b = reinterpret_cast<const unsigned char*>(&in->sin_addr);
+                if (!(b[0] == 169 && b[1] == 254)) return true;
+            } else if (u->Address.lpSockaddr->sa_family == AF_INET6) {
+                const auto* in6 = reinterpret_cast<const sockaddr_in6*>(u->Address.lpSockaddr);
+                const unsigned char* b = in6->sin6_addr.s6_addr;
+                if (!(b[0] == 0xfe && (b[1] & 0xc0) == 0x80)) return true;
             }
         }
-        WlanFreeMemory(nets);
-        return a;
+        return false;
     }
+    return false;
+}
 
-    Outcome connect_temporary(const std::string& xml, const std::string& name, const unsigned char* bssid, bool hidden,
-                              int timeout_ms) override {
-        const std::wstring profile = wide(xml);
-        {
-            std::lock_guard<std::mutex> l(lock_);
-            pending_name_ = wide(name);
-            pending_ = true;
-            succeeded_ = false;
-            ours_ = false;
+// Win.apk.exe, for the watchdog: the launcher above bin\ (runtime_main sets MACAPK_INSTALLHELPER to it).
+std::wstring launcher_path() {
+    wchar_t env[MAX_PATH * 4];
+    const DWORD n = GetEnvironmentVariableW(L"MACAPK_INSTALLHELPER", env, MAX_PATH * 4);
+    if (n > 0 && n < MAX_PATH * 4 && GetFileAttributesW(env) != INVALID_FILE_ATTRIBUTES) return env;
+    wchar_t self[MAX_PATH * 4];
+    const DWORD m = GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
+    std::wstring dir(self, m);
+    for (int up = 0; up < 2; ++up) {
+        const size_t slash = dir.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) break;
+        dir.resize(slash);
+        const std::wstring candidate = dir + L"\\Win.apk.exe";
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+    }
+    return {};
+}
+
+// The port of this process's app: Windows' WLAN service, the address wait and the watchdog.
+class RuntimeWlan final : public wifi::WindowsWlan {
+public:
+    bool wait_address(int timeout_ms) override {
+        const std::wstring guid = guid_text(interface_guid());
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            if (!ours_up()) return false;  // dropped before it was provisioned
+            if (has_address(guid)) return true;
+            if (std::chrono::steady_clock::now() >= end) return false;
+            Sleep(200);
         }
-        // The BSSID filter: one entry (windot11.h's DOT11_BSSID_LIST, NDIS_OBJECT_TYPE_DEFAULT revision 1).
-        DOT11_BSSID_LIST bssids{};
-        bssids.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-        bssids.Header.Revision = DOT11_BSSID_LIST_REVISION_1;
-        bssids.Header.Size = sizeof(bssids);
-        bssids.uNumOfEntries = bssids.uTotalNumOfEntries = 1;
-        if (bssid) std::memcpy(bssids.BSSIDs[0], bssid, 6);
-        WLAN_CONNECTION_PARAMETERS p{};
-        p.wlanConnectionMode = wlan_connection_mode_temporary_profile;
-        p.strProfile = profile.c_str();
-        p.pDesiredBssidList = bssid ? &bssids : nullptr;
-        p.dot11BssType = dot11_BSS_type_infrastructure;
-        p.dwFlags = hidden ? WLAN_CONNECTION_HIDDEN_NETWORK : 0;
-        const DWORD rc = WlanConnect(handle_, &guid_, &p, nullptr);
-        if (rc != ERROR_SUCCESS) {
-            std::fprintf(stderr, "[win.apk] Wi-Fi connect: WlanConnect refused the network (%lu)\n", rc);
-            std::lock_guard<std::mutex> l(lock_);
-            pending_ = false;
-            return Outcome::kRefused;
-        }
-        std::unique_lock<std::mutex> l(lock_);
-        if (!changed_.wait_for(l, std::chrono::milliseconds(timeout_ms), [this] { return !pending_; })) {
-            pending_ = false;
-            return Outcome::kTimedOut;
-        }
-        ours_ = succeeded_;
-        return succeeded_ ? Outcome::kConnected : Outcome::kFailed;
     }
 
-    bool ours_up() override {
-        std::lock_guard<std::mutex> l(lock_);
-        return ours_;
-    }
-
-    bool wait_lost(int timeout_ms) override {
-        std::unique_lock<std::mutex> l(lock_);
-        return changed_.wait_for(l, std::chrono::milliseconds(timeout_ms), [this] { return !ours_; });
-    }
-
-    bool connect_saved(const std::string& name) override {
-        const std::wstring profile = wide(name);
-        WLAN_CONNECTION_PARAMETERS p{};
-        p.wlanConnectionMode = wlan_connection_mode_profile;
-        p.strProfile = profile.c_str();
-        p.dot11BssType = dot11_BSS_type_any;
-        return WlanConnect(handle_, &guid_, &p, nullptr) == ERROR_SUCCESS;
-    }
-
-    bool disconnect() override { return WlanDisconnect(handle_, &guid_, nullptr) == ERROR_SUCCESS; }
-
-private:
-    static void CALLBACK on_notification(PWLAN_NOTIFICATION_DATA data, PVOID context) {
-        static_cast<WindowsWlan*>(context)->notified(data);
-    }
-
-    // The connection's outcome, and its end, for the profile connect_temporary named.
-    void notified(PWLAN_NOTIFICATION_DATA data) {
-        if (data->NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM || !data->pData ||
-            data->dwDataSize < sizeof(WLAN_CONNECTION_NOTIFICATION_DATA)) {
+    void guard(const std::vector<std::string>& names, const std::string& previous) override {
+        wifi::stop_guard(&guard_);
+        const std::wstring exe = launcher_path();
+        if (exe.empty()) {
+            std::fprintf(stderr, "[win.apk] Wi-Fi connect: no Win.apk.exe for the watchdog: should the app end "
+                                 "abruptly, the PC stays on the device's network\n");
             return;
         }
-        const auto* c = static_cast<const WLAN_CONNECTION_NOTIFICATION_DATA*>(data->pData);
-        std::lock_guard<std::mutex> l(lock_);
-        if (pending_name_.empty() || pending_name_ != c->strProfileName) return;
-        switch (data->NotificationCode) {
-        case wlan_notification_acm_connection_complete:
-            if (!pending_) return;
-            pending_ = false;
-            succeeded_ = c->wlanReasonCode == WLAN_REASON_CODE_SUCCESS;
-            break;
-        case wlan_notification_acm_connection_attempt_fail:
-            if (!pending_) return;
-            pending_ = false;
-            succeeded_ = false;
-            break;
-        case wlan_notification_acm_disconnected:
-            ours_ = false;
-            break;
-        default: return;
+        guard_ = wifi::spawn_guard(exe, wifi::guard_tail(guid_text(interface_guid()), names, previous, ours_up()),
+                                   GetCurrentProcess());
+        if (!guard_) {
+            std::fprintf(stderr, "[win.apk] Wi-Fi connect: the watchdog did not start (%lu): should the app end "
+                                 "abruptly, the PC stays on the device's network\n",
+                         GetLastError());
         }
-        changed_.notify_all();
     }
 
-    HANDLE handle_ = nullptr;
-    GUID guid_{};
-    std::mutex lock_;
-    std::condition_variable changed_;
-    std::wstring pending_name_;
-    bool pending_ = false;    // a WlanConnect waits for its outcome
-    bool succeeded_ = false;
-    bool ours_ = false;       // the app's network is up
+    void unguard() override { wifi::stop_guard(&guard_); }
+
+private:
+    HANDLE guard_ = nullptr;
 };
 
 // One session for the process: one app, one Wi-Fi adapter.
 std::mutex g_session_lock;
 
-WindowsWlan& port() {
-    static WindowsWlan p;
+RuntimeWlan& port() {
+    static RuntimeWlan p;
     return p;
 }
 
+void late_connected(const std::string& name);
+
 wifi::Session& session() {
     static wifi::Session s(port());
+    static std::once_flag late;
+    std::call_once(late, [] { port().on_late = late_connected; });
     return s;
+}
+
+// A join that timed out and then succeeded: left again (Session::late_connected), on a thread of its own.
+void late_connected(const std::string& name) {
+    std::lock_guard<std::mutex> l(g_session_lock);
+    session().late_connected(name);
+    std::fprintf(stderr, "[win.apk] Wi-Fi connect: a join that had timed out succeeded late: left again\n");
 }
 
 jint JNICALL Wifi_connect(JNIEnv* env, jclass, jstring ssid, jstring bssid, jint security, jstring passphrase,

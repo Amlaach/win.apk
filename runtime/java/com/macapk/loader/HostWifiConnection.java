@@ -21,7 +21,8 @@ public final class HostWifiConnection {
     public static final int INVALID = 2;      // a network Windows could not join as described
     public static final int REFUSED = 3;      // WlanConnect refused it
     public static final int FAILED = 4;       // the attempt failed: a wrong passphrase, the network not found
-    public static final int TIMED_OUT = 5;
+    public static final int TIMED_OUT = 5;    // also when it succeeds later: the host leaves it again
+    public static final int NO_ADDRESS = 6;   // joined, but no address from the device's DHCP in time: left again
 
     /** Whether the host can join networks at all (it binds the natives). */
     public static boolean available() {

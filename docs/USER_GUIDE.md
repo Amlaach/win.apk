@@ -712,8 +712,11 @@ the network's name, and that your PC's Wi-Fi is on the device's network
 instead of yours while the app uses it. **Connect** joins it (nothing is
 saved among your Windows networks); **Cancel**, Enter or Esc does not. The
 app is not asked about again for the same network until it is closed. When
-the app is done with the device, or the device's network goes away, your PC
-goes back to the network it was on. Meanwhile your PC has no internet over
+the app is done with the device, the device's network goes away, or the app
+closes, stops responding and is ended, or crashes, your PC goes back to the
+network it was on (a small Win.apk process waits for the app for that).
+The app hears that the device is ready only once your PC has an address on
+its network. Meanwhile your PC has no internet over
 Wi-Fi (a phone keeps its own; a PC has one Wi-Fi connection), unless a cable
 carries it. Networks that need a user name (802.1X, Enterprise) and WEP
 networks are not joined.

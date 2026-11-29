@@ -59,7 +59,8 @@
 //   Win.apk.exe uninstall --package <name> --source android [--requestor-label <app>] --json
 //   Win.apk.exe runtime-permission | special-access | app-details ... --source android --json
 //   Win.apk.exe app-not-responding --source android --json
-//   Win.apk.exe wifi-connect --ssid <network> --source android --json
+//   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
+//   Win.apk.exe wifi-guard ...        the watchdog that gives the PC its Wi-Fi back (host/wifi_guard.h)
 //   Win.apk.exe remove-shortcuts     the uninstaller's: the apps' shortcuts (remove_shortcuts_main)
 //
 // The last two are the install helper, upstream's macapk-installhelper: an app
@@ -122,6 +123,8 @@
 #include "store_app.h"
 #include "updates.h"
 #include "../host/window_fit.h"
+#include "../host/wifi_guard.h"
+#include "../host/wlan_port_windows.h"
 #include "../include/winapk/aot_stamp.h"
 #include "../include/winapk/package_events.h"
 
@@ -615,8 +618,9 @@ const wchar_t* tr(const wchar_t* en) {
         // Android's own Hebrew (Settings, iw): network_connection_request_dialog_title, network_connection_connect.
         {L"Device to use with {0}", L"מכשיר לשימוש עם {0}"},
         {L"Connect", L"התחברות"},
-        {L"{0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of your network.",
-         L"{0}\nכל עוד האפליקציה משתמשת במכשיר, המחשב מחובר אליו ב-Wi-Fi במקום לרשת שלך."},
+        {L"Wi-Fi network: {0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of your "
+         L"network.",
+         L"רשת Wi-Fi: {0}\nכל עוד האפליקציה משתמשת במכשיר, המחשב מחובר אליו ב-Wi-Fi במקום לרשת שלך."},
         {L"Starting…", L"מתחיל…"},
         {L"Still starting. The first start can take a minute.", L"עדיין בהפעלה. ההפעלה הראשונה עשויה להימשך כדקה."},
         {L"Stop installing", L"עצירת ההתקנה"},
@@ -11509,7 +11513,7 @@ int helper_main(int argc, wchar_t** argv) {
 //               --perm <p>... [--member <p>...] [--partial <p>...] --json
 //   Win.apk.exe special-access --op <op> --source android --json
 //   Win.apk.exe app-details --source android --level <api> [--group <NAME>=<p>,<p>...] [--op <op>...] --json
-//   Win.apk.exe wifi-connect --ssid <network> --source android --json
+//   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
 //
 // The app asking is the parent process (winapk-runtime.exe, whose --apk names
 // the library file), never an argument. The answer is the user's, in a task
@@ -12878,18 +12882,87 @@ int not_responding() {
 // (also Esc, the caption's close, and no answer in five minutes), 5 no identity. Nothing is recorded: the
 // runtime remembers the approval for the app's run.
 
-int wifi_connect(const std::string& ssid) {
-    if (ssid.empty() || ssid.size() > 32) return usage("--ssid takes the network's name, 1 to 32 bytes");
+// The network's name as the dialog shows it: in quotes, inside an isolate (FSI..PDI) so the right-to-left
+// layout does not move it into the text around it, with what could pass for something else escaped: a
+// quote or a backslash, control characters (a line break would start a line of its own), the direction
+// and invisible format characters, and bytes that are not UTF-8 (an SSID is any 32 bytes).
+std::wstring ssid_for_display(const std::string& bytes) {
+    std::wstring s;
+    auto escape = [&](unsigned cp) {
+        wchar_t b[16];
+        swprintf(b, 16, cp <= 0xff ? L"\\x%02X" : L"\\u%04X", cp);
+        s += b;
+    };
+    for (size_t i = 0; i < bytes.size();) {
+        const unsigned char c = static_cast<unsigned char>(bytes[i]);
+        unsigned cp = 0;
+        size_t len = 0;
+        if (c < 0x80) cp = c, len = 1;
+        else if ((c & 0xe0) == 0xc0) cp = c & 0x1f, len = 2;
+        else if ((c & 0xf0) == 0xe0) cp = c & 0x0f, len = 3;
+        else if ((c & 0xf8) == 0xf0) cp = c & 0x07, len = 4;
+        bool ok = len > 0 && i + len <= bytes.size();
+        for (size_t k = 1; ok && k < len; ++k) {
+            const unsigned char d = static_cast<unsigned char>(bytes[i + k]);
+            if ((d & 0xc0) != 0x80) ok = false;
+            else cp = cp << 6 | (d & 0x3f);
+        }
+        // Overlong forms, surrogates and what is past Unicode are not UTF-8 either.
+        if (ok && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) ||
+                   (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)) {
+            ok = false;
+        }
+        if (!ok) {
+            escape(c);
+            ++i;
+            continue;
+        }
+        i += len;
+        if (cp == '"' || cp == '\\') {
+            s += L'\\';
+            s += static_cast<wchar_t>(cp);
+        } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x00ad || cp == 0x061c ||
+                   (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
+                   (cp >= 0x2060 && cp <= 0x2069) || cp == 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb)) {
+            escape(cp);
+        } else if (cp >= 0x10000) {
+            s += static_cast<wchar_t>(0xd800 + ((cp - 0x10000) >> 10));
+            s += static_cast<wchar_t>(0xdc00 + ((cp - 0x10000) & 0x3ff));
+        } else {
+            s += static_cast<wchar_t>(cp);
+        }
+    }
+    return L"⁨\"" + s + L"\"⁩";
+}
+
+// --ssid-hex: the name's bytes in hex, so no name is ever taken for another argument (a quote in it would
+// split it on the command line, and the dialog would show a network other than the one joined).
+int wifi_connect(const std::string& ssid_hex) {
+    auto digit = [](char ch) {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    std::string ssid;
+    bool hex = ssid_hex.size() % 2 == 0;
+    for (size_t i = 0; hex && i < ssid_hex.size(); i += 2) {
+        const int hi = digit(ssid_hex[i]), lo = digit(ssid_hex[i + 1]);
+        if (hi < 0 || lo < 0) hex = false;
+        else ssid.push_back(static_cast<char>(hi << 4 | lo));
+    }
+    if (!hex || ssid.empty() || ssid.size() > 32)
+        return usage("--ssid-hex takes the network's name as hex, 1 to 32 bytes");
     Caller c;
     std::string why;
     if (!resolve(&c, &why)) return refused(why);
     const int answer = ask(c, fmt(L"Device to use with {0}", {quoted(c.id)}),
-                           fmt(L"{0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of "
-                               L"your network.",
-                               {utf8_to_wide(ssid)}),
+                           fmt(L"Wi-Fi network: {0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it "
+                               L"instead of your network.",
+                               {ssid_for_display(ssid)}),
                            {{kAnswerAllow, tr(L"Connect")}, {kAnswerDeny, tr(L"Cancel")}}, kAnswerDeny);
     const bool connect = answer == kAnswerAllow;
-    emit({{"status", connect ? "allowed" : "denied"}, {"ssid", ssid}});
+    emit({{"status", connect ? "allowed" : "denied"}, {"ssid_hex", ssid_hex}});
     return connect ? 0 : 3;
 }
 
@@ -12951,7 +13024,7 @@ int permission_main(int argc, wchar_t** argv) {
         else if (a == L"--group" && has) groups.push_back(next());
         else if (a == L"--op" && has) ops.push_back(next());
         else if (a == L"--level" && has) level = std::atoi(next().c_str());
-        else if (a == L"--ssid" && has) ssid = next();
+        else if (a == L"--ssid-hex" && has) ssid = next();
         else if (a == L"--auto") automatic = true;
         else if (a == L"--json") {}
         else return appops::usage("unknown argument " + wide_to_utf8(a));
@@ -13121,12 +13194,46 @@ void release_graphics() {
 
 }  // namespace
 
+// ---- wifi-guard ---------------------------------------------------------------------
+//
+// The watchdog of an app that joined a device's Wi-Fi (host/wifi_guard.h): started by the app's runtime
+// before every join, it waits for the app's process to end and then gives the PC its own network back,
+// should the app have ended without doing so (a crash, a kill). The runtime ends it once the network is
+// back. It never outlives the app by more than the moment that takes (at most kGuardSettleMs while a join
+// the app started is still under way). Windowless; wlanapi.dll is loaded only here.
+
+class GuardWlan final : public winapk::host::wifi::WindowsWlan {
+public:
+    bool wait_address(int) override { return false; }
+    void guard(const std::vector<std::string>&, const std::string&) override {}
+    void unguard() override {}
+};
+
+int wifi_guard_main(int argc, wchar_t** argv) {
+    winapk::host::wifi::GuardArgs a;
+    if (!winapk::host::wifi::parse_guard_args(argc, argv, &a)) return 2;
+    static GuardWlan port;  // for the process: its notifications come until the end
+    GUID g{};
+    if (!a.interface_guid.empty() && IIDFromString(a.interface_guid.c_str(), &g) == S_OK) port.use_interface(g);
+    else port.has_interface();
+    port.track(a.names, a.up);
+    return winapk::host::wifi::run_guard(a, port);
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_inst = inst;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     OleInitialize(nullptr);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    // The watchdog of an app on a device's Wi-Fi: nothing of the library's, no window.
+    if (argc >= 2 && wcscmp(argv[1], L"wifi-guard") == 0) {
+        const int code = wifi_guard_main(argc, argv);
+        LocalFree(argv);
+        OleUninitialize();
+        return code;
+    }
 
     // Earlier builds' scheduled task for background updates, should it run before the launcher removed it.
     if (argc >= 2 && wcscmp(argv[1], L"maintenance") == 0) {

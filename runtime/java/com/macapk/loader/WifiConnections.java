@@ -131,7 +131,7 @@ public final class WifiConnections {
 
     private static final Object HOST_LOCK = new Object();
     /** The request whose network the host is on; under HOST_LOCK. */
-    private static Request sActive;
+    private static volatile Request sActive;
     private static final List<Request> LIVE = new ArrayList<>();
     /** The SSIDs the user approved for this app in this run. */
     private static final Set<String> APPROVED = new HashSet<>();
@@ -198,6 +198,7 @@ public final class WifiConnections {
                 return;
             }
             sActive = r;
+            restoreAtExit();
             rc = sBackend.connect(t, (int) Math.max(1, Math.min(sConnectTimeoutMs, remaining(deadline))));
             if (rc != HostWifiConnection.CONNECTED) sActive = null;  // the host went back on its own
         }
@@ -271,6 +272,39 @@ public final class WifiConnections {
         }
     }
 
+    private static boolean sExitHook;
+
+    /** An orderly exit (System.exit, the last activity finished) gives the network back at once; a crash or a
+     *  kill is the host's watchdog's (windows/host/wifi_guard.h), which waits on this process. */
+    private static void restoreAtExit() {
+        if (sExitHook) return;
+        sExitHook = true;
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                if (sActive == null) return;
+                // Not waited for long: a join in progress holds the host's lock, and the watchdog is there.
+                Thread t = new Thread(() -> sBackend.restore(), "wifi-restore-now");
+                t.setDaemon(true);
+                t.start();
+                try {
+                    t.join(2000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "wifi-restore"));
+        } catch (IllegalStateException alreadyExiting) {
+            // the watchdog covers it
+        }
+    }
+
+    /** The SSID's UTF-8 bytes in hex, as the launcher's dialog takes it (--ssid-hex): a name with a quote or
+     *  a space would otherwise split on Windows' command line, and the dialog show another network. */
+    public static String ssidHex(String ssid) {
+        StringBuilder b = new StringBuilder();
+        for (byte x : ssid.getBytes(java.nio.charset.StandardCharsets.UTF_8)) b.append(String.format("%02x", x & 0xff));
+        return b.toString();
+    }
+
     /** The callback a request that ends without the app's word gets: onLost once up, else onUnavailable. */
     private static void end(Request r, boolean wasUp) {
         if (r.released) return;
@@ -310,6 +344,7 @@ public final class WifiConnections {
             case HostWifiConnection.REFUSED: return "refused by the host";
             case HostWifiConnection.FAILED: return "the attempt failed (a wrong passphrase, or out of range)";
             case HostWifiConnection.TIMED_OUT: return "no answer in time";
+            case HostWifiConnection.NO_ADDRESS: return "joined, but the device's network gave no address in time";
             default: return "outcome " + rc;
         }
     }
@@ -411,7 +446,7 @@ public final class WifiConnections {
             }
             Process p = null;
             try {
-                p = new ProcessBuilder(helper.getAbsolutePath(), "wifi-connect", "--ssid", ssid, "--source",
+                p = new ProcessBuilder(helper.getAbsolutePath(), "wifi-connect", "--ssid-hex", ssidHex(ssid), "--source",
                         "android", "--json").redirectErrorStream(true)
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
                 long deadline = System.currentTimeMillis() + timeoutMs;
