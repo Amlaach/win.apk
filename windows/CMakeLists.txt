@@ -43,6 +43,7 @@ add_library(winapk_loader STATIC
   src/bionic/cpuinfo.cpp
   src/bionic/fd.cpp
   src/bionic/socket.cpp
+  src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
   src/bionic/setjmp.cpp
@@ -454,7 +455,8 @@ if(WINAPK_JNI_INCLUDE)
   add_executable(winapk-binder-test test/binder_test.cpp host/binder_win.cpp host/java_io_open.cpp
                                     host/native_data_protection.cpp)
   target_include_directories(winapk-binder-test PRIVATE host include "${WINAPK_JNI_INCLUDE}" "${WINAPK_JNI_INCLUDE}/win32")
-  target_link_libraries(winapk-binder-test PRIVATE advapi32 bcrypt crypt32)
+  # The Bionic shim too: a descriptor crosses as the shim's own (winapk/fd_transfer.h).
+  target_link_libraries(winapk-binder-test PRIVATE winapk_loader advapi32 bcrypt crypt32)
   target_link_options(winapk-binder-test PRIVATE -static -municode)
 
   # NativeAudio's backend on its own (test/audio_test.cpp).

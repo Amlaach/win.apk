@@ -303,7 +303,8 @@ functions, every one declared with the System V calling convention
 | `printf.cpp` | A printf engine that reads the System V `va_list`; the printf and scanf families; liblog's variadic calls |
 | `pthread.cpp` | Mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress`, over Bionic's struct layouts; cleanup handlers (`pthread_exit` runs the pending ones); semaphores |
 | `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, `fcntl(F_GETFL)` with the access mode the file was opened for (its handle's granted access), directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
-| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback |
+| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback. `socketpair`'s ends carry `SCM_RIGHTS` and keep a `SOCK_SEQPACKET` pair's boundaries ("Descriptors across processes") |
+| `fd_transfer.cpp` | A descriptor as it leaves for another process and arrives there (`winapk/fd_transfer.h`): files and shared-memory regions with their protection and seals, sockets, socketpair ends |
 | `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device; `/proc/self/exe` is `app_process64` to `readlink` and to `open`, and that image's `DT_DEBUG` holds the linker's `r_debug` in memory (`include/winapk/process_image.h`; app packers choose their loader's build by them, DexProtector keys its code by `r_debug.r_brk`); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
 | `looper.cpp` | The NDK's `ALooper` |
 | `misc.cpp` | Clocks and time, `strptime`, `mmap` on `VirtualAlloc` (with `PROT_NONE` as a reservation; a file mapped `MAP_SHARED`, or read-only, is a view of the file (`MapViewOfFile`), also `MAP_FIXED` into an untouched reservation, so writes reach the file and every mapping sees them; a writable private one is a copy); `mprotect`, `munmap` and `madvise(MADV_DONTNEED)` go region by region (`VirtualQuery`), as a range may hold reserved and committed pages of several allocations: opening a reserved page commits it, `PROT_NONE` leaves a reserved one as it is and keeps a committed one's contents, `MADV_DONTNEED` decommits and commits again in a mapping made here, system properties, the guest environment (`setenv`, `putenv`, `clearenv`), `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap` (Gecko's allocator), `sysconf`, `uname`, `getauxval`, `sched_getaffinity` (the process's affinity), `fork`/`vfork` (-1, `ENOSYS`: a Windows process cannot be copied; `process.cpp` starts programs), `random(3)` as Bionic's (NetBSD's) generator, libm (the `long double` rounding functions on binary128), libandroid's `ATrace` (tracing off) |
@@ -890,9 +891,9 @@ the user installed run as apps, as upstream runs them on the Mac:
   pipe, `\\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>`, one thread
   per connection. A binder travels as (endpoint, number) and comes back as the
   same proxy, or as the same local object in its own process; oneway calls go
-  over one connection per peer, in order; a file descriptor is the open file's
-  handle duplicated into the receiver, where it becomes a new CRT fd;
-  `linkToDeath` waits on the peer's process handle.
+  over one connection per peer, in order; a file descriptor travels as what it
+  is, its handle duplicated into the receiver ("Descriptors across processes"
+  below); `linkToDeath` waits on the peer's process handle.
 - **The system broker** (`winapk-runtime --system`, upstream's
   `com.macapk.loader.SystemServer`): binds, starts, providers, broadcasts and
   jobs between apps, the accounts service, per-package uids (`AppUids`). The
@@ -1055,6 +1056,61 @@ tests the transport and the broker's checks across three processes
 package changes with a copy of the test program as `Win.apk.exe` above a
 `bin\` copy: a package added while the broker runs, replaced, removed, and
 the change refused from anyone but the launcher.
+
+### Descriptors across processes
+
+On Linux a descriptor crosses processes two ways, and Android uses both: a
+Binder transaction (`BINDER_TYPE_FD`: a `ParcelFileDescriptor`, also inside a
+Bundle) and a Unix socket's `SCM_RIGHTS`. Chromium uses both to start its
+child processes: `IChildProcessService.setupConnection` hands the child a
+Bundle of descriptors (its mojo channel, a socketpair end; shared-memory
+regions; the APK's `.pak` and snapshot files), and mojo then sends every
+further region and channel over that socketpair as `SCM_RIGHTS`.
+
+- **A Transfer** (`windows/include/winapk/fd_transfer.h`,
+  `src/bionic/fd_transfer.cpp`). A guest descriptor leaves its process as the
+  handle that carries the open object, duplicated within the process, and
+  what the shim keeps for it that no handle carries: a memfd or
+  `ASharedMemory` region's protection mask, seals and name (so the receiver's
+  `ASHMEM_GET_PROT_MASK` and `F_GET_SEALS` answer as the sender's), a socket's
+  `O_NONBLOCK`, a socketpair end's framing and what it had buffered. The
+  receiver makes a new descriptor of the same kind (`fd_import`). A Winsock
+  socket is a handle another process of the user can use once it holds a
+  duplicate, as an inherited one. An eventfd moves its counter into a section
+  both processes map the first time it leaves, and each process holding it
+  has a loopback datagram socket a write sends a byte to, so a wait in another
+  process wakes (Chromium's mojo hands its peer one with each channel it moves
+  to shared memory). Pipes, epoll and timerfds live in one process's memory
+  and cannot leave (`EBADF`, with a line in the log).
+- **Binder** (`binder_win.cpp`) moves the handle into the receiving process
+  and sends the Transfer's state beside it in the frame (`binder_wire.h`).
+- **socketpair** (`socket.cpp`). Winsock has neither socketpair nor descriptor
+  passing, so an end is a loopback TCP connection that carries records:
+  payload length, descriptor count and bytes, each descriptor as its sender's
+  pid, its handle in the sender and its Transfer, then the payload. The
+  receiver takes each handle out of the sender's process
+  (`DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE)`) as the record arrives, so
+  neither side has to know where the other end has gone (over Binder, or
+  itself as `SCM_RIGHTS`). Reads follow Linux's `unix_stream_recvmsg`: a read
+  takes the descriptors of the first record it reads and stops before the next
+  record that carries its own; `read()` closes the descriptors it does not
+  take; a `SOCK_SEQPACKET` or `SOCK_DGRAM` pair reads one record per call.
+  The connection is non-blocking underneath (a blocking call waits in
+  `WSAPoll`); what Winsock does not take at once waits in the end's buffer and
+  is reported written, and a send is at most 256 KiB. A socket made with
+  `socket()` stays Winsock's own, with no ancillary data.
+- **`ParcelFileDescriptor.fromFd`** is `dup(2)` through the shim on Windows
+  (there is no `/dev/fd`), so a PFD of any guest descriptor is the same kind
+  of descriptor and travels as one.
+
+`windows/test/guest/bionic_guest.c` tests the socketpair within one process (a
+region passed with `SCM_RIGHTS` arrives with its bytes and protection, a read
+stops before a record with descriptors, a pipe cannot be sent, a
+`SOCK_SEQPACKET` pair keeps its boundaries, an eventfd sent keeps one counter
+on both ends), `BinderTransportTest` across two
+(a socketpair end sent over Binder reads what was written before it left and
+carries a region back with `SCM_RIGHTS`; a read-only region crosses Binder
+with its protection).
 
 ## An install, step by step
 

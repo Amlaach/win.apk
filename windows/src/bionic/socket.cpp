@@ -18,6 +18,7 @@
 // Windows has a size_t, which reads the same.
 
 #include "bionic_internal.h"
+#include "winapk/fd_transfer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -36,6 +38,7 @@
 #include <afunix.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <io.h>
 
 namespace winapk::bionic {
 
@@ -118,16 +121,105 @@ void to_guest(const sockaddr_storage& addr, int len, void* guest, uint32_t* gues
     *guest_len = static_cast<uint32_t>(len);
 }
 
+// struct msghdr / iovec (x86_64): name, namelen (u32), iov, iovlen (size_t),
+// control, controllen (size_t), flags.
+struct GuestIovec {
+    void* base;
+    size_t len;
+};
+struct GuestMsghdr {
+    void* name;
+    uint32_t namelen;
+    GuestIovec* iov;
+    size_t iovlen;
+    void* control;
+    size_t controllen;
+    int flags;
+};
+
+// ---- socketpair's framing ------------------------------------------------------------------
+// Winsock has no socketpair and no AF_UNIX descriptor passing, and Android code passes descriptors over
+// a socketpair all the time: Chromium's mojo sends every shared-memory region, file and new channel to
+// its child processes as SCM_RIGHTS on the socketpair it started them with. So a socketpair end is a
+// loopback TCP connection that carries records instead of a byte stream:
+//
+//   uint32 payload length, uint32 descriptor count, uint32 descriptor bytes,
+//   then each descriptor: uint32 sender pid, uint64 handle (the sender's), its Transfer (fd_transfer.h),
+//   then the payload.
+//
+// The receiver takes each handle out of the sender's process (DuplicateHandle with
+// DUPLICATE_CLOSE_SOURCE) and makes it a descriptor of its own (fd_import) as the record arrives, so the
+// sender never waits and neither side has to know where the other end is now: an end that went to
+// another process (over Binder, or itself as SCM_RIGHTS) keeps working. Reads follow Linux's
+// unix_stream_recvmsg: a read takes the descriptors of the first record it reads from and does not run
+// on into a record that carries descriptors of its own; read() and recv() close the descriptors they do
+// not take. SOCK_SEQPACKET and SOCK_DGRAM pairs read one record per call (MSG_TRUNC past the buffer).
+// The connection itself is non-blocking underneath; a blocking guest call waits in WSAPoll. A record is
+// at most kMaxRecord bytes of payload (a longer send is a short write, as on a non-blocking socket), and
+// what Winsock does not take at once waits in the end's own buffer, reported written.
+struct FrameHead {
+    uint32_t payload, fds, fd_bytes;
+};
+constexpr size_t kMaxRecord = 256 * 1024;
+
+// The handle of a descriptor that arrived in a record, taken out of the sender's process.
+HANDLE take_handle(uint32_t pid, uint64_t value) {
+    const HANDLE theirs = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(value));
+    if (pid == GetCurrentProcessId()) return theirs;
+    const HANDLE from = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid);
+    HANDLE mine = nullptr;
+    if (from) {
+        if (!DuplicateHandle(from, theirs, GetCurrentProcess(), &mine, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+            mine = nullptr;
+        }
+        CloseHandle(from);
+    }
+    return mine;
+}
+
 // ---- the descriptor object ------------------------------------------------------------
 class Socket final : public FdObject {
 public:
-    explicit Socket(SOCKET s) : s_(s) {}
-    ~Socket() override { closesocket(s_); }
+    // `pair_type`: 0 for a socket the guest made, else the type of the socketpair() it is an end of
+    // (SOCK_STREAM 1, SOCK_DGRAM 2, SOCK_SEQPACKET 5), which frames what it carries (above).
+    explicit Socket(SOCKET s, int pair_type = 0) : s_(s), pair_type_(pair_type) {
+        if (pair_type_) {
+            u_long v = 1;
+            ioctlsocket(s_, FIONBIO, &v);
+        }
+    }
+    ~Socket() override {
+        if (pair_type_) {
+            // What the end still holds goes out before the close, as the kernel's buffer would.
+            drain(200);
+            std::lock_guard<std::mutex> hold(rx_lock_);
+            for (Record& r : records_) close_fds(&r.fds);
+        }
+        closesocket(s_);
+    }
     SOCKET handle() const { return s_; }
 
     int64_t read(void* buf, size_t n) override { return recv_flags(buf, n, 0); }
     int64_t write(const void* buf, size_t n) override { return send_flags(buf, n, 0); }
     short ready(short events) override {
+        short own = 0;  // a socketpair end's readiness, from its records and its buffer
+        if (pair_type_) {
+            if (events & 0x1) {
+                std::lock_guard<std::mutex> hold(rx_lock_);
+                if (records_.empty() && !eof_) pull_locked();
+                if (!records_.empty()) own |= 0x1;
+                if (eof_ && records_.empty()) own |= 0x1 | 0x10 | (events & 0x2000);
+                if (error_) own |= 0x8;
+                events &= ~0x1;
+            }
+            if (events & 0x4) {
+                std::lock_guard<std::mutex> hold(tx_lock_);
+                if (!flush_locked()) return static_cast<short>(own | 0x8 | 0x4);
+                if (out_off_ < out_.size()) events &= ~0x4;  // still waiting to go out: not writable yet
+            }
+            if (!(events & 0x4)) return own;
+        }
         WSAPOLLFD p{s_, 0, 0};
         if (events & 0x1) p.events |= POLLRDNORM;
         if (events & 0x4) p.events |= POLLWRNORM;
@@ -136,12 +228,13 @@ public:
         // to look for, and reports those two whatever it is given.
         if (!p.events) p.events = POLLRDNORM;
         if (WSAPoll(&p, 1, 0) < 0 || (p.revents & POLLNVAL)) return 0x20;  // POLLNVAL
-        short r = 0;
+        short r = own;
         if ((events & 0x1) && (p.revents & (POLLRDNORM | POLLRDBAND))) r |= 0x1;
         if ((events & 0x4) && (p.revents & POLLWRNORM)) r |= 0x4;
         if (p.revents & POLLERR) r |= 0x8;
-        // Readable at EOF, as on Linux, and EPOLLRDHUP (0x2000) for who asks.
-        if (p.revents & POLLHUP) r |= 0x10 | (events & (0x1 | 0x2000));
+        // Readable at EOF, as on Linux, and EPOLLRDHUP (0x2000) for who asks. A socketpair end's
+        // end of stream is its records running out (above), not the connection's.
+        if ((p.revents & POLLHUP) && !pair_type_) r |= 0x10 | (events & (0x1 | 0x2000));
         return r;
     }
     unsigned mode() const override { return 0140000; }  // S_IFSOCK
@@ -179,23 +272,33 @@ public:
         return -1;
     }
     void set_nonblocking(bool on) override {
-        u_long v = on ? 1 : 0;
-        ioctlsocket(s_, FIONBIO, &v);
+        // A socketpair end stays non-blocking underneath; only the guest's view of it changes.
+        if (!pair_type_) {
+            u_long v = on ? 1 : 0;
+            ioctlsocket(s_, FIONBIO, &v);
+        }
         nonblocking = on;
     }
     int ioctl(int request, void* arg) override {
         if (request == 0x541B) {  // FIONREAD
             u_long n = 0;
-            if (ioctlsocket(s_, FIONREAD, &n) != 0) return fail_wsa();
+            if (pair_type_) {
+                std::lock_guard<std::mutex> hold(rx_lock_);
+                pull_locked();
+                for (const Record& r : records_) n += static_cast<u_long>(r.data.size() - r.off);
+            } else if (ioctlsocket(s_, FIONREAD, &n) != 0) {
+                return fail_wsa();
+            }
             *static_cast<int*>(arg) = static_cast<int>(n);
             return 0;
         }
         return FdObject::ioctl(request, arg);
     }
+    bool export_to(FdTransfer* out) override;
 
     // MSG_DONTWAIT (0x40) on a blocking socket: answer EAGAIN unless ready.
     bool would_block(int flags, short want) {
-        if (!(flags & 0x40) || nonblocking) return false;
+        if (!(flags & 0x40) || nonblocking || pair_type_) return false;
         if (ready(want) & (want | 0x18)) return false;
         if (want & 0x4) write_edge();
         *guest_errno() = kEAGAIN;
@@ -207,21 +310,336 @@ public:
         return h;
     }
     int64_t recv_flags(void* buf, size_t n, int flags) {
+        if (pair_type_) {
+            GuestIovec v{buf, n};
+            return framed_recv(&v, 1, flags, nullptr, nullptr);
+        }
         if (would_block(flags, 0x1)) return -1;
         return received(::recv(s_, static_cast<char*>(buf), static_cast<int>(std::min<size_t>(n, INT_MAX)),
                                host_msg_flags(flags)));
     }
     int64_t send_flags(const void* buf, size_t n, int flags) {
+        if (pair_type_) {
+            GuestIovec v{const_cast<void*>(buf), n};
+            return framed_send(&v, 1, nullptr, 0, flags);
+        }
         if (would_block(flags, 0x4)) return -1;
         return sent(::send(s_, static_cast<const char*>(buf), static_cast<int>(std::min<size_t>(n, INT_MAX)),
                            host_msg_flags(flags)),
                     true);
     }
 
+    bool socket_pair() const { return pair_type_ != 0; }
+    // A socketpair end's send: one record of the iovecs' bytes (up to kMaxRecord) and of `fds`.
+    int64_t framed_send(const GuestIovec* iov, size_t iovlen, const int* fds, size_t nfds, int flags);
+    // A socketpair end's receive into the iovecs. The descriptors of the first record read go to `fds`
+    // (closed when it is null); `msg_flags` gets MSG_TRUNC for a message cut short.
+    int64_t framed_recv(const GuestIovec* iov, size_t iovlen, int flags, std::vector<int>* fds, int* msg_flags);
+    // Sends what the end holds, waiting up to `tries` x 10 ms (shutdown, close).
+    void drain(int tries) {
+        if (!pair_type_) return;
+        std::lock_guard<std::mutex> hold(tx_lock_);
+        for (int i = 0; i < tries && out_off_ < out_.size(); ++i) {
+            if (!flush_locked()) return;
+            if (out_off_ < out_.size()) wait_for(POLLWRNORM, 10);
+        }
+    }
+    // An end that arrived from another process: what it had read and not delivered, and had not sent.
+    void adopt(std::string in, std::string out) {
+        std::lock_guard<std::mutex> hold(rx_lock_);
+        raw_ = std::move(in);
+        out_ = std::move(out);
+        parse_locked();
+    }
+
 private:
+    struct Record {
+        std::string data;
+        size_t off = 0;
+        std::vector<int> fds;
+    };
+    bool message_type() const { return pair_type_ == SOCK_DGRAM || pair_type_ == SOCK_SEQPACKET; }
+    static void close_fds(std::vector<int>* fds) {
+        for (int fd : *fds) {
+            if (!fd_close(fd)) _close(fd);
+        }
+        fds->clear();
+    }
+    void wait_for(short what, int ms) {
+        WSAPOLLFD p{s_, what, 0};
+        WSAPoll(&p, 1, ms);
+    }
+    // Moves what the connection has into raw_ and parses it; false when nothing came.
+    bool pull_locked() {
+        bool any = false;
+        char buf[65536];
+        for (;;) {
+            const int r = ::recv(s_, buf, sizeof(buf), 0);
+            if (r > 0) {
+                raw_.append(buf, static_cast<size_t>(r));
+                any = true;
+                continue;
+            }
+            if (r == 0) {
+                eof_ = true;
+            } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+                eof_ = true;  // a reset ends the stream too
+                error_ = true;
+            }
+            break;
+        }
+        if (any) parse_locked();
+        return any;
+    }
+    void parse_locked() {
+        size_t at = 0;
+        while (raw_.size() - at >= sizeof(FrameHead)) {
+            FrameHead h;
+            std::memcpy(&h, raw_.data() + at, sizeof(h));
+            const size_t total = sizeof(h) + size_t{h.fd_bytes} + h.payload;
+            if (raw_.size() - at < total) break;
+            Record rec;
+            const auto* p = reinterpret_cast<const uint8_t*>(raw_.data() + at + sizeof(h));
+            size_t left = h.fd_bytes;
+            for (uint32_t i = 0; i < h.fds; ++i) {
+                uint32_t pid = 0;
+                uint64_t value = 0;
+                FdTransfer t;
+                if (left < sizeof(pid) + sizeof(value)) break;
+                std::memcpy(&pid, p, sizeof(pid));
+                std::memcpy(&value, p + sizeof(pid), sizeof(value));
+                p += sizeof(pid) + sizeof(value);
+                left -= sizeof(pid) + sizeof(value);
+                if (!read_fd_transfer(&p, &left, &t)) break;
+                t.handle = take_handle(pid, value);
+                const int fd = t.handle ? fd_import(t) : -1;
+                if (fd >= 0) {
+                    rec.fds.push_back(fd);
+                } else {
+                    static std::atomic<bool> said{false};
+                    say_once(said, "recvmsg(SCM_RIGHTS)",
+                             "a descriptor another process sent could not be taken over (its sender is gone); "
+                             "it is left out");
+                }
+            }
+            rec.data.assign(raw_.data() + at + sizeof(h) + h.fd_bytes, h.payload);
+            if (!rec.data.empty() || !rec.fds.empty() || message_type()) records_.push_back(std::move(rec));
+            at += total;
+        }
+        raw_.erase(0, at);
+    }
+    // Sends what is buffered; false on a connection error (errno set: EPIPE for one that is gone).
+    bool flush_locked() {
+        while (out_off_ < out_.size()) {
+            const int r = ::send(s_, out_.data() + out_off_,
+                                 static_cast<int>(std::min<size_t>(out_.size() - out_off_, INT_MAX)), 0);
+            if (r > 0) {
+                out_off_ += static_cast<size_t>(r);
+                continue;
+            }
+            const int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) return true;
+            *guest_errno() =
+                e == WSAECONNRESET || e == WSAESHUTDOWN || e == WSAECONNABORTED ? 32 : linux_from_wsa(e);
+            return false;
+        }
+        out_.clear();
+        out_off_ = 0;
+        return true;
+    }
+
     SOCKET s_;
+    const int pair_type_;
     std::atomic<uint32_t> in_edges_{0}, out_edges_{0};
+    // A socketpair end: what arrived and is not parsed yet, the records not read yet, the end of the
+    // stream; what is waiting to go out.
+    std::mutex rx_lock_;
+    std::string raw_;
+    std::deque<Record> records_;
+    bool eof_ = false, error_ = false;
+    std::mutex tx_lock_;
+    std::string out_;
+    size_t out_off_ = 0;
 };
+
+int64_t Socket::framed_send(const GuestIovec* iov, size_t iovlen, const int* fds, size_t nfds, int flags) {
+    size_t total = 0;
+    for (size_t i = 0; i < iovlen; ++i) total += iov[i].len;
+    const size_t take = message_type() ? total : std::min(total, kMaxRecord);
+    // The descriptors first: one that cannot leave fails the whole send (EBADF), as the kernel fails it.
+    std::string fd_bytes;
+    std::vector<FdTransfer> sent;
+    for (size_t i = 0; i < nfds; ++i) {
+        FdTransfer t;
+        if (!fd_export(fds[i], &t)) {
+            for (FdTransfer& s : sent) fd_transfer_discard(&s);
+            return -1;
+        }
+        const uint32_t pid = GetCurrentProcessId();
+        const uint64_t value = reinterpret_cast<uintptr_t>(t.handle);
+        fd_bytes.append(reinterpret_cast<const char*>(&pid), sizeof(pid));
+        fd_bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        write_fd_transfer(t, &fd_bytes);
+        sent.push_back(std::move(t));
+    }
+    std::string rec;
+    rec.reserve(sizeof(FrameHead) + fd_bytes.size() + take);
+    const FrameHead h{static_cast<uint32_t>(take), static_cast<uint32_t>(nfds),
+                      static_cast<uint32_t>(fd_bytes.size())};
+    rec.append(reinterpret_cast<const char*>(&h), sizeof(h));
+    rec += fd_bytes;
+    size_t left = take;
+    for (size_t i = 0; i < iovlen && left; ++i) {
+        const size_t k = std::min(left, iov[i].len);
+        rec.append(static_cast<const char*>(iov[i].base), k);
+        left -= k;
+    }
+    const bool dontwait = nonblocking || (flags & 0x40);
+    std::unique_lock<std::mutex> hold(tx_lock_);
+    for (;;) {
+        if (!flush_locked()) {
+            for (FdTransfer& s : sent) fd_transfer_discard(&s);
+            return -1;
+        }
+        if (out_off_ >= out_.size()) break;
+        if (dontwait) {
+            for (FdTransfer& s : sent) fd_transfer_discard(&s);
+            hold.unlock();
+            write_edge();
+            *guest_errno() = kEAGAIN;
+            return -1;
+        }
+        hold.unlock();
+        wait_for(POLLWRNORM, 100);
+        hold.lock();
+    }
+    // From here the handles are the receiver's to take (take_handle closes them in this process).
+    out_ = std::move(rec);
+    out_off_ = 0;
+    if (!flush_locked()) return -1;
+    hold.unlock();
+    fd_notify();
+    return static_cast<int64_t>(take);
+}
+
+int64_t Socket::framed_recv(const GuestIovec* iov, size_t iovlen, int flags, std::vector<int>* fds,
+                            int* msg_flags) {
+    const bool peek = (flags & 0x2) != 0;  // MSG_PEEK
+    const bool dontwait = nonblocking || (flags & 0x40);
+    size_t room = 0;
+    for (size_t i = 0; i < iovlen; ++i) room += iov[i].len;
+    std::unique_lock<std::mutex> hold(rx_lock_);
+    for (;;) {
+        if (records_.empty() && !eof_) pull_locked();
+        if (!records_.empty()) break;
+        if (eof_) {
+            if (error_) {
+                *guest_errno() = 104;  // ECONNRESET
+                return -1;
+            }
+            return 0;
+        }
+        if (dontwait) {
+            *guest_errno() = kEAGAIN;
+            return -1;
+        }
+        hold.unlock();
+        wait_for(POLLRDNORM, 100);
+        hold.lock();
+    }
+    // Copies into the iovecs from where the last copy stopped.
+    size_t got = 0, vi = 0, vo = 0;
+    auto copy = [&](const char* src, size_t n) {
+        while (n && vi < iovlen) {
+            const size_t k = std::min(n, iov[vi].len - vo);
+            std::memcpy(static_cast<char*>(iov[vi].base) + vo, src, k);
+            src += k;
+            n -= k;
+            got += k;
+            vo += k;
+            if (vo == iov[vi].len) {
+                ++vi;
+                vo = 0;
+            }
+        }
+    };
+    bool first = true;
+    for (auto it = records_.begin(); it != records_.end();) {
+        Record& r = *it;
+        if (!first && (!r.fds.empty() || got == room)) break;
+        if (r.off == 0 && !r.fds.empty() && !peek) {
+            if (fds) {
+                fds->insert(fds->end(), r.fds.begin(), r.fds.end());
+                r.fds.clear();
+            } else {
+                close_fds(&r.fds);
+            }
+        }
+        const size_t avail = r.data.size() - r.off;
+        const size_t k = std::min(avail, room - got);
+        copy(r.data.data() + r.off, k);
+        first = false;
+        if (message_type()) {
+            if (k < avail && msg_flags) *msg_flags |= 0x20;  // MSG_TRUNC
+            if (!peek) records_.erase(it);
+            break;
+        }
+        if (peek) {
+            ++it;
+            continue;
+        }
+        r.off += k;
+        if (r.off < r.data.size()) break;
+        it = records_.erase(it);
+    }
+    const bool more = !records_.empty();
+    hold.unlock();
+    if (got > 0 || more) read_edge();
+    return static_cast<int64_t>(got);
+}
+
+bool Socket::export_to(FdTransfer* out) {
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(s_), GetCurrentProcess(), &copy, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS)) {
+        *guest_errno() = kEBADF;
+        return false;
+    }
+    out->handle = copy;
+    out->kind = pair_type_ ? FdTransfer::kSocketPair : FdTransfer::kSocket;
+    // The pair type and O_NONBLOCK; for a socketpair end, what it read and has not delivered (as records
+    // again: a descriptor among them stays here and is closed) and what it has not sent yet.
+    out->state.push_back(static_cast<char>(pair_type_));
+    out->state.push_back(nonblocking ? 1 : 0);
+    if (pair_type_) {
+        std::string in, pending;
+        {
+            std::lock_guard<std::mutex> hold(rx_lock_);
+            for (Record& r : records_) {
+                const FrameHead h{static_cast<uint32_t>(r.data.size() - r.off), 0, 0};
+                in.append(reinterpret_cast<const char*>(&h), sizeof(h));
+                in.append(r.data, r.off, std::string::npos);
+                close_fds(&r.fds);
+            }
+            records_.clear();
+            in += raw_;
+            raw_.clear();
+        }
+        {
+            std::lock_guard<std::mutex> hold(tx_lock_);
+            flush_locked();
+            pending.assign(out_, out_off_, std::string::npos);
+            out_.clear();
+            out_off_ = 0;
+        }
+        const uint32_t ni = static_cast<uint32_t>(in.size()), no = static_cast<uint32_t>(pending.size());
+        out->state.append(reinterpret_cast<const char*>(&ni), sizeof(ni));
+        out->state += in;
+        out->state.append(reinterpret_cast<const char*>(&no), sizeof(no));
+        out->state += pending;
+    }
+    return true;
+}
 
 std::shared_ptr<Socket> socket_of(int fd) {
     auto s = std::dynamic_pointer_cast<Socket>(fd_object(fd));
@@ -229,8 +647,8 @@ std::shared_ptr<Socket> socket_of(int fd) {
     return s;
 }
 
-int install(SOCKET h, int type_flags) {
-    auto s = std::make_shared<Socket>(h);
+int install(SOCKET h, int type_flags, int pair_type = 0) {
+    auto s = std::make_shared<Socket>(h, pair_type);
     if (type_flags & kSockNonblock) s->set_nonblocking(true);
     const int fd = fd_install(s);
     return fd;
@@ -254,8 +672,8 @@ WINAPK_GUEST_ABI int g_socket(int family, int type, int protocol) {
     return install(h, type);
 }
 
-// socketpair: Winsock has none; a connected loopback TCP pair stands in (AF_UNIX
-// stream semantics, which is what callers use it for).
+// socketpair: Winsock has none; a connected loopback TCP pair stands in, framed (above) so that it keeps
+// the type's message boundaries and carries SCM_RIGHTS.
 WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
     winsock_init();
     SOCKET listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -273,8 +691,9 @@ WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
         BOOL one = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
-        out[0] = install(c, type);
-        out[1] = install(s, type);
+        const int pair_type = (type & 0xf) == SOCK_DGRAM || (type & 0xf) == SOCK_SEQPACKET ? (type & 0xf) : SOCK_STREAM;
+        out[0] = install(c, type, pair_type);
+        out[1] = install(s, type, pair_type);
         return out[0] >= 0 && out[1] >= 0 ? 0 : -1;
     }
     const int r = fail_wsa();
@@ -335,6 +754,7 @@ WINAPK_GUEST_ABI int g_connect(int fd, const void* addr, uint32_t len) {
 WINAPK_GUEST_ABI int g_shutdown(int fd, int how) {
     auto s = socket_of(fd);
     if (!s) return -1;
+    if (how != 0) s->drain(500);  // SHUT_WR, SHUT_RDWR: what the end buffered goes first
     const int r = ::shutdown(s->handle(), how) == 0 ? 0 : fail_wsa();
     fd_notify();
     return r;
@@ -351,7 +771,7 @@ WINAPK_GUEST_ABI int64_t g_recv(int fd, void* buf, size_t n, int flags) {
 WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
     auto s = socket_of(fd);
     if (!s) return -1;
-    if (!addr) return s->send_flags(buf, n, flags);
+    if (!addr || s->socket_pair()) return s->send_flags(buf, n, flags);
     sockaddr_storage h;
     int hl;
     if (!to_host(addr, static_cast<int>(len), &h, &hl)) {
@@ -365,6 +785,10 @@ WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, 
 WINAPK_GUEST_ABI int64_t g_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, uint32_t* len) {
     auto s = socket_of(fd);
     if (!s) return -1;
+    if (s->socket_pair()) {
+        if (len) *len = 0;  // an unnamed peer, as a socketpair's is
+        return s->recv_flags(buf, n, flags);
+    }
     if (s->would_block(flags, 0x1)) return -1;
     sockaddr_storage h{};
     int hl = sizeof(h);
@@ -375,32 +799,42 @@ WINAPK_GUEST_ABI int64_t g_recvfrom(int fd, void* buf, size_t n, int flags, void
     return s->received(r);
 }
 
-// struct msghdr / iovec (x86_64): name, namelen (u32), iov, iovlen (size_t),
-// control, controllen (size_t), flags.
-struct GuestIovec {
-    void* base;
+// struct cmsghdr (x86_64): len (size_t), level, type, then the data, each header 8-aligned.
+struct GuestCmsghdr {
     size_t len;
+    int level, type;
 };
-struct GuestMsghdr {
-    void* name;
-    uint32_t namelen;
-    GuestIovec* iov;
-    size_t iovlen;
-    void* control;
-    size_t controllen;
-    int flags;
-};
+constexpr int kSolSocket = 1, kScmRights = 1, kMsgCtrunc = 0x8;
+size_t cmsg_align(size_t n) { return (n + 7) & ~size_t{7}; }
+
 WINAPK_GUEST_ABI int64_t g_sendmsg(int fd, const GuestMsghdr* m, int flags) {
     auto s = socket_of(fd);
     if (!s) return -1;
+    if (s->socket_pair()) {
+        // SCM_RIGHTS: the descriptors go with the record (framed_send). Other control messages
+        // (SCM_CREDENTIALS) mean nothing between two processes of one user here and are left out.
+        std::vector<int> fds;
+        if (m->control) {
+            for (size_t at = 0; at + sizeof(GuestCmsghdr) <= m->controllen;) {
+                const auto* c = reinterpret_cast<const GuestCmsghdr*>(static_cast<const char*>(m->control) + at);
+                if (c->len < sizeof(GuestCmsghdr) || at + c->len > m->controllen) break;
+                if (c->level == kSolSocket && c->type == kScmRights) {
+                    const auto* v = reinterpret_cast<const int*>(c + 1);
+                    fds.insert(fds.end(), v, v + (c->len - sizeof(GuestCmsghdr)) / sizeof(int));
+                }
+                at += cmsg_align(c->len);
+            }
+        }
+        return s->framed_send(m->iov, m->iovlen, fds.data(), fds.size(), flags);
+    }
     if (s->would_block(flags, 0x4)) return -1;
-    // TODO(SCM_RIGHTS): ancillary data is dropped (recvmsg below reports none), so a descriptor or
-    // credentials sent this way never arrive. The bytes go out; the peer that waits for the descriptor
-    // is told why here.
+    // A socket made with socket() is Winsock's: ancillary data has no form there (an AF_UNIX socket
+    // bound to a path included), so a descriptor sent this way does not arrive. socketpair's ends carry
+    // them (above).
     if (m->control && m->controllen >= 16) {
         static std::atomic<bool> said{false};
-        say_once(said, "sendmsg()", "ancillary data (a passed file descriptor, credentials) is not sent; only "
-                                    "the message's bytes are");
+        say_once(said, "sendmsg()", "ancillary data (a passed file descriptor, credentials) is not sent on a "
+                                    "socket made with socket(); only the message's bytes are");
     }
     std::vector<WSABUF> bufs(m->iovlen);
     for (size_t i = 0; i < m->iovlen; ++i) bufs[i] = {static_cast<ULONG>(m->iov[i].len), static_cast<char*>(m->iov[i].base)};
@@ -421,6 +855,36 @@ WINAPK_GUEST_ABI int64_t g_sendmsg(int fd, const GuestMsghdr* m, int flags) {
 WINAPK_GUEST_ABI int64_t g_recvmsg(int fd, GuestMsghdr* m, int flags) {
     auto s = socket_of(fd);
     if (!s) return -1;
+    if (s->socket_pair()) {
+        std::vector<int> fds;
+        int out_flags = 0;
+        const int64_t r = s->framed_recv(m->iov, m->iovlen, flags, &fds, &out_flags);
+        if (r < 0) return r;
+        // The descriptors as one SCM_RIGHTS message, as many as the control buffer holds; the rest are
+        // closed and MSG_CTRUNC set, as the kernel does.
+        size_t used = 0;
+        if (!fds.empty()) {
+            const size_t room = m->control && m->controllen > sizeof(GuestCmsghdr)
+                                    ? (m->controllen - sizeof(GuestCmsghdr)) / sizeof(int) : 0;
+            const size_t n = std::min(room, fds.size());
+            if (n) {
+                auto* c = static_cast<GuestCmsghdr*>(m->control);
+                c->len = sizeof(GuestCmsghdr) + n * sizeof(int);
+                c->level = kSolSocket;
+                c->type = kScmRights;
+                std::memcpy(c + 1, fds.data(), n * sizeof(int));
+                used = std::min(cmsg_align(c->len), m->controllen);
+            }
+            for (size_t i = n; i < fds.size(); ++i) {
+                if (!fd_close(fds[i])) _close(fds[i]);
+            }
+            if (n < fds.size()) out_flags |= kMsgCtrunc;
+        }
+        m->controllen = used;
+        m->namelen = 0;
+        m->flags = out_flags;
+        return r;
+    }
     if (s->would_block(flags, 0x1)) return -1;
     std::vector<WSABUF> bufs(m->iovlen);
     for (size_t i = 0; i < m->iovlen; ++i) bufs[i] = {static_cast<ULONG>(m->iov[i].len), static_cast<char*>(m->iov[i].base)};
@@ -433,7 +897,7 @@ WINAPK_GUEST_ABI int64_t g_recvmsg(int fd, GuestMsghdr* m, int flags) {
         return fail_wsa();
     }
     if (m->name) to_guest(h, hl, m->name, &m->namelen);
-    m->controllen = 0;  // no ancillary data (SCM_RIGHTS has no Winsock form)
+    m->controllen = 0;  // no ancillary data on a Winsock socket
     m->flags = (wflags & MSG_PARTIAL) ? 0x20 : 0;  // MSG_TRUNC
     return s->received(static_cast<int>(got));
 }
@@ -1143,10 +1607,6 @@ WINAPK_GUEST_ABI int g_recvmmsg(int fd, GuestMmsghdr* v, unsigned n, int flags, 
     return done || !n ? static_cast<int>(done) : -1;
 }
 // CMSG_NXTHDR's function, as Bionic has it: the next control message, null past the end.
-struct GuestCmsghdr {
-    size_t len;
-    int level, type;
-};
 WINAPK_GUEST_ABI GuestCmsghdr* g_cmsg_nxthdr(const GuestMsghdr* m, GuestCmsghdr* c) {
     auto* next = reinterpret_cast<GuestCmsghdr*>(reinterpret_cast<char*>(c) + ((c->len + 7) & ~size_t{7}));
     const size_t end = static_cast<size_t>(reinterpret_cast<char*>(next + 1) - static_cast<char*>(m->control));
@@ -1305,6 +1765,37 @@ const ShimSymbol kSymbols[] = {
 };
 
 }  // namespace
+
+// A socket or socketpair end that arrived from another process (fd_transfer.h).
+int socket_import(const FdTransfer& t) {
+    winsock_init();
+    const SOCKET h = reinterpret_cast<SOCKET>(t.handle);
+    const int pair_type = t.state.size() >= 1 ? static_cast<uint8_t>(t.state[0]) : 0;
+    const bool nonblock = t.state.size() >= 2 && t.state[1] != 0;
+    const bool pair = t.kind == FdTransfer::kSocketPair;
+    auto s = std::make_shared<Socket>(h, pair ? (pair_type ? pair_type : SOCK_STREAM) : 0);
+    if (pair && t.state.size() >= 2 + sizeof(uint32_t)) {
+        const char* p = t.state.data() + 2;
+        size_t left = t.state.size() - 2;
+        uint32_t ni = 0, no = 0;
+        std::memcpy(&ni, p, sizeof(ni));
+        p += sizeof(ni);
+        left -= sizeof(ni);
+        std::string in, out;
+        if (ni <= left) {
+            in.assign(p, ni);
+            p += ni;
+            left -= ni;
+            if (left >= sizeof(no)) {
+                std::memcpy(&no, p, sizeof(no));
+                if (no <= left - sizeof(no)) out.assign(p + sizeof(no), no);
+            }
+        }
+        s->adopt(std::move(in), std::move(out));
+    }
+    s->set_nonblocking(nonblock);
+    return fd_install(s);
+}
 
 ShimTable socket_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 

@@ -4,8 +4,8 @@
 //
 // A frame is its length (uint32, not counting itself), a Head, data_len bytes of parcel data, n_off int32
 // offsets, then n_obj objects: an int32 kind and, for a binder, its number (uint32) and the endpoint's pipe
-// name (uint32 length in UTF-16 units, then the units); for a file, the handle (uint64) already duplicated
-// into the receiver. A process serves \\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>; a published
+// name (uint32 length in UTF-16 units, then the units); for a file descriptor, the handle (uint64) already
+// duplicated into the receiver, then its kind and state (winapk/fd_transfer.h, write_fd_transfer). A process serves \\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>; a published
 // name (the broker's) is \\.\pipe\winapk-<user SID>-s<session>-<name> and answers kGetRoot only.
 
 #pragma once

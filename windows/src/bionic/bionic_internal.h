@@ -21,7 +21,8 @@
 struct _EXCEPTION_POINTERS;  // <windows.h>'s EXCEPTION_POINTERS
 
 namespace winapk {
-struct SysVVaList;  // abi_thunk.h
+struct SysVVaList;   // abi_thunk.h
+struct FdTransfer;   // fd_transfer.h
 }  // namespace winapk
 
 namespace winapk::bionic {
@@ -244,6 +245,10 @@ public:
     virtual uint32_t out_edges() const { return 0; }
     // O_NONBLOCK (fcntl F_SETFL, ioctl FIONBIO, the *_NONBLOCK flags).
     virtual void set_nonblocking(bool on) { nonblocking = on; }
+    // The object as it leaves for another process (fd_transfer.h): its handle duplicated within this
+    // process and its state. Objects that live only in this process's memory (pipes, epoll, timerfds)
+    // cannot leave: EBADF, said once in the app's log.
+    virtual bool export_to(FdTransfer* out);
     bool nonblocking = false;
 };
 std::shared_ptr<FdObject> fd_object(int fd);
@@ -262,6 +267,15 @@ struct PollFd {
     short events, revents;
 };
 int fd_poll(PollFd* fds, uint64_t n, int timeout_ms);
+// fd_transfer.cpp's halves in the other modules. socket.cpp: a socket or socketpair end that arrived
+// from another process as a new descriptor (-1, errno set). stdio.cpp: a memfd / ASharedMemory region's
+// state (protection mask, seals, name; empty for any other file), and that state given to a region
+// that arrived.
+int socket_import(const FdTransfer& t);
+// fd.cpp: an eventfd that arrived from another process (its counter's shared section).
+int eventfd_import(const FdTransfer& t);
+std::string anon_region_state(int fd);
+void anon_region_adopt(int fd, const std::string& state);
 // A descriptor on the named pipe (mkfifo) whose full lower-case host path is
 // `key`, opened with Linux's `flags`; -1 with errno set.
 int fifo_open(const std::wstring& key, int flags);
