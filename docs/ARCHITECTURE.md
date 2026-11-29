@@ -525,7 +525,10 @@ the one its sp is on, as Bionic does (Dart, ART and V8 check their sp against
 it); converts AAPCS64 arguments and `va_list`s to System V
 for calls into the shim (a `va_list` by the shim function's address, so a
 function that takes one is never a no-op shared with other names:
-`register_shim_functions` refuses one that is, with a log line); and turns a host call into guest code (a callback)
+`register_shim_functions` refuses one that is, with a log line; a struct
+returned in memory, `mallinfo`'s, through AAPCS64's indirect result register
+x8, where System V takes a hidden first argument: a guest intrinsic writes it
+there); and turns a host call into guest code (a callback)
 into interpretation through an execute-fault handler, since arm64 text is
 never mapped executable. A raw system call (`SVC #0`, or the `syscall()`
 import) carries arm64's numbers, which `arm64_abi.cpp` maps onto the shim:
