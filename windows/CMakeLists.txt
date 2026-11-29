@@ -173,6 +173,11 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
+# What Windows Hello's answers mean to BiometricManager and BiometricPrompt (host/user_verification.h). No
+# Windows call in it. test/user_verification_test.cpp.
+add_executable(winapk-user-verification-test test/user_verification_test.cpp)
+target_include_directories(winapk-user-verification-test PRIVATE host)
+
 # Which pages of a loaded PE image are host code, which an arm64 library may not mprotect
 # (include/winapk/host_code.h). No file and no Windows call in it. test/host_code_test.cpp.
 add_executable(winapk-host-code-test test/host_code_test.cpp)
@@ -211,6 +216,12 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
+
+# Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
+# profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
+# service. No adapter is touched. test/wifi_connect_test.cpp.
+add_executable(winapk-wifi-connect-test test/wifi_connect_test.cpp)
+target_include_directories(winapk-wifi-connect-test PRIVATE host)
 
 # Where a printed page goes on the printer's paper and the order of pages and copies
 # (host/print_layout.h). No printer. test/print_layout_test.cpp.
@@ -375,10 +386,11 @@ if(WINAPK_JNI_INCLUDE)
                               host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
-                              host/native_location.cpp host/machine_load.cpp
+                              host/native_wifi_connect.cpp
+                              host/native_bluetooth_classic.cpp host/native_location.cpp host/machine_load.cpp
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
-                              host/binder_win.cpp host/native_data_protection.cpp
+                              host/binder_win.cpp host/native_data_protection.cpp host/native_user_verification.cpp
                               host/user_folders.cpp host/unix_socket_dir.cpp host/crash_report.cpp host/aot_guard.cpp host/cds.cpp host/cds_util.cpp
                               host/debug_agent.cpp host/aosp_gfx.cpp host/aosp_gfx_redirect.cpp host/hwui_host.cpp
                               host/runtime.rc)

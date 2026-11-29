@@ -777,7 +777,10 @@ void fill_stat(const struct _stat64& s, GuestStat* g) {
     g->st_dev = s.st_dev;
     g->st_ino = s.st_ino;
     g->st_nlink = s.st_nlink ? s.st_nlink : 1;
+    // The mode Windows keeps: a file's read-only attribute is owner-write (chmod below). The same
+    // modes java.nio's posix view gives (the java.base overlay's WinApkPosixFileAttributeView).
     g->st_mode = dir ? (0040000 | 0771) : (0100000 | ((s.st_mode & _S_IWRITE) ? 0660 : 0440));
+    g->st_uid = g->st_gid = app_uid();
     g->st_size = s.st_size;
     g->st_blksize = 4096;
     g->st_blocks = (s.st_size + 511) / 512;
@@ -1084,19 +1087,45 @@ WINAPK_GUEST_ABI int g_mkdirat(int dirfd, const char* path, unsigned mode) {
     return at_path(dirfd, path, &p) ? g_mkdir(p.c_str(), mode) : -1;
 }
 WINAPK_GUEST_ABI int g_rmdir(const char* path) { return _wrmdir(file_path(path).c_str()) < 0 ? fail_crt() : 0; }
+// A file's read-only attribute, the one bit of its mode Windows keeps (chmod): cleared so that an
+// unlink or a rename over it goes ahead, as on Linux, where only the directory's mode matters.
+// False when the file is not a read-only file (a directory's attribute means nothing here).
+bool without_read_only(const std::wstring& w) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_READONLY) || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return SetFileAttributesW(w.c_str(), a & ~FILE_ATTRIBUTE_READONLY) != 0;
+}
+void restore_read_only(const std::wstring& w) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(w.c_str(), a | FILE_ATTRIBUTE_READONLY);
+}
 WINAPK_GUEST_ABI int g_unlink(const char* path) {
     // POSIX unlinks an open file; Windows deletes one only when every open
     // handle shares delete access, and otherwise reports EBUSY
     // (ERROR_SHARING_VIOLATION) through set_errno_from_win32.
     const std::wstring w = file_path(path);
     if (DeleteFileW(w.c_str())) return 0;
-    set_errno_from_win32(GetLastError());
+    DWORD error = GetLastError();
+    // unlink(2) does not look at the file's own mode; DeleteFile refuses a read-only file (a chmod
+    // without owner-write). Its attribute is cleared for the delete, and put back if it still fails.
+    if (error == ERROR_ACCESS_DENIED && without_read_only(w)) {
+        if (DeleteFileW(w.c_str())) return 0;
+        error = GetLastError();
+        restore_read_only(w);
+    }
+    set_errno_from_win32(error);
     return -1;
 }
 WINAPK_GUEST_ABI int g_rename(const char* from, const char* to) {
     const std::wstring src = file_path(from), dst = file_path(to);
     if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
-    const DWORD error = GetLastError();
+    DWORD error = GetLastError();
+    // rename(2) replaces a read-only file as any other, which MoveFileEx refuses.
+    if (error == ERROR_ACCESS_DENIED && without_read_only(dst)) {
+        if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
+        error = GetLastError();
+        restore_read_only(dst);
+    }
     // rename(2) of a directory replaces an empty directory of the new name, and fails with
     // ENOTEMPTY on one that is not empty; MoveFileEx never replaces a directory.
     const DWORD sa = GetFileAttributesW(src.c_str()), da = GetFileAttributesW(dst.c_str());
@@ -1162,13 +1191,71 @@ WINAPK_GUEST_ABI char* g_realpath(const char* path, char* out) {
     out[4095] = '\0';
     return out;
 }
-WINAPK_GUEST_ABI int g_chmod(const char*, unsigned) { return 0; }
-WINAPK_GUEST_ABI int g_fchmod(int, unsigned) { return 0; }
+// chmod: Windows keeps one bit of a file's mode, owner-write, as its read-only attribute (stat
+// reads it back: 0660, or 0440 without it). The rest is accepted and not kept, and so is a
+// directory's mode (the attribute does not stop writes into a directory). java.nio's posix view
+// and android.system.Os.chmod do the same (the java.base overlay's WinApkPosixFileAttributeView).
+int chmod_attributes(const std::wstring& w, unsigned mode) {
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    if (a & FILE_ATTRIBUTE_DIRECTORY) return 0;
+    const DWORD want = (mode & 0200) ? (a & ~FILE_ATTRIBUTE_READONLY) : (a | FILE_ATTRIBUTE_READONLY);
+    if (want != a && !SetFileAttributesW(w.c_str(), want ? want : FILE_ATTRIBUTE_NORMAL)) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_chmod(const char* path, unsigned mode) {
+    if (!path) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
+    return chmod_attributes(file_path(path), mode);
+}
+WINAPK_GUEST_ABI int g_fchmod(int fd, unsigned mode) {
+    if (fd_object(fd)) return 0;  // a pipe, socket or eventfd: its mode is its own
+    std::wstring w;
+    if (!fd_host_path(fd, &w)) return -1;
+    return chmod_attributes(w, mode);
+}
+WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int) {
+    std::string p;
+    if (!at_path(dirfd, path, &p)) return -1;
+    return g_chmod(p.c_str(), mode);
+}
 WINAPK_GUEST_ABI unsigned g_umask(unsigned) { return 022; }
 WINAPK_GUEST_ABI unsigned g_umask_chk(unsigned mode) { return g_umask(mode); }
-// Owners and modes are the app's own and stay so (chmod above): the *at and owner forms, which
-// went to the loader's missing-function stub and were logged as not implemented.
-WINAPK_GUEST_ABI int g_file_ok() { return 0; }
+// chown: an app's files are its own; to its own uid and gid (or -1, unchanged) a chown succeeds,
+// to anyone else it is EPERM, as for an app on a phone.
+int chown_ids(uint32_t uid, uint32_t gid) {
+    const uint32_t self = app_uid();
+    if ((uid != 0xffffffffu && uid != self) || (gid != 0xffffffffu && gid != self)) {
+        *guest_errno() = kEPERM;
+        return -1;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_chown(const char* path, uint32_t uid, uint32_t gid) {
+    if (!path) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
+    if (GetFileAttributesW(file_path(path).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    return chown_ids(uid, gid);
+}
+WINAPK_GUEST_ABI int g_fchown(int, uint32_t uid, uint32_t gid) { return chown_ids(uid, gid); }
+WINAPK_GUEST_ABI int g_fchownat(int dirfd, const char* path, uint32_t uid, uint32_t gid, int) {
+    std::string p;
+    if (!at_path(dirfd, path, &p)) return -1;
+    return g_chown(p.c_str(), uid, gid);
+}
 
 // utimensat, futimens, utimes and utime: a file's access and modification times. Missing, they
 // answered 0 and changed nothing: a download kept "now" for the server's date, and a cache that
@@ -2561,11 +2648,11 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimes", g_utimes),
     WINAPK_SHIM("utime", g_utime),
     WINAPK_SHIM("mkdtemp", g_mkdtemp),
-    WINAPK_SHIM("fchmodat", g_file_ok),
-    WINAPK_SHIM("chown", g_file_ok),
-    WINAPK_SHIM("fchown", g_file_ok),
-    WINAPK_SHIM("lchown", g_file_ok),
-    WINAPK_SHIM("fchownat", g_file_ok),
+    WINAPK_SHIM("fchmodat", g_fchmodat),
+    WINAPK_SHIM("chown", g_chown),
+    WINAPK_SHIM("fchown", g_fchown),
+    WINAPK_SHIM("lchown", g_chown),
+    WINAPK_SHIM("fchownat", g_fchownat),
     {"__sF", g_sF},
     {"stdin", &g_stdin_var},
     {"stdout", &g_stdout_var},

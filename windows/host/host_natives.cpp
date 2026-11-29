@@ -59,9 +59,11 @@ const char* const kHostClasses[] = {
     "com.macapk.loader.GamepadBridge",
     "com.macapk.loader.HostAccessibility",
     "com.macapk.loader.HostBluetooth",
+    "com.macapk.loader.HostBluetoothClassic",
     "com.macapk.loader.HostBrowserTab",
     "com.macapk.loader.HostNotifications",
     "com.macapk.loader.HostRadios",
+    "com.macapk.loader.HostWifiConnection",
     "com.macapk.loader.HostVideo",
     "com.macapk.loader.LocationBridge",
     "com.macapk.loader.NativeAudio",
@@ -75,6 +77,7 @@ const char* const kHostClasses[] = {
     "com.macapk.loader.NativeOs",
     "com.macapk.loader.NativeSqlite",
     "com.macapk.loader.WinProcesses",
+    "com.macapk.loader.UserVerificationBridge",
     "com.macapk.loader.WindowsTextInput",
     "com.macapk.loader.monet.HostWallpaper",
     "javax.microedition.khronos.egl.MacApkEGL10",
@@ -116,7 +119,9 @@ const HostMethods kProviders[] = {
     native_camera_methods(),
     native_vulkan_methods(),
     native_radios_methods(),
+    native_wifi_connect_methods(),
     native_bluetooth_methods(),
+    native_bluetooth_classic_methods(),
     native_location_methods(),
     native_activity_methods(),
     native_signin_methods(),
@@ -127,6 +132,7 @@ const HostMethods kProviders[] = {
     native_accessibility_methods(),
     native_text_input_methods(),
     native_data_protection_methods(),
+    native_user_verification_methods(),
 };
 
 const JNINativeMethod* implementation_of(const char* clazz, const char* name, const char* sig) {

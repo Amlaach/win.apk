@@ -99,7 +99,6 @@ constexpr int kSsOnstack = 1, kSsDisable = 2;
 constexpr uint64_t kMinSigStkSz = 2048;
 constexpr uintptr_t kSigDfl = 0, kSigIgn = 1;
 constexpr int kMaxNoProgress = 3;
-constexpr uint32_t kAppUid = 10100;  // misc.cpp's getuid
 
 bool valid(int sig) { return sig >= 1 && sig <= kSigCount; }
 
@@ -928,7 +927,7 @@ int raise_self(int sig) {
     info.signo = sig;
     info.code = kSiTkill;  // raise() is tgkill() in Bionic
     info.kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-    info.kill.uid = kAppUid;
+    info.kill.uid = app_uid();
     run_handler(sig, act, &info, &ctx);
     return 0;
 }
@@ -963,7 +962,7 @@ extern "C" void winapk_sig_async_entry(int sig, CONTEXT* saved) {
             info.signo = sig;
             info.code = kSiTkill;
             info.kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-            info.kill.uid = kAppUid;
+            info.kill.uid = app_uid();
             run_handler(sig, act, &info, saved);
         }
     }
@@ -1103,7 +1102,7 @@ void fill_waited(GuestSiginfo* info, int sig) {
     info->signo = sig;
     info->code = kSiTkill;
     info->kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-    info->kill.uid = kAppUid;
+    info->kill.uid = app_uid();
 }
 WINAPK_GUEST_ABI int g_sigwait(const uint64_t* set, int* sig) {
     if (!set || !sig) return kEINVAL;  // an errno value, not -1
@@ -1297,7 +1296,7 @@ int priority_targets(int which, int who, std::vector<DWORD>* out) {
             *out = process_threads();
             return out->empty() ? kESRCH : 0;
         case kPrioUser:
-            if (who != 0 && static_cast<uint32_t>(who) != kAppUid) return kESRCH;
+            if (who != 0 && static_cast<uint32_t>(who) != app_uid()) return kESRCH;
             *out = process_threads();
             return out->empty() ? kESRCH : 0;
         default:
