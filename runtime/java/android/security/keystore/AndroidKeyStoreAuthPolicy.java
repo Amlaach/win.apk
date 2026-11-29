@@ -26,11 +26,14 @@ final class AndroidKeyStoreAuthPolicy {
         this.invalidatedByBiometricEnrollment = invalidatedByBiometricEnrollment;
         this.randomizedEncryptionRequired = randomizedEncryptionRequired;
     }
+    // setInvalidatedByBiometricEnrollment (true by default, as on Android) is accepted and kept, so
+    // KeyInfo reports it, but no enrollment change invalidates the key: Windows Hello's dialog always
+    // accepts the Hello PIN beside a biometric, and enrolling a new fingerprint or face needs that PIN,
+    // so the attack the flag guards against on a phone (someone enrolls their own finger) already
+    // passes the prompt. Refusing the flag refused nearly every biometric key an app makes.
     static AndroidKeyStoreAuthPolicy from(KeyGenParameterSpec spec, String algorithm, int bits)
             throws InvalidAlgorithmParameterException {
         if (!spec.isUserAuthenticationRequired()) return NONE;
-        if (spec.isInvalidatedByBiometricEnrollment() && spec.getUserAuthenticationType() == KeyProperties.AUTH_BIOMETRIC_STRONG)
-            throw new InvalidAlgorithmParameterException("Biometric-enrollment invalidation is unavailable on this software backend");
         validate(algorithm, spec.getPurposes(), spec.getUserAuthenticationValidityDurationSeconds(), spec.getUserAuthenticationType(),
                 spec.isUserPresenceRequired(), spec.isUserConfirmationRequired(), spec.isUnlockedDeviceRequired(),
                 spec.isUserAuthenticationValidWhileOnBody(), spec.getMaxUsageCount());
@@ -41,13 +44,11 @@ final class AndroidKeyStoreAuthPolicy {
             throw new InvalidAlgorithmParameterException("Time-bounded key validity is unavailable for host authentication keys");
         return new AndroidKeyStoreAuthPolicy(true, spec.getUserAuthenticationValidityDurationSeconds(), spec.getUserAuthenticationType(),
                 spec.getPurposes(), bits, spec.getDigests(), spec.getEncryptionPaddings(), spec.getSignaturePaddings(),
-                spec.getBlockModes(), false, spec.isRandomizedEncryptionRequired());
+                spec.getBlockModes(), spec.isInvalidatedByBiometricEnrollment(), spec.isRandomizedEncryptionRequired());
     }
     static AndroidKeyStoreAuthPolicy from(KeyProtection spec, String algorithm, int bits)
             throws InvalidAlgorithmParameterException {
         if (!spec.isUserAuthenticationRequired()) return NONE;
-        if (spec.isInvalidatedByBiometricEnrollment() && spec.getUserAuthenticationType() == KeyProperties.AUTH_BIOMETRIC_STRONG)
-            throw new InvalidAlgorithmParameterException("Biometric-enrollment invalidation is unavailable on this software backend");
         validate(algorithm, spec.getPurposes(), spec.getUserAuthenticationValidityDurationSeconds(), spec.getUserAuthenticationType(),
                 spec.isUserPresenceRequired(), spec.isUserConfirmationRequired(), spec.isUnlockedDeviceRequired(),
                 spec.isUserAuthenticationValidWhileOnBody(), spec.getMaxUsageCount());
@@ -58,7 +59,7 @@ final class AndroidKeyStoreAuthPolicy {
             throw new InvalidAlgorithmParameterException("Time-bounded key validity is unavailable for host authentication keys");
         return new AndroidKeyStoreAuthPolicy(true, spec.getUserAuthenticationValidityDurationSeconds(), spec.getUserAuthenticationType(),
                 spec.getPurposes(), bits, spec.getDigests(), spec.getEncryptionPaddings(), spec.getSignaturePaddings(),
-                spec.getBlockModes(), false, spec.isRandomizedEncryptionRequired());
+                spec.getBlockModes(), spec.isInvalidatedByBiometricEnrollment(), spec.isRandomizedEncryptionRequired());
     }
     private static void validate(String algorithm, int purposes, int timeout, int types, boolean presence,
             boolean confirmation, boolean unlocked, boolean onBody, int maximum) throws InvalidAlgorithmParameterException {

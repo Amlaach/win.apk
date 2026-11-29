@@ -4341,7 +4341,10 @@ every such change is listed here:
   `windows/host/user_verification.h`, `winapk-user-verification-test`). Every prompt used to end in
   "Host user verification is not enabled in this runtime". `android/hardware/biometrics/BiometricManager.java`:
   `Strings`' labels are Android's ("Use biometrics", "Use screen lock") instead of upstream's Touch ID and Mac
-  password.
+  password. `android/security/keystore/AndroidKeyStoreAuthPolicy.java`: a key with
+  `setInvalidatedByBiometricEnrollment` (Android's default) is made and the flag kept for `KeyInfo`, instead of
+  refused, which refused nearly every biometric key; no enrollment change invalidates it (the Hello PIN, needed
+  to enroll, passes the prompt anyway).
 
 ## License
 
