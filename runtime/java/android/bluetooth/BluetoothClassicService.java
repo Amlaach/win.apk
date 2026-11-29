@@ -296,6 +296,14 @@ final class BluetoothClassicService {
     static boolean createBond(final BluetoothDevice device) {
         if (!sHost.enabled()) return false;
         enforceConnect("createBond");
+        // A device an LE scan found (and classic discovery did not): Windows'
+        // classic pairing cannot bond it, and LE pairing is not offered. False,
+        // as before this service, so an app goes on to connect GATT instead of
+        // waiting for a pairing that would fail.
+        if (device.getType() == BluetoothDevice.DEVICE_TYPE_LE) {
+            android.util.Log.i(TAG, "createBond: LE-only device, LE pairing not offered");
+            return false;
+        }
         int state = liveBondState(device, BluetoothDevice.BOND_NONE);
         if (state != BluetoothDevice.BOND_NONE) return state == BluetoothDevice.BOND_BONDING;
         final String address = device.getAddress();

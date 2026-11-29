@@ -285,6 +285,13 @@ public class BluetoothClassicTest {
         check("no UUID after a failed bond", h.count(BluetoothDevice.ACTION_UUID), 0);
         check("not bonded", speaker.getBondState(), BluetoothDevice.BOND_NONE);
 
+        System.out.println("an LE scan's device");
+        h = fresh();
+        BluetoothDevice le = new BluetoothDevice("C0:11:22:33:44:55", "Band", BluetoothDevice.DEVICE_TYPE_LE, false);
+        check("createBond of an LE-only device: false, as before", le.createBond(), false);
+        Thread.sleep(100);
+        check("  nothing sent, nothing paired", h.sent.size() + " " + h.bonded.size(), "0 1");
+
         System.out.println("a pairing call that throws");
         h = fresh();
         h.pairThrows = true;
