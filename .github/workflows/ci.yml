@@ -689,6 +689,16 @@ jobs:
             --add-exports java.base/jdk.internal.util=ALL-UNNAMED \
             -Dwinapk.android.root="$(cygpath -w "$RUNNER_TEMP")" \
             -cp "$(cygpath -w build/android-paths-test)" AndroidPathsTest
+      - name: Run the AndroidCAStore test (the roots only Windows trusts as user-added CAs)
+        run: |
+          # HostTrust's "jdk-" roots are "system:" entries, its "windows-" roots (a filtering proxy's,
+          # a company's) "user:<subject_hash_old>.<n>" ones and PEM files in cacerts-added, which
+          # Chrome reads as locally trusted roots (X509Util.getUserAddedRoots). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/ca-store-test \
+            runtime/java/android/security/keystore/AndroidCAStoreSpi.java \
+            runtime/java/com/macapk/loader/NativeLog.java windows/test/java/AndroidCAStoreTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/ca-store-test)" AndroidCAStoreTest
       - name: Run the dynamic DEX cache dir test (converted jars under the data dir's host name)
         run: |
           # A DEX converted at run time goes to <data dir>/code_cache/macapk-dex by the data dir's
