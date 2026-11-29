@@ -99,6 +99,11 @@ Installs run one at a time, in a small install window:
 - When it is done: **Open** starts the app, **Close** closes the window, and
   **Show in library** opens the library with the app selected. With several
   apps each one has its own **Open**.
+- An app opened while it is being installed or updated (its shortcut, its
+  tile) shows its starting window at once and opens when the install is done,
+  as the version just installed. A phone's launcher shows such an app's icon
+  greyed out with the install's progress and does not open it until the
+  install is done.
 - When it fails: one sentence on why, **Report a problem** under it (see
   [Reporting a problem](troubleshooting.md#reporting-a-problem)), **Show log** (the install
   log, in the window) and **Copy details** (the reason, Win.apk's version and
@@ -262,9 +267,13 @@ Win.apk keeps the Java classes every app loads (the JDK's and the Android
 framework's) ready in a file every app start maps, instead of reading and
 checking them again each time (class-data sharing): a fifth off a typical
 start, and about 30 MB less memory per running app. The installer makes that
-file once per Win.apk version, before any app starts (else Win.apk makes it in
-the background at the first app install): a few seconds of one core at low
-priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`.
+file once per Win.apk version, before any app starts: a few seconds of one core
+at low priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`. When the
+installer did not (Win.apk copied rather than installed, or the file deleted),
+the next app install makes it beside its own work and, if it is not done yet,
+waits for it at its end: the install window then says **Getting Win.apk ready.
+This happens once.** (a few seconds; at most 30). Nothing of it goes on after the
+install window, the app or Win.apk is closed: it is made again next time.
 
 The library marks a running app with a green badge on its tile and counts
 them under its title, whether it was opened from the library or from its
@@ -691,6 +700,11 @@ kept in `%LOCALAPPDATA%\Win.apk\updates` until the update has been installed.
 ## Wi-Fi and Bluetooth
 
 Apps see the PC's Wi-Fi and the Bluetooth devices paired in Windows Settings.
+An app that looks for nearby Bluetooth devices finds the ones in pairing
+mode, and when it pairs with one, Windows' own pairing window asks you to
+confirm (or to type the device's PIN); nothing is paired without you.
+Apps cannot remove a pairing: that is done in Windows Settings only, so
+an app never unpairs your headphones or keyboard.
 Network names and scan results need location access for desktop apps in
 Windows' privacy settings, as Android needs the location permission. What
 exactly works is in [Compatibility](APPS.md#the-pcs-hardware).
@@ -921,6 +935,34 @@ There are no switches that change how Win.apk behaves: what the runtime reads
 from its environment carries a setting from the launcher, serves a test, or
 turns on a log. [`windows/README.md`](../windows/README.md#environment-variables)
 lists every one.
+
+### Command-line flags for Chromium-based apps
+
+Chrome and other apps built on Chromium read their command-line flags from a
+file, as they do on a phone. Every build reads `/data/local/<name>-command-line`
+(Chrome's is `chrome-command-line`), a folder only root can write on a phone.
+The other spelling, under `/data/local/tmp`, is read only by a debuggable
+build or by the app set as the debug app with USB debugging on, and Win.apk
+reports neither. Win.apk's `/data/local` is a folder you own, so here you are
+root: put the file in `%LOCALAPPDATA%\Win.apk\android\data\local\` and start
+the app again.
+
+```bat
+mkdir "%LOCALAPPDATA%\Win.apk\android\data\local"
+echo chrome --single-process> "%LOCALAPPDATA%\Win.apk\android\data\local\chrome-command-line"
+```
+
+The first word is the program's name and is ignored; the rest are Chromium
+switches. Chrome writes the flags it read to its log
+(`cr_CommandLine: COMMAND-LINE FLAGS: [...] (from /data/local/chrome-command-line)`).
+The file is the device's, as on a phone: every app that reads that name sees
+it (Chrome's stable, beta, dev and canary builds all read
+`chrome-command-line`). Delete the file to go back.
+
+`--single-process` runs Chrome's renderer, GPU and utility code inside the
+browser's own process. Without it Chrome starts them as services declared
+`android:isolatedProcess`, each of which needs a process of its own, which
+Win.apk does not start yet.
 
 ## Troubleshooting
 

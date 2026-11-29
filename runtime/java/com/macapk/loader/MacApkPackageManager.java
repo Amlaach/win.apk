@@ -4383,6 +4383,7 @@ public final class MacApkPackageManager extends PackageManager {
         info.enabled     = entry.enabled;
         info.exported    = entry.exported;
         info.permission  = entry.permission;
+        if (entry.isolatedProcess) info.flags |= ServiceInfo.FLAG_ISOLATED_PROCESS;
         if ((flags & GET_META_DATA) != 0 && !entry.metaData.isEmpty()) {
             android.os.Bundle md = new android.os.Bundle();
             for (Map.Entry<String, String> e : entry.metaData.entrySet()) {

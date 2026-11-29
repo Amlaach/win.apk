@@ -416,6 +416,10 @@ public final class Manifest {
          *  service, and SDKs check it before scheduling (IBM Trusteer's TAZ in
          *  Discount and Mercantile refused to start without it). */
         public String permission;
+        /** android:isolatedProcess: the service runs, on Android, in a process of its own made
+         *  for it, with no permissions (ServiceInfo.FLAG_ISOLATED_PROCESS). Chromium's
+         *  sandboxed renderers are such services. */
+        public boolean isolatedProcess;
         public ServiceEntry(String n, boolean en, boolean exp,
                              java.util.Map<String, String> md) {
             this(n, en, exp, md, null, null);
@@ -1636,6 +1640,8 @@ public final class Manifest {
                         svcPerm = ((Element) child.getParentNode()).getAttributeNS(ANDROID_NS, "permission");
                     }
                     svc.permission = (svcPerm == null || svcPerm.isEmpty()) ? null : svcPerm;
+                    svc.isolatedProcess = "true".equalsIgnoreCase(
+                        child.getAttributeNS(ANDROID_NS, "isolatedProcess"));
                     services.put(name, svc);
                 } else if ("provider".equals(childTag)) {
                     // ContentProvider declaration. Used by SDKs that

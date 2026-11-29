@@ -199,15 +199,21 @@ plain JDK, or a patch rebuilt since, keeps them and runs without CDS). The
 framework archive is dumped by `java -Xshare:dump` before any app starts, as
 Android compiles its framework at an update: by Win.apk's installer
 (`winapk-runtime --cds-prepare`, hidden, at the end of the setup), else beside
-the first app install (`--install-only` starts `winapk-runtime --cds-dump` in the
-background at below-normal priority and does not wait for it; an app start that
-finds no archive while that dump runs waits for it, 30 s at most, and maps it), from
-the class list Win.apk ships (`lib\winapk-framework.classlist`, the classes at
-least three of the ten smoke apps load). Only when neither made it does an app
-start record the classes it loads and dump in the background after its first
-frame (`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app
-(the dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
-second's (measured on windows-latest) while it was the rule. The key changes with the
+the first app install (`--install-only` starts `winapk-runtime --cds-dump` at
+below-normal priority beside its own work and waits for it at its end, 30 s at
+most, while the install window says "Getting Win.apk ready. This happens once.";
+an app start that finds no archive while that dump runs waits for it, 30 s at most,
+and maps it), from the class list Win.apk ships (`lib\winapk-framework.classlist`,
+the classes at least three of the ten smoke apps load). Only when neither made it
+does an app start record the classes it loads and dump 10 s after its first frame
+(`winapk-runtime --cds-dump`): a second JVM of about 200 MB beside the app (the
+dump's heap is its own, `-Xmx96m`), which made a first start's peak twice a
+second's (measured on windows-latest) while it was the rule. No dump outlives the
+app or install that started it: it runs in a job of that process which ends it
+with the process, so closing an app or Win.apk stops it, and the next install or
+start makes it again; the working files a dump or a recording start cut off leaves
+(`<stem>.<pid>.classlist`, `.merged.classlist`, `.part`) are deleted by the next
+dump and when an archive first maps. The key changes with the
 graphics, the JRE, the jars, the shipped list and the JVM options; HotSpot itself checks the
 JRE and the jars when it maps the file and otherwise starts without it. A new
 archive is checked whole (`-XX:+VerifySharedSpaces`) on its first use and
@@ -302,12 +308,12 @@ functions, every one declared with the System V calling convention
 | `string.cpp` | `string.h`, ctype, 32-bit `wchar_t`, `strto*`, the FORTIFY `_chk` variants |
 | `printf.cpp` | A printf engine that reads the System V `va_list`; the printf and scanf families; liblog's variadic calls |
 | `pthread.cpp` | Mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress`, over Bionic's struct layouts; cleanup handlers (`pthread_exit` runs the pending ones); semaphores |
-| `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
+| `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, `fcntl(F_GETFL)` with the access mode the file was opened for (its handle's granted access), directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
 | `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback |
 | `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device; `/proc/self/exe` is `app_process64` to `readlink` and to `open`, and that image's `DT_DEBUG` holds the linker's `r_debug` in memory (`include/winapk/process_image.h`; app packers choose their loader's build by them, DexProtector keys its code by `r_debug.r_brk`); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
 | `looper.cpp` | The NDK's `ALooper` |
 | `misc.cpp` | Clocks and time, `strptime`, `mmap` on `VirtualAlloc` (with `PROT_NONE` as a reservation; a file mapped `MAP_SHARED`, or read-only, is a view of the file (`MapViewOfFile`), also `MAP_FIXED` into an untouched reservation, so writes reach the file and every mapping sees them; a writable private one is a copy); `mprotect`, `munmap` and `madvise(MADV_DONTNEED)` go region by region (`VirtualQuery`), as a range may hold reserved and committed pages of several allocations: opening a reserved page commits it, `PROT_NONE` leaves a reserved one as it is and keeps a committed one's contents, `MADV_DONTNEED` decommits and commits again in a mapping made here, system properties, the guest environment (`setenv`, `putenv`, `clearenv`), `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap` (Gecko's allocator), `sysconf`, `uname`, `getauxval`, `sched_getaffinity` (the process's affinity), `fork`/`vfork` (-1, `ENOSYS`: a Windows process cannot be copied; `process.cpp` starts programs), `random(3)` as Bionic's (NetBSD's) generator, libm (the `long double` rounding functions on binary128), libandroid's `ATrace` (tracing off) |
-| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay) |
+| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay). The programs an app starts are its process group, as on Android, where the activity manager kills an app's process group when its process dies (`ProcessList.killProcessGroup`): a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that the app's process holds (`app_process_group`; the app's process is not in it, so the system broker and the AOT worker it starts outlive it), which every program joins before it runs (`--exec --app-job <pid>:<handle>`, `join_app_process_group`; ProcessBuilder's by `winapk.app.job`) and a program's own programs are born in. A program lives as long as the app, whichever program started it (a helper that starts a daemon and exits leaves the daemon running), and none outlives the app's process however it ends, so none holds the app's files after it; a program whose app has already ended ends at once |
 | `locale.cpp` | The C and C.UTF-8 locales libc++ builds on, UTF-8 conversion, `wctype.h` |
 | `signal.cpp` | Signals delivered to guest handlers: a vectored exception handler maps access violations, illegal instructions, divide errors and breakpoints to SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and calls the handler with Bionic's `siginfo_t` and `ucontext_t` (registers written back, so a handler can fix the fault or redirect `rip`); `SA_SIGINFO`, `SA_ONSTACK` with `sigaltstack`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`; `raise`, `kill`, `tgkill`, `abort` synchronously (`abort()`'s log line carries the message `android_set_abort_message` kept, libc++abi's "terminating due to uncaught exception ..." among them), `pthread_kill` by suspending the target and injecting the call when it is in guest code, else by posting the signal to it and waking the wait it sleeps in (a futex, condition variable, semaphore, `pthread_join`, poll, read, sleep), which then runs the handler and returns `EINTR` or waits on (`SA_RESTART`) as Linux's call would, so a Windows lock the target holds is never under a handler; a handler that declines three times leaves the fault to the crash report. Not delivered: faults in HotSpot or in Windows DLLs, faults in arm64 guest code, handlers in arm64 libraries. POSIX timers do not fire |
 | `setjmp.cpp` | `setjmp` and `longjmp` for guest code |
@@ -720,7 +726,7 @@ how CI boots apps.
 | Proxy | Windows' own: the JVM runs with `java.net.useSystemProxies=true`, so java.net's default `ProxySelector` asks WinHTTP per address (a manual proxy with its exceptions, a PAC script, WPAD); an app's own selector or `http.proxyHost` comes first. `ConnectivityManager.getDefaultProxy` reports none | `runtime_main.cpp` (`jvm_options`) |
 | Wi-Fi | `HostRadios` over the Native Wifi API: state, the current connection (SSID, BSSID, RSSI, frequency, link speed), the DHCP configuration from `GetAdaptersAddresses`, scans, and `WlanRegisterNotification` events pumped by one Java thread into the state, connection, signal and scan-results broadcasts. Network names need Windows' location access, as Android needs the location permission | `native_radios.cpp` |
 | Joining a Wi-Fi network for an app | `ConnectivityManager.requestNetwork` with a `WifiNetworkSpecifier` goes to `android.net.WifiNetworkRequests` (the matching network: an exact SSID by name, a pattern in the scans; the `Network` with AOSP's local-only capabilities and the callbacks in AOSP's order), a legacy app's `WifiManager.enableNetwork` likewise; both are served by `com.macapk.loader.WifiConnections` (AOSP's WifiNetworkFactory: one request at a time, the user's approval through `Win.apk.exe wifi-connect`, the launcher's **Device to use with <app>** over the app's window, remembered for the run; the join; the watch for a drop; the way back). `HostWifiConnection` joins through `host/wifi_session.h` over the Native Wifi API: the network in use is remembered, the device's joined with `WlanConnect` on a temporary profile (`host/wifi_profile.h`: nothing saved, `connectionMode` manual, the cipher the network advertises), its outcome and its end from the connection notifications on a client handle of its own; on release, a drop, a failed or timed-out join (and one Windows completes after it timed out) the device's network is left and the saved profile in use before joined again (else Windows' auto-connect picks); a join counts once the interface has an address (DHCP), as Android's onAvailable waits for provisioning. Before every join `host/wifi_guard.h` starts `Win.apk.exe wifi-guard`, a windowless watchdog holding only the app's process handle, which the library's `end_background_work` never ends: once the app's process ends without having given the network back (a crash, a kill), it leaves the device's network the same way, then exits; the app stops it once it has. The dialog gets the SSID as hex (`--ssid-hex`) and shows it quoted and escaped. Windows has one Wi-Fi connection, so unlike a phone's local-only network the whole PC is on the device's network meanwhile; `Network.bindSocket` binds to the interface's address. Tested over stand-ins for Windows' Wi-Fi and the dialog: `winapk-wifi-connect-test`, `WifiConnectTest.java` | `native_wifi_connect.cpp` |
-| Bluetooth | `HostBluetooth`: the paired devices (bluetoothapis), RFCOMM sockets both ways on Winsock `AF_BTH` (the SDP query for the channel, `WSASetService` for a server's record), LE scans on the `BluetoothLEAdvertisementWatcher` and the GATT client (services, reads, writes, notifications through the CCCD, MTU) on the WinRT `Windows.Devices.Bluetooth` APIs through their C ABI, declared in the file. Permissions as AOSP's service: `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN`, location for scan results unless `neverForLocation`. Not there: classic discovery and pairing, LE advertising and the GATT server, profiles, L2CAP | `native_bluetooth.cpp`, `bluetooth_util.h` |
+| Bluetooth | `HostBluetooth`: the paired devices (bluetoothapis), RFCOMM sockets both ways on Winsock `AF_BTH` (the SDP query for the channel, `WSASetService` for a server's record), LE scans on the `BluetoothLEAdvertisementWatcher` and the GATT client (services, reads, writes, notifications through the CCCD, MTU) on the WinRT `Windows.Devices.Bluetooth` APIs through their C ABI, declared in the file. `HostBluetoothClassic`: classic discovery (`startDiscovery`: five 2.56 s inquiries, `BluetoothFindFirstDevice` with `fIssueInquiry`, the devices Windows has not paired reported as `ACTION_FOUND` with name and class, no RSSI; `ACTION_NAME_CHANGED`, `DISCOVERY_STARTED`/`FINISHED`), pairing (`createBond` through Windows' own pairing UI, `BluetoothAuthenticateDeviceEx` with no callback, so the user confirms there; `ACTION_BOND_STATE_CHANGED`, a failure as BOND_NONE with its reason; `removeBond` answers false and never removes a Windows pairing: on AOSP 14 it needs `BLUETOOTH_PRIVILEGED`) and service UUIDs (`getUuids` from the services Windows installed for a paired device, `fetchUuidsWithSdp` by a fresh SDP search, `ACTION_UUID`), kept by `android.bluetooth.BluetoothClassicService`, AOSP's AdapterService/RemoteDevices/BondStateMachine in the app's process. Permissions as AOSP's service: `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN`, location for scan and discovery results unless `neverForLocation`. Not there: `ACTION_PAIRING_REQUEST` (Windows asks), LE advertising and the GATT server, profiles, L2CAP | `native_bluetooth.cpp`, `native_bluetooth_classic.cpp`, `bluetooth_util.h` |
 | Clipboard | Text, HTML, URLs, with the concealed formats for sensitive clips | `native_clipboard.cpp` |
 | File and folder pickers | `IFileOpenDialog` / `IFileSaveDialog` | `native_picker.cpp` |
 | Game controllers | XInput, polled | `native_gamepad.cpp` |
@@ -1121,7 +1127,8 @@ the change refused from anyone but the launcher.
    install window and the library's tile show a new app's own icon and name
    while it is converted, as Android's installer does (`pending_look` in the
    launcher). When this Win.apk has no framework archive yet, its dump starts
-   here too, in the background (above), and the install does not wait for it.
+   here too (above), and the install waits for it at its end, once per Win.apk
+   version, the install window saying "Getting Win.apk ready".
 4. If the app has only arm64 libraries, a background `winapk-runtime
    --aot-translate` starts for each: `winapk-aot` writes C, clang compiles it
    into `<lib>.so.aot.dll`. Nothing waits for it.
@@ -1166,8 +1173,10 @@ the change refused from anyone but the launcher.
 
 ## A run, step by step
 
-1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`) shows the
-   app's starting window at once: a normal window with the app's name and
+1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`, which a
+   running launcher is handed, as Explorer's files are, so that one process
+   serves the library and every app it starts) shows the app's starting
+   window at once: a normal window with the app's name and
    icon on its frame and the icon in its middle, as Android's starting window
    is, of the size the app's window will open at (`host/window_fit.h`, the
    arithmetic the runtime sizes its window with) and with the app's
@@ -1287,7 +1296,12 @@ the change refused from anyone but the launcher.
    to that task manager. Services, broadcasts and the app's
    providers run through `ActivityThread` too (the activity manager's
    `ActiveServices` and `ActiveBroadcasts`, `installContentProviders`); a
-   service or receiver of another app is the system broker's. The framework
+   service or receiver of another app is the system broker's. A service
+   declared `android:isolatedProcess` (`ServiceInfo.FLAG_ISOLATED_PROCESS`,
+   Chromium's sandboxed renderers) is not started: Android gives it a new
+   process of its own, which Win.apk does not, and hosted in the app's process
+   it takes over that process's statics; its bind fails as one whose process
+   cannot be started does (`bindService` returns false). The framework
    has no `Activity`, `Application`, `ActivityThread`, `Service` or
    `BroadcastReceiver` of its own: it is compiled against AOSP's
    (`windows/scripts/aosp_app_take.sh`), and asks the process's Application
@@ -1311,7 +1325,7 @@ default; `--data` moves it for a direct run):
 | `app_uids.properties`, `system_ce\0\`, `installer-of-record.properties`, `run\system-ready` | With Google services on: per-package uids, the accounts service's store (`accounts_ce.dat`, sealed with DPAPI), which app installed which, the broker's readiness |
 | `logs\system.log`, `logs\services\` | The system broker and the apps it starts as service hosts |
 | `aot-cache\` | Whole arm64 translations shared between apps, `<key>.aot.dll` (kept under 2 GB, least recently used first); a `*.tmp` is a write in progress, or one a killed worker left (deleted when an hour old) |
-| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `.classlist` while a first start records, and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
+| `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `<stem>.<pid>.classlist` while a first start records (and a dump's `.merged.classlist` and `.part` while it runs; a cut-off one's are deleted by the next dump), and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
 | `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `applinks\<package>.properties` (App Link verdicts per domain, written only when a sign-in needed one: 7 days, an unreachable site 1 hour, dropped when the APK changes) |
 | `run\<package>.pid` | Each running app's run lock |
 | `staging\` | The install helper's staging area |
@@ -1341,6 +1355,35 @@ private-use character U+F000 + the character, the mapping WSL and Cygwin use
 on disk), and directory listings under an Android path (the shim's `readdir`
 and `scandir`, `File.list`, a `DirectoryStream`) turn the names back. Host
 paths (`C:\...`) are never rewritten.
+
+A file's mode and owner are Android's too, from what Windows keeps: one bit,
+owner-write, as the file's read-only attribute. The shim's `stat` gives a
+directory 0771, a file 0660, or 0440 when it is read-only, and the app's uid
+as owner and group; its `chmod`, `fchmod` and `fchmodat` set or clear the
+attribute by owner-write, and `chown` to anyone but the app is EPERM.
+java.nio's default file
+system lists the `posix`, `unix` and `owner` views, as Android's does (the
+java.base overlay's `sun.nio.fs.WinApkPosixFileAttributeView`, with its
+`WindowsFileSystemProvider`, `WindowsFileSystem` and `WindowsFileStore`):
+`PosixFileAttributes` and the `posix:` and `unix:` names read the same modes
+(and `unix:ino`/`unix:dev`, the NTFS file index and volume serial the shim's
+`stat` gives), and `Files.setPosixFilePermissions`, `Os.chmod` or a create's
+`posix:permissions` set or clear the read-only attribute by owner-write
+(zip4j sets each extracted file's mode, and failed on the JDK's
+`UnsupportedOperationException`). Read is always set, execute on directories
+only; the other bits, and any directory's mode, are not kept. The owner and
+group are the app's uid, `Process.myUid()`: one identity, which Boot gives
+the shim once the manifest is read (`NativeCocoa.setAppUid`, its `getuid` and
+`stat`; `--exec --uid` for a program the app starts) and the java.base overlay
+(`winapk.app.uid`), and which `Os.getuid()` and `Os.stat`'s `st_uid` give
+(`u0_a<n>`, as the shim's `getpwuid`); a chown to anyone else fails with
+EPERM, as for an app on a phone (the shim's `chown`, java.nio's owner view,
+and `Os.chown`/`lchown`/`fchown`, which `Os.fstat`'s `st_uid` agrees with). A read-only file is deleted, and replaced by
+a rename, a move or a copy over it, as `unlink(2)` and `rename(2)` do whatever
+its mode (the shim's `unlink` and `rename`, `Files.delete`, `File.delete`,
+`File.renameTo`, `Files.move` and `Files.copy` with `REPLACE_EXISTING`), which
+Windows alone refuses. What a phone keeps and Windows cannot: the group,
+other and execute bits, set-id, and a directory's mode.
 
 Settings live in `HKCU\Software\Win.apk`: `Theme`, `Language`, `PhoneSize`,
 `Landscape` (absent means landscape; 0 means portrait), `DesktopShortcut`,

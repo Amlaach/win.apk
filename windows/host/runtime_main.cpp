@@ -1837,6 +1837,12 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         v.push_back("-Dwinapk.jdk=" + jvm_path(o.jdk));
         v.push_back("-Dwinapk.lib=" + jvm_path(o.lib));
     }
+    // The app's process group: the job its Android programs join, ProcessBuilder's as the shim's
+    // (jdk.internal.util.WinApkExec, src/bionic/process.cpp). Held by this process; they end with it.
+    {
+        const std::string group = winapk::app_process_group();
+        if (!group.empty()) v.push_back("-Dwinapk.app.job=" + group);
+    }
     // Guest code's "/data/...", "/sdcard/..." resolve under the same folder.
     winapk::set_android_root(utf8(android_root.wstring()).c_str());
     // java.io and java.nio take "/data/...", "/storage/emulated/0/..." for the
@@ -2211,7 +2217,8 @@ DWORD WINAPI boot_thread(void* param) {
     HMODULE jvm = load_jvm(o.jdk);
     if (!jvm) return 1;
     std::vector<std::string> opts = jvm_options(*b);
-    // An install on a Win.apk with no framework archive yet starts its dump now, in the background (cds.h).
+    // An install on a Win.apk with no framework archive yet starts its dump now, beside its own work; the
+    // install waits for it at its end (cds.h).
     if (o.install_only) winapk::host::cds_dump_at_install();
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
@@ -2692,9 +2699,11 @@ int wmain(int argc, wchar_t** argv) {
         }
         convert.join();
         const int code = t && b.result == 0 && converted ? 0 : 1;
+        // The framework archive's dump this install started (cds_dump_at_install), while the install window
+        // is still up: it ends with this process, never after it.
+        winapk::host::cds_finish_install_dump();
         // Not a return: the JVM is still up, and framework threads the icon render started must not keep
-        // the process alive. A framework archive's dump this install started (cds_dump_at_install) is a
-        // process of its own and goes on.
+        // the process alive.
         std::fflush(stderr);
         TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     }
