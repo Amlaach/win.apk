@@ -1050,7 +1050,10 @@ jobs:
           sleep 5
           ls -la cdsdata/cds
           if ls cdsdata/cds/framework-aosp-*.jsa 2> /dev/null; then echo "a dump outlived the app"; exit 1; fi
-          if powershell -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.CommandLine -like '*--cds-dump*' -or \$_.CommandLine -like '*Xshare:dump*' } | % { \$_.CommandLine }" | grep .; then
+          # A dump is this stage's runtime (--cds-dump) or its JVM (-Xshare:dump): matched by the
+          # executable's path, so the query's own command line (which names both) is not one.
+          export WINAPK_STAGE="$(cygpath -w "$PWD/stage")\\"
+          if powershell -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.ExecutablePath -and \$_.ExecutablePath.StartsWith(\$env:WINAPK_STAGE, 'OrdinalIgnoreCase') -and (\$_.CommandLine -like '*--cds-dump*' -or \$_.CommandLine -like '*Xshare:dump*') } | % { \$_.ProcessId.ToString() + ' ' + \$_.CommandLine }" | grep .; then
             echo "a dump outlived the app"; exit 1
           fi
           ls cdsdata/cds/framework-aosp-*.*.classlist  # the start's recorded classes, its process gone
