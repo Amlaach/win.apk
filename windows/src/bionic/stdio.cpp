@@ -2543,7 +2543,8 @@ WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
 // setProt takes rights away from the region's mask (AnonRegion above); adding one back is EINVAL.
 WINAPK_GUEST_ABI int g_ASharedMemory_create(const char* name, size_t size) {
-    const int fd = g_memfd_create(name, 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
+    // The name is optional (NDK); libcutils' ashmem_create_region names a nameless memfd "none".
+    const int fd = g_memfd_create(name ? name : "none", 2);  // MFD_ALLOW_SEALING: an ashmem region has no seal
     if (fd < 0) return -1;
     if (g_ftruncate(fd, static_cast<int64_t>(size)) == 0) {
         // Its size is fixed: F_SEAL_GROW | F_SEAL_SHRINK, as libcutils' memfd regions (Android 16) have.
