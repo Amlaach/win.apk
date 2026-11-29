@@ -2364,6 +2364,10 @@ static void test_missing_forms(const char* dir) {
     deadline = in_ms(50);
     check("sem_clockwait takes a posted one", sem_clockwait(&sem, 1, &deadline) == 0, 0);
 
+    // A flag Linux does not know is EINVAL: how a caller probes for the call (Chromium's mojo passes ~0
+    // to both and CHECKs that they failed).
+    check("memfd_create and eventfd refuse flags Linux does not know: EINVAL",
+          memfd_create("", ~0u) == -1 && *__errno() == 22 && eventfd(0, ~0) == -1 && *__errno() == 22, 0);
     fd = ASharedMemory_create("region", 8192);
     char* shared = fd > 2 ? mmap(0, 8192, 3, 1, fd, 0) : (char*)-1;  // PROT_READ | PROT_WRITE, MAP_SHARED
     check("ASharedMemory_create gives a region of the size asked, to map",

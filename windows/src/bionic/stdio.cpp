@@ -838,6 +838,18 @@ WINAPK_GUEST_ABI int g_fstat(int fd, GuestStat* g) {
 // memfd_create: an anonymous file. A temporary file deleted on close behaves
 // the same for its uses (ftruncate, read/write, mmap of a private copy).
 WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
+    // Linux's flags: MFD_CLOEXEC 1, MFD_ALLOW_SEALING 2, MFD_HUGETLB 4 with its size in bits 26-31,
+    // MFD_NOEXEC_SEAL 8 or MFD_EXEC 0x10 (not both). Anything else is EINVAL, which is how a caller
+    // probes for memfd_create: Chromium's mojo passes ~0 and CHECKs that the call failed
+    // (ChannelLinux::KernelSupportsUpgradeRequirements); created anyway, its renderer ended at start.
+    if ((flags & ~(0x1fu | (0x3fu << 26))) || (flags & 0x18) == 0x18 || ((flags >> 26) && !(flags & 4))) {
+        *guest_errno() = kEINVAL;
+        return -1;
+    }
+    if (!name) {
+        *guest_errno() = kEFAULT;
+        return -1;
+    }
     wchar_t dir[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mfd", 0, path)) {
         set_errno_from_win32(GetLastError());
