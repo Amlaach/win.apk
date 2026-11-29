@@ -8031,9 +8031,12 @@ constexpr UINT kFitInstall = WM_APP + 20;
 
 // How far an install got, from the lines the runtime writes, in the order it works (runtime_main.cpp):
 // 0 starting, 1 installing, 2 reading the name and icon, 3 converting the code, the long part (which starts
-// beside the name and icon, so 2 shows only until the conversion has said so).
+// beside the name and icon, so 2 shows only until the conversion has said so), 4 the app's part done and the
+// install still making Win.apk's framework archive, once per Win.apk version (host/cds.cpp,
+// cds_finish_install_dump).
 int install_phase(const fs::path& log) {
     const std::string tail = read_tail(log, 128 * 1024);
+    if (tail.find("the install waits for it") != std::string::npos) return 4;
     if (tail.find("converting the app's code") != std::string::npos) return 3;
     if (tail.find("host natives:") != std::string::npos) return 2;
     if (tail.find("installing the app (once per install)") != std::string::npos) return 1;
@@ -8045,6 +8048,7 @@ const wchar_t* phase_text(int phase) {
         case 1: return L"Installing…";
         case 2: return L"Getting the app's name and icon…";
         case 3: return L"Converting the app's code. This happens once.";
+        case 4: return L"Getting Win.apk ready. This happens once.";
         default: return L"Preparing…";
     }
 }
@@ -8483,8 +8487,8 @@ void poll_install(HWND hwnd) {
         if (j.state != Job::kInstalling) continue;
         const int phase = (std::max)(j.phase, install_phase(install_log(j.name)));
         // The asking app's session moves with the install's steps (its progress bar, onProgressChanged).
-        static const char* const kStages[] = {"", "installing", "reading", "converting"};
-        if (g_helper_ui && phase > j.phase) helper_progress(0.1 + 0.25 * phase, kStages[phase]);
+        static const char* const kStages[] = {"", "installing", "reading", "converting", "converting"};
+        if (g_helper_ui && phase > j.phase) helper_progress((std::min)(0.95, 0.1 + 0.25 * phase), kStages[phase]);
         j.phase = phase;
         if (!find_app(j.name)) {  // a new app: what its install has written of it so far
             const PendingLook& look = pending_look(j.name);

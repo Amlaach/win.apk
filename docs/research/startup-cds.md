@@ -156,6 +156,15 @@ the jdk.* agents and the incubator modules: 146 → 122 MB.
   Win.apk changes them), and every JVM option that is not per launch
   (`MACAPK_JVM_OPTS` included). A new key dumps a new archive and deletes the
   old ones once it is in place.
+- No dump outlives what started it (November 2026): closing Win.apk ends every
+  process of it with no window (the launcher's `end_background_work`), so a dump
+  meant to go on after its app ended was cut off whenever the user closed Win.apk
+  soon after: a measured repro saw 25 in a row cut off, the archive never made,
+  and 29 working files (8 MB) left in `cds\`. The dump now runs in a job of the
+  app's or install's process that ends it with that process; the first app
+  install waits for it (the install window says "Getting Win.apk ready"), an app
+  start no longer dumps at its exit, and the next dump deletes the working files
+  of dead processes.
 - The dump runs in a process of its own (`winapk-runtime --cds-dump`), one at
   a time per user (a named mutex), into a temporary file renamed into place
   only after `java -Xshare:dump` succeeded, so an app closed early, a second
