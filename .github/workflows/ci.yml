@@ -941,6 +941,15 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/update-tests)" \
             com.macapk.loader.ProcessCrashesTest "$(cygpath -w "$RUNNER_TEMP")" | tee process-crashes-test.log
           grep -q "ALL PASSED" process-crashes-test.log
+      - name: Run the DexFile entries test
+        run: |
+          # dalvik.system.DexFile.entries() names classes with dots, as ART's DescriptorToDot does
+          # (ARouter's route scan keeps the names under its routes package and Class.forName's them).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dexfile-entries-test windows/test/java/DexFileEntriesTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/dexfile-entries-test)" DexFileEntriesTest             2>&1 | tee dexfile-entries-test.log
+          grep -q "ALL PASSED" dexfile-entries-test.log
       - name: Run the scan record test
         run: |
           # android.bluetooth.le.ScanRecord's parser over the advertising bytes
