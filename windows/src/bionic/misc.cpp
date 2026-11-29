@@ -1482,8 +1482,26 @@ WINAPK_GUEST_ABI void g_atrace_set_counter(const char*, int64_t) {}
 struct GuestRlimit {
     uint64_t cur, max;
 };
+// Whether the kernel could write [p, p + n) for a call: every page committed and writable. Linux
+// answers EFAULT for memory the process cannot write, where a write from here would be an access
+// violation in the host. Chrome relies on it: base::AssertMemoryIsReadOnly passes a page of its
+// read-only protected_memory section to getrlimit and CHECKs that the call fails with EFAULT.
+bool user_writable(const void* p, size_t n) {
+    if (!p) return false;
+    const auto lo = reinterpret_cast<uintptr_t>(p);
+    const uintptr_t hi = lo + n;
+    for (uintptr_t at = lo; at < hi;) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return false;
+        const DWORD w = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!(mbi.Protect & w) || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+        at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    return true;
+}
 // RLIMIT_STACK 3, RLIMIT_NOFILE 7; anything else is unlimited.
 WINAPK_GUEST_ABI int g_getrlimit(int resource, GuestRlimit* r) {
+    if (!user_writable(r, sizeof *r)) return *guest_errno() = kEFAULT, -1;
     const uint64_t kInfinity = ~uint64_t{0};
     r->cur = r->max = kInfinity;
     if (resource == 3) r->cur = r->max = 8 * 1024 * 1024;
@@ -1492,7 +1510,7 @@ WINAPK_GUEST_ABI int g_getrlimit(int resource, GuestRlimit* r) {
 }
 WINAPK_GUEST_ABI int g_setrlimit(int, const GuestRlimit*) { return 0; }
 WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimit* old) {
-    if (old) g_getrlimit(resource, old);
+    if (old && g_getrlimit(resource, old) != 0) return -1;
     return 0;
 }
 

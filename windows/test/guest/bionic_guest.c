@@ -105,6 +105,7 @@ int putenv(char*);
 void* mmap(void*, size_t, int, int, int, long);
 int munmap(void*, size_t);
 int mprotect(void*, size_t, int);
+int getrlimit(int, void*);
 int madvise(void*, size_t, int);
 extern char** environ;
 long sysconf(int);
@@ -2365,6 +2366,17 @@ static void test_missing_forms(const char* dir) {
           fd > 2 && ASharedMemory_getSize(fd) == 8192 && shared != (char*)-1 && (shared[8191] = 'm') == 'm', 0);
     if (shared != (char*)-1) munmap(shared, 8192);
     if (fd > 2) close(fd);
+    // A call the kernel writes its answer for fails with EFAULT on memory the process cannot write
+    // (Chrome's AssertMemoryIsReadOnly: getrlimit into a read-only page, then CHECK(errno == EFAULT)).
+    {
+        unsigned long long* page = mmap(0, 4096, 3, 0x22, -1, 0);           // MAP_PRIVATE | MAP_ANONYMOUS
+        const int ro = page != (void*)-1 && mprotect(page, 4096, 1) == 0 ? getrlimit(6, page) : 0;
+        const int ro_errno = *__errno();
+        const int rw = page != (void*)-1 && mprotect(page, 4096, 3) == 0 ? getrlimit(7, page) : -1;
+        check("getrlimit into a read-only page: EFAULT, not a crash; into a writable one: the limit",
+              ro == -1 && ro_errno == 14 && rw == 0 && page[0] == 8192, 0);
+        if (page != (void*)-1) munmap(page, 4096);
+    }
 
     check_str("nl_langinfo(CODESET)", nl_langinfo(1), "UTF-8");
     struct sysinfo si;

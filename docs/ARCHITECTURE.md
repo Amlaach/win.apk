@@ -526,7 +526,8 @@ sleeps, files (`openat` relative to a directory descriptor, with arm64's
 too; `read`, `pread64`, `readlinkat`, `fstatat` with arm64's `struct stat`,
 `flock`, `renameat`, `fdatasync`, the xattr calls 5-16, `ENOTSUP`...),
 `epoll` with arm64's 16-byte `struct epoll_event`, `eventfd2`, `timerfd`,
-`memfd_create`, `socket`, `connect`, `getrlimit`, `getcpu`, the `mlock`
+`memfd_create`, `socket`, `connect`, `getrlimit` (`EFAULT` into memory the
+process cannot write, as the kernel answers), `getcpu`, the `mlock`
 family, `mincore`, `uname`, `ptrace`, `prlimit64` and others whose structs
 both ABIs share. Where the kernel's interface is not libc's the kernel's is
 kept: `getcwd` returns the length, `getpriority` 20 - nice, `clock_nanosleep`
