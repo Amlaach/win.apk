@@ -90,7 +90,10 @@ page's Permissions rows, which stop a running app on revoke), single instance
 - Launching: `launch()` shows the starting window at once (`show_splash`: a
   normal window with the app's name, icon and AppUserModelID, of the size the
   app's window opens at, `app_window_size` over `host/window_fit.h`, the
-  runtime's own arithmetic); `run_thread` passes it as `WINAPK_START_WINDOW`,
+  runtime's own arithmetic); while an install of the app is under way in any
+  process (its `InstallClaim`, or queued here) `run_thread` waits for it to
+  end before it starts the runtime, which would otherwise take the install for
+  a running copy; `run_thread` passes it as `WINAPK_START_WINDOW`,
   so the runtime opens the app's window over it, and `WINAPK_READY_EVENT`,
   and waits on that or the process. Ready brings the app's window forward and
   closes the starting window; an exit with an error first turns it into the error with

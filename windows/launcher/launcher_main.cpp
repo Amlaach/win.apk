@@ -208,8 +208,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"All files", L"כל הקבצים"},
         {L"Install an Android app", L"התקנת אפליקציית Android"},
         {L"Installing {0}…", L"מתקין את {0}…"},
-        {L"{0} is still being installed.", L"{0} עדיין בהתקנה."},
-        {L"Remove {0}?", L"להסיר את {0}?"},
+            {L"Remove {0}?", L"להסיר את {0}?"},
         {L"Remove", L"הסרה"},
         {L"{0} was removed.", L"{0} הוסרה."},
         {L"Done", L"סיום"},
@@ -1310,6 +1309,17 @@ std::string launcher_error_line(const std::wstring& what, DWORD err) {
                         std::to_wstring(err) + L")\r\n");
 }
 
+// A line of the launcher's own at the end of `log` (an existing log, whose writer has ended).
+void append_log_line(const fs::path& log, const std::string& line) {
+    HANDLE f = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    const std::string text = line + "\r\n";
+    DWORD n = 0;
+    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
+    CloseHandle(f);
+}
+
 // The same line as a log of its own: `log` is replaced, since no runtime wrote it this time.
 void log_launcher_error(const fs::path& log, const std::wstring& what, DWORD err) {
     std::error_code ec;
@@ -1509,16 +1519,35 @@ RunEnd finish_run(const std::wstring& name) {
     return end ? *end : RunEnd{false, true, true};
 }
 
+bool install_under_way(const std::wstring& name);
+
 // Runs the app and reports to the library's window: kRunReady when its window is up (the
 // handshake's event), then kRunExited. The splash waits for the first.
 DWORD WINAPI run_thread(void* param) {
     std::unique_ptr<RunJob> job(static_cast<RunJob*>(param));
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE ready = CreateEventW(&sa, TRUE, FALSE, nullptr);
+    // An install or update of the app under way, here or in another process (another launcher's install
+    // window, the install helper): the app starts once it is in, as the copy just installed, with the splash
+    // up meanwhile. Started now, its runtime would find the install holding the app's single-instance lock,
+    // take it for a running copy, wait for that copy's window and end: nothing would open. Stopping the
+    // splash ends the wait too.
+    const ULONGLONG t0 = GetTickCount64();
+    bool waited = false;
+    for (;;) {
+        AcquireSRWLockShared(&g_proc_lock);
+        const bool stop = g_runs.stop_requested(job->name);
+        ReleaseSRWLockShared(&g_proc_lock);
+        if (stop || !install_under_way(job->name)) break;
+        waited = true;
+        Sleep(200);
+    }
     AcquireSRWLockShared(&g_proc_lock);
     const bool stopped_early = g_runs.stop_requested(job->name);
     ReleaseSRWLockShared(&g_proc_lock);
     const fs::path log = stopped_early ? fs::path() : start_run_log(job->name);
+    // Said at the end of the log, once the run is over: the runtime's own output starts it afresh.
+    const long long waited_ms = waited ? static_cast<long long>(GetTickCount64() - t0) : -1;
     HANDLE p = stopped_early ? nullptr
                              : start_runtime(L"--apk \"" + job->apk.wstring() + L"\"", log, job->name, ready, job->env);
     DWORD code = 1;
@@ -1541,6 +1570,10 @@ DWORD WINAPI run_thread(void* param) {
         }
         WaitForSingleObject(p, INFINITE);
         GetExitCodeProcess(p, &code);
+        if (waited_ms >= 0 && !log.empty()) {
+            append_log_line(log, "[I] launcher: this start waited " + std::to_string(waited_ms) +
+                                     " ms for an install of the app to end");
+        }
         log_runtime_status(log, code);
         AcquireSRWLockExclusive(&g_proc_lock);
         g_runs.ended_with(job->name, code);
@@ -1778,6 +1811,15 @@ struct InstallClaim {
     InstallClaim(const InstallClaim&) = delete;
     InstallClaim& operator=(const InstallClaim&) = delete;
 };
+
+// Whether an install of `name` is under way or waiting for its turn: queued in this library (is_pending), or
+// holding its claim in any process of the session (this library's install thread, another launcher's install
+// window, the install helper). A start waits for it (run_thread).
+bool install_under_way(const std::wstring& name) {
+    if (is_pending(name)) return true;
+    const InstallClaim claim(name, false);
+    return claim.mutex && !claim.held;
+}
 
 // The install's record (android\data\app\.<name>.installed: the installed base.apk's path, in UTF-8), which
 // the runtime writes once it has installed the app from its library file (runtime_main.cpp, install_app).
@@ -4732,11 +4774,9 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     return true;
 }
 
+// The starting window shows at once; while an install of the app is under way, the app opens when it ends
+// (run_thread).
 void launch(const App& app) {
-    if (is_pending(app.name)) {
-        info(fmt(L"{0} is still being installed.", {app.label}), kInfo);
-        return;
-    }
     // An app with no launcher activity opens the activity chosen for it (see above).
     std::wstring start_cls;
     if (const std::vector<std::string> lines = package_of(app.name); has_no_launcher(lines)) {
