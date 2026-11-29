@@ -163,10 +163,15 @@ public class ConnectivityManager {
     public void removeDefaultNetworkActiveListener(OnNetworkActiveListener l) {}
 
     public Network getActiveNetwork() { return offline() ? null : new Network(); }
+    /** The default network and the Wi-Fi networks of the app's WifiNetworkSpecifier requests. */
     public Network[] getAllNetworks() {
-        return offline() ? new Network[0] : new Network[] { getActiveNetwork() };
+        java.util.List<Network> all = new java.util.ArrayList<>();
+        if (!offline()) all.add(getActiveNetwork());
+        all.addAll(WifiNetworkRequests.networks());
+        return all.toArray(new Network[0]);
     }
     public NetworkInfo getNetworkInfo(Network n) {
+        if (WifiNetworkRequests.isUp(n)) return new NetworkInfo(TYPE_WIFI, NetworkInfo.State.CONNECTED);
         if (offline()) return new NetworkInfo(TYPE_NONE, NetworkInfo.State.DISCONNECTED);
         return new NetworkInfo(activeType(), NetworkInfo.State.CONNECTED);
     }
@@ -195,6 +200,8 @@ public class ConnectivityManager {
         return new NetworkInfo(networkType, NetworkInfo.State.CONNECTED);
     }
     public NetworkCapabilities getNetworkCapabilities(Network n) {
+        NetworkCapabilities wifi = WifiNetworkRequests.capabilitiesOf(n);
+        if (wifi != null) return new NetworkCapabilities(wifi);
         return offline() ? null : new NetworkCapabilities();
     }
 
@@ -266,7 +273,7 @@ public class ConnectivityManager {
     /** AOSP ConnectivityManager.getDefaultHandler(): one lazily started
      *  "ConnectivityThread" looper shared by every callback registered without
      *  a handler. Daemon, like the pump, so it never holds the process up. */
-    private static synchronized android.os.Handler getDefaultHandler() {
+    static synchronized android.os.Handler getDefaultHandler() {
         if (sDefaultHandler == null) {
             android.os.HandlerThread t = new android.os.HandlerThread("ConnectivityThread");
             t.setDaemon(true);
@@ -403,22 +410,35 @@ public class ConnectivityManager {
     public void registerNetworkCallback(NetworkRequest request, NetworkCallback cb, android.os.Handler handler) {
         registerDefaultNetworkCallback(cb, handler);
     }
+    // A request with a WifiNetworkSpecifier asks to join that Wi-Fi network (a device's own hotspot):
+    // WifiNetworkRequests, which asks the user and joins it as AOSP's WifiNetworkFactory does. Any other
+    // request is served by the host's one default network, already up: onAvailable at once.
     public void requestNetwork(NetworkRequest request, NetworkCallback cb) {
-        registerDefaultNetworkCallback(cb);
+        requestNetwork(request, cb, getDefaultHandler());
     }
     public void requestNetwork(NetworkRequest request, NetworkCallback cb, android.os.Handler handler) {
+        if (WifiNetworkRequests.handles(request)) {
+            WifiNetworkRequests.request(request, cb, handler != null ? handler : getDefaultHandler(), 0);
+            return;
+        }
         registerDefaultNetworkCallback(cb, handler);
     }
-    // AOSP requestNetwork(request, callback, timeoutMs): on a timeout the
-    // framework would fire onUnavailable if no matching network appears in
-    // time. Ours is always available, so we satisfy the request immediately
-    // (onAvailable) and the timeout never elapses. Common SDK pattern:
-    // "request a network for N ms, then give up".
+    // AOSP requestNetwork(request, callback, timeoutMs): onUnavailable if no
+    // matching network is up in time. The default network is always up, so
+    // such a request is satisfied at once and the timeout never elapses
+    // (common SDK pattern: "request a network for N ms, then give up"); a
+    // Wi-Fi specifier's network may not come in time.
     public void requestNetwork(NetworkRequest request, NetworkCallback cb, int timeoutMs) {
-        registerDefaultNetworkCallback(cb);
+        requestNetwork(request, cb, getDefaultHandler(), timeoutMs);
     }
     public void requestNetwork(NetworkRequest request, NetworkCallback cb,
                                android.os.Handler handler, int timeoutMs) {
+        if (WifiNetworkRequests.handles(request)) {
+            // AOSP checkTimeout's refusal.
+            if (timeoutMs <= 0) throw new IllegalArgumentException("Non-positive timeoutMs: " + timeoutMs);
+            WifiNetworkRequests.request(request, cb, handler != null ? handler : getDefaultHandler(), timeoutMs);
+            return;
+        }
         registerDefaultNetworkCallback(cb, handler);
     }
     // AOSP requestNetwork(request, PendingIntent): the framework broadcasts
@@ -437,15 +457,20 @@ public class ConnectivityManager {
      *  edge lands on a dead object. */
     public void unregisterNetworkCallback(NetworkCallback cb) {
         if (cb == null) return;
+        // A Wi-Fi specifier's request ends: the PC leaves the device's network (WifiNetworkRequests).
+        if (WifiNetworkRequests.release(cb)) return;
         for (Reg r : sRegs) if (r.cb == cb) sRegs.remove(r);
     }
     public void unregisterNetworkCallback(android.app.PendingIntent operation) {}
 
     /** AOSP bindProcessToNetwork(network): routes ALL of this process's
-     *  sockets through the given network (null clears the binding). With a
-     *  single host network there is nothing to switch to, so the binding is a
-     *  no-op that AOSP-faithfully reports success. Apps gate later traffic on
-     *  this boolean.
+     *  sockets through the given network (null clears the binding). The
+     *  binding is recorded (getBoundNetworkForProcess) and reported as done;
+     *  traffic is not moved: the default network is the host's one way out,
+     *  and a WifiNetworkSpecifier's network is the PC's Wi-Fi connection for
+     *  the time, which the device's own addresses route through, being on its
+     *  link. A network that is gone is refused (false), as AOSP refuses one.
+     *  Apps gate later traffic on this boolean.
      *  AOSP's body is just "return setProcessDefaultNetwork(network);" (the
      *  instance form exists only to force ConnectivityManager to be
      *  instantiated; frameworks/base android11-release core/java/android/net/
@@ -466,21 +491,23 @@ public class ConnectivityManager {
      *  (invokestatic) threw IncompatibleClassChangeError. Same answer as
      *  bindProcessToNetwork always gave. Found by debug/apishape_gate.sh
      *  (KNOWN_OPEN, struck 2026-09-26). */
-    @Deprecated public static boolean setProcessDefaultNetwork(Network network) { return true; }
+    @Deprecated public static boolean setProcessDefaultNetwork(Network network) {
+        if (network != null && network.netId() != 1 && !WifiNetworkRequests.isUp(network)) return false;
+        sBoundNetwork = network;
+        return true;
+    }
+    private static volatile Network sBoundNetwork;
 
     /** AOSP getBoundNetworkForProcess(): the network this process is bound to
-     *  via bindProcessToNetwork, or null if unbound. We never actually bind
-     *  (single host network), so report "unbound" = null, matching the
-     *  default-network behavior. AOSP's body is "return
+     *  via bindProcessToNetwork, or null if unbound. AOSP's body is "return
      *  getProcessDefaultNetwork();" (android11 :4555-4559, android14 module
      *  :5445-5449). */
     public Network getBoundNetworkForProcess() { return getProcessDefaultNetwork(); }
 
     /** STATIC in AOSP ("public static Network getProcessDefaultNetwork()",
      *  android11 :4572, android14 module :5462) and the SDK-34 android.jar; it was an
-     *  instance method here (ICCE at every app call). Same answer as
-     *  getBoundNetworkForProcess always gave. */
-    @Deprecated public static Network getProcessDefaultNetwork() { return null; }
+     *  instance method here (ICCE at every app call). */
+    @Deprecated public static Network getProcessDefaultNetwork() { return sBoundNetwork; }
 
     /** AOSP getRestrictBackgroundStatus(): the Data Saver state for this app.
      *  macOS has no Data Saver, so background data is never restricted ->
@@ -542,6 +569,8 @@ public class ConnectivityManager {
      *  the no-DNS NetworkState branch since LinkProperties.getDnsServers()
      *  still reports empty (no per-network DNS config surfaced yet). */
     public LinkProperties getLinkProperties(Network n) {
+        LinkProperties wifi = WifiNetworkRequests.linkPropertiesOf(n);
+        if (wifi != null) return wifi;
         return offline() ? null : new LinkProperties();
     }
 

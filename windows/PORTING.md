@@ -249,7 +249,7 @@ implements in `runtime/src`; on Windows `windows/host/native_*.cpp`):
 | `apk_unpacker.cpp` | 4,473 | install layout, split bundles, DEX conversion | `java/.../AppInstall.java` + the upstream converter | done |
 | `window_policy.cpp`, `window_traits.cpp` | 3,009 | window shape per activity, orientation, resize | `win32_window.cpp`, `DisplayConfig` (section 7, "Display") | resizing, orientation and the letterbox done; no per-activity window shape |
 | `apk_native_exec.cpp` | 509 | APK-shipped executables | later (M5) | not started |
-| `app_process_group.cpp` | 66 | child processes die with the app | Job objects | not started |
+| `app_process_group.cpp` | 66 | child processes die with the app | a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` the app's process holds (`src/bionic/process.cpp`, `app_process_group`): every `--exec` program joins it before it runs (`host/exec_main.cpp`, `--app-job`), its own programs are born in it, and all end when the app's process ends, as Android's process group | done |
 | `app_native_stub.cpp` | 19 | no-op library for unloadable `.so` | not needed: a library that cannot load fails as on Android | - |
 | `host_keymap.h` | 157 | host keys to Android keys | `android_key_code` in `win32_window.cpp` | done |
 

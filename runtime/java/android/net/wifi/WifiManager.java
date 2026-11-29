@@ -1,13 +1,22 @@
 // android.net.wifi.WifiManager -- Wi-Fi service. The state, the connection and
 // the scan results come from the host's radio when the host reports one
-// (com.macapk.loader.HostRadios); controls that would change the host's Wi-Fi
-// (enable, connect, add networks) answer "not possible".
+// (com.macapk.loader.HostRadios). An app targeting Android 9 or lower joins
+// the networks it adds (addNetwork, enableNetwork) through the same request
+// as a WifiNetworkSpecifier's (com.macapk.loader.WifiConnections: the user is
+// asked first); network suggestions are kept and answered for, never joined.
+// Turning the radio on or off answers "not possible".
 package android.net.wifi;
 
 import android.net.DhcpInfo;
 import android.os.WorkSource;
+import com.macapk.loader.WifiConnections;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.function.IntSupplier;
 
 public class WifiManager {
     public static final int WIFI_STATE_DISABLING = 0;
@@ -246,27 +255,293 @@ public class WifiManager {
     }
 
     public static final String EXTRA_RESULTS_UPDATED = "resultsUpdated";
-    public boolean  reconnect()               { return false; }
-    public boolean  reassociate()             { return false; }
-    public boolean  disconnect()              { return false; }
     public boolean  pingSupplicant()          { return false; }
-    public boolean  saveConfiguration()       { return false; }
-    public List<?>  getConfiguredNetworks()   { return Collections.emptyList(); }
-    // AOSP: addNetwork(WifiConfiguration)/updateNetwork(WifiConfiguration) --
-    // verified against android-emulator/android-sdk/platforms/android-30/android.jar
-    // (`javap -p android.net.wifi.WifiManager`): both take the concrete
-    // WifiConfiguration type, not Object. A guest javac-compiles a call site as
-    // invokevirtual .../WifiManager.addNetwork(Landroid/net/wifi/WifiConfiguration;)I;
-    // our previous `(Ljava/lang/Object;)I` descriptor does not match that call site
-    // at all, so it threw NoSuchMethodError before this method could ever run (same
-    // descriptor-mismatch bug class as the v1.0.406 NetworkRequest/ConnectivityManager
-    // fixes). AOSP returns -1 ("network could not be added") on failure, matching the
-    // "no supplicant here" answer this class already gives every other Wi-Fi control.
-    public int      addNetwork(WifiConfiguration config) { return -1; }
-    public int      updateNetwork(WifiConfiguration config) { return -1; }
-    public boolean  removeNetwork(int id)     { return false; }
-    public boolean  enableNetwork(int id, boolean disableOthers) { return false; }
-    public boolean  disableNetwork(int id)    { return false; }
+
+    // ---- the networks a legacy app adds (targetSdk 28 or lower) -------------
+    //
+    // AOSP: an app targeting Android 10 or higher may not add, change, enable or
+    // disable networks, or disconnect and reconnect: addNetwork and updateNetwork
+    // answer -1, the rest false, and getConfiguredNetworks nothing. An older app
+    // keeps its own networks (WifiServiceImpl lists only the caller's), and
+    // enableNetwork(id, true) joins one: here through WifiConnections, which asks
+    // the user first (a phone does not ask an old app's join; a PC leaves the
+    // user's network for it) and, when the app removes or disables it or
+    // disconnects, takes the PC back to the network it was on. disconnect()
+    // leaves only a network the app joined; the user's own is not the app's to
+    // drop. The state the app watches comes from the host
+    // (NETWORK_STATE_CHANGED_ACTION, getConnectionInfo).
+
+    /** AOSP Build.VERSION_CODES.Q: the first target with the restrictions above. */
+    private static final int Q = 29;
+    /** The app's targetSdkVersion, 0 when not known (then the current rules); a test replaces it. */
+    static IntSupplier sTargetSdk = com.macapk.loader.app.Apps::targetSdk;
+
+    private static final Object NETWORKS = new Object();
+    private static final Map<Integer, WifiConfiguration> sNetworks = new LinkedHashMap<>();
+    private static int sNextNetworkId;
+    private static int sJoinedId = -1;
+    private static WifiConnections.Request sJoin;
+
+    private static boolean legacyApp() {
+        int t = sTargetSdk.getAsInt();
+        return t > 0 && t < Q;
+    }
+
+    public int addNetwork(WifiConfiguration config) {
+        if (config == null || !legacyApp()) return -1;
+        WifiConfiguration c = new WifiConfiguration(config);
+        c.networkId = -1;
+        return addOrUpdate(c);
+    }
+
+    public int updateNetwork(WifiConfiguration config) {
+        if (config == null || config.networkId < 0 || !legacyApp()) return -1;
+        synchronized (NETWORKS) {
+            if (!sNetworks.containsKey(config.networkId)) return -1;
+        }
+        return addOrUpdate(new WifiConfiguration(config));
+    }
+
+    /** WifiConfigManager.addOrUpdateNetwork: a network the host could not join is refused (-1); an
+     *  existing one of the same SSID and key management is updated and keeps its id. */
+    private static int addOrUpdate(WifiConfiguration c) {
+        if (WifiConnections.targetOf(c) == null) return -1;
+        synchronized (NETWORKS) {
+            if (c.networkId < 0) {
+                for (WifiConfiguration known : sNetworks.values()) {
+                    if (java.util.Objects.equals(known.SSID, c.SSID)
+                            && known.allowedKeyManagement.equals(c.allowedKeyManagement)) {
+                        c.networkId = known.networkId;
+                        break;
+                    }
+                }
+            }
+            if (c.networkId < 0) c.networkId = sNextNetworkId++;
+            c.status = WifiConfiguration.Status.ENABLED;
+            sNetworks.put(c.networkId, c);
+            return c.networkId;
+        }
+    }
+
+    public boolean removeNetwork(int netId) {
+        if (!legacyApp()) return false;
+        synchronized (NETWORKS) {
+            if (sNetworks.remove(netId) == null) return false;
+            if (netId == sJoinedId) leaveJoined();
+        }
+        return true;
+    }
+
+    /** With disableOthers, the app's "connect to this one": the user is asked, then the PC joins it. */
+    public boolean enableNetwork(int netId, boolean disableOthers) {
+        if (!legacyApp()) return false;
+        synchronized (NETWORKS) {
+            WifiConfiguration c = sNetworks.get(netId);
+            if (c == null) return false;
+            c.status = WifiConfiguration.Status.ENABLED;
+            if (disableOthers) join(c);
+        }
+        return true;
+    }
+
+    public boolean disableNetwork(int netId) {
+        if (!legacyApp()) return false;
+        synchronized (NETWORKS) {
+            WifiConfiguration c = sNetworks.get(netId);
+            if (c == null) return false;
+            c.status = WifiConfiguration.Status.DISABLED;
+            if (netId == sJoinedId) leaveJoined();
+        }
+        return true;
+    }
+
+    public boolean disconnect() {
+        if (!legacyApp()) return false;
+        synchronized (NETWORKS) {
+            if (sJoin != null) {
+                WifiConnections.release(sJoin);
+                sJoin = null;
+            }
+        }
+        return true;
+    }
+
+    /** Joins the app's last enabled network again when the app left it. */
+    public boolean reconnect() {
+        if (!legacyApp()) return false;
+        synchronized (NETWORKS) {
+            WifiConfiguration c = sNetworks.get(sJoinedId);
+            if (sJoin == null && c != null && c.status == WifiConfiguration.Status.ENABLED) join(c);
+        }
+        return true;
+    }
+
+    public boolean reassociate() { return legacyApp(); }
+
+    /** AOSP (deprecated): there is nothing to write; true for an app that may still call it. */
+    public boolean saveConfiguration() { return legacyApp(); }
+
+    /** The app's own networks (a legacy app's), copies; nothing for a current one. */
+    public List<WifiConfiguration> getConfiguredNetworks() {
+        if (!legacyApp()) return Collections.emptyList();
+        List<WifiConfiguration> out = new ArrayList<>();
+        synchronized (NETWORKS) {
+            for (WifiConfiguration c : sNetworks.values()) out.add(new WifiConfiguration(c));
+        }
+        return out;
+    }
+
+    /** Under NETWORKS. */
+    private static void join(WifiConfiguration c) {
+        if (sJoin != null) WifiConnections.release(sJoin);
+        sJoinedId = c.networkId;
+        final WifiConnections.Target target = WifiConnections.targetOf(c);
+        sJoin = WifiConnections.start(new WifiConnections.Matcher() {
+            @Override public WifiConnections.Target direct() { return target; }
+            @Override public WifiConnections.Target pick(List<String[]> scan) { return target; }
+        }, 0, new WifiConnections.Listener() {
+            @Override public void onConnected(WifiConnections.Target network) {}
+            @Override public void onUnavailable() { ended(); }
+            @Override public void onLost() { ended(); }
+        });
+    }
+
+    private static void ended() {
+        synchronized (NETWORKS) {
+            sJoin = null;
+        }
+    }
+
+    /** Under NETWORKS. */
+    private static void leaveJoined() {
+        if (sJoin != null) WifiConnections.release(sJoin);
+        sJoin = null;
+        sJoinedId = -1;
+    }
+
+    // ---- network suggestions (API 29) ---------------------------------------
+    //
+    // AOSP keeps each app's suggestions (an equal one replaces the one before)
+    // and may join one on its own once the user approves the app in a
+    // notification. On a PC the networks Windows joins on its own are the user's,
+    // set in Windows: the suggestions are kept and every answer about them is
+    // AOSP's, but none is joined, so the approval stays pending and
+    // ACTION_WIFI_NETWORK_SUGGESTION_POST_CONNECTION is never sent.
+
+    public static final int STATUS_NETWORK_SUGGESTIONS_SUCCESS = 0;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL = 1;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED = 2;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE = 3;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_EXCEEDS_MAX_PER_APP = 4;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_REMOVE_INVALID = 5;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_NOT_ALLOWED = 6;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID = 7;
+    public static final int STATUS_NETWORK_SUGGESTIONS_ERROR_RESTRICTED_BY_ADMIN = 8;
+    public static final int ACTION_REMOVE_SUGGESTION_LINGER = 1;
+    public static final int ACTION_REMOVE_SUGGESTION_DISCONNECT = 2;
+    public static final int STATUS_SUGGESTION_APPROVAL_UNKNOWN = 0;
+    public static final int STATUS_SUGGESTION_APPROVAL_PENDING = 1;
+    public static final int STATUS_SUGGESTION_APPROVAL_APPROVED_BY_USER = 2;
+    public static final int STATUS_SUGGESTION_APPROVAL_REJECTED_BY_USER = 3;
+    public static final int STATUS_SUGGESTION_APPROVAL_APPROVED_BY_CARRIER_PRIVILEGE = 4;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_UNKNOWN = 0;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_ASSOCIATION = 1;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_AUTHENTICATION = 2;
+    public static final int STATUS_SUGGESTION_CONNECTION_FAILURE_IP_PROVISIONING = 3;
+    public static final String ACTION_WIFI_NETWORK_SUGGESTION_POST_CONNECTION =
+            "android.net.wifi.action.WIFI_NETWORK_SUGGESTION_POST_CONNECTION";
+    public static final String EXTRA_NETWORK_SUGGESTION = "android.net.wifi.extra.NETWORK_SUGGESTION";
+    /** AOSP's per-app limit on a device that is not low on memory. */
+    private static final int MAX_SUGGESTIONS_PER_APP = 1024;
+
+    public interface SuggestionConnectionStatusListener {
+        void onConnectionStatus(WifiNetworkSuggestion wifiNetworkSuggestion, int failureReason);
+    }
+
+    public interface SuggestionUserApprovalStatusListener {
+        void onUserApprovalStatusChange(int status);
+    }
+
+    private static final List<WifiNetworkSuggestion> sSuggestions = new ArrayList<>();
+
+    public int addNetworkSuggestions(List<WifiNetworkSuggestion> networkSuggestions) {
+        java.util.Objects.requireNonNull(networkSuggestions, "networkSuggestions cannot be null");
+        synchronized (sSuggestions) {
+            int added = 0;
+            for (WifiNetworkSuggestion s : networkSuggestions) {
+                if (!sSuggestions.contains(s)) added++;
+            }
+            if (sSuggestions.size() + added > MAX_SUGGESTIONS_PER_APP) {
+                return STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_EXCEEDS_MAX_PER_APP;
+            }
+            for (WifiNetworkSuggestion s : networkSuggestions) {
+                sSuggestions.remove(s);
+                sSuggestions.add(s);
+            }
+        }
+        return STATUS_NETWORK_SUGGESTIONS_SUCCESS;
+    }
+
+    /** An empty list removes all of the app's suggestions; one the app never added is refused, and
+     *  nothing is removed then. */
+    public int removeNetworkSuggestions(List<WifiNetworkSuggestion> networkSuggestions) {
+        java.util.Objects.requireNonNull(networkSuggestions, "networkSuggestions cannot be null");
+        synchronized (sSuggestions) {
+            if (networkSuggestions.isEmpty()) {
+                sSuggestions.clear();
+                return STATUS_NETWORK_SUGGESTIONS_SUCCESS;
+            }
+            if (!sSuggestions.containsAll(networkSuggestions)) {
+                return STATUS_NETWORK_SUGGESTIONS_ERROR_REMOVE_INVALID;
+            }
+            sSuggestions.removeAll(networkSuggestions);
+        }
+        return STATUS_NETWORK_SUGGESTIONS_SUCCESS;
+    }
+
+    /** AOSP (API 33): `action` says whether to leave a suggested network the device is on; none is. */
+    public int removeNetworkSuggestions(List<WifiNetworkSuggestion> networkSuggestions, int action) {
+        if (action != ACTION_REMOVE_SUGGESTION_LINGER && action != ACTION_REMOVE_SUGGESTION_DISCONNECT) {
+            throw new IllegalArgumentException("Invalid action: " + action);
+        }
+        return removeNetworkSuggestions(networkSuggestions);
+    }
+
+    public List<WifiNetworkSuggestion> getNetworkSuggestions() {
+        synchronized (sSuggestions) {
+            return new ArrayList<>(sSuggestions);
+        }
+    }
+
+    public int getMaxNumberOfNetworkSuggestionsPerApp() { return MAX_SUGGESTIONS_PER_APP; }
+
+    /** No suggestion is ever joined, so no connection to one fails: the listener is never called. */
+    public void addSuggestionConnectionStatusListener(Executor executor, SuggestionConnectionStatusListener listener) {
+        java.util.Objects.requireNonNull(executor, "Executor cannot be null");
+        java.util.Objects.requireNonNull(listener, "Listener cannot be null");
+    }
+
+    public void removeSuggestionConnectionStatusListener(SuggestionConnectionStatusListener listener) {
+        java.util.Objects.requireNonNull(listener, "Listener cannot be null");
+    }
+
+    /** AOSP tells a new listener the current approval at once: pending while there are suggestions (no
+     *  user approves them here), unknown without. */
+    public void addSuggestionUserApprovalStatusListener(Executor executor,
+            final SuggestionUserApprovalStatusListener listener) {
+        java.util.Objects.requireNonNull(executor, "Executor cannot be null");
+        java.util.Objects.requireNonNull(listener, "Listener cannot be null");
+        final int status;
+        synchronized (sSuggestions) {
+            status = sSuggestions.isEmpty() ? STATUS_SUGGESTION_APPROVAL_UNKNOWN : STATUS_SUGGESTION_APPROVAL_PENDING;
+        }
+        executor.execute(() -> listener.onUserApprovalStatusChange(status));
+    }
+
+    public void removeSuggestionUserApprovalStatusListener(SuggestionUserApprovalStatusListener listener) {
+        java.util.Objects.requireNonNull(listener, "Listener cannot be null");
+    }
+
     public boolean  is5GHzBandSupported()     { return true; }
     public boolean  isP2pSupported()          { return false; }
     public boolean  isScanAlwaysAvailable()   { return false; }

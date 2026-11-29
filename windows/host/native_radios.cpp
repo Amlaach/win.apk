@@ -11,7 +11,8 @@
 // The Wi-Fi interface's DHCP configuration comes from the IP helper
 // (GetAdaptersAddresses), and the Wi-Fi notifications (connected, scan
 // done, signal, radio) from WlanRegisterNotification, queued for a Java
-// thread that turns them into WifiManager's broadcasts.
+// thread that turns them into WifiManager's broadcasts. Joining a network for
+// an app (WifiNetworkSpecifier, enableNetwork) is native_wifi_connect.cpp's.
 //
 // The same IP helper answers ConnectivityManager: which adapter carries the
 // default route (wired, Wi-Fi, mobile broadband, a tunnel), its addresses,
@@ -49,6 +50,8 @@
 #include <iphlpapi.h>
 #include <netlistmgr.h>
 #include <wlanapi.h>
+
+#include "wlan_interface.h"
 
 namespace winapk::host {
 
@@ -92,28 +95,9 @@ HANDLE wlan() {
     return handle;
 }
 
-// The interface apps mean by "the Wi-Fi": the first connected one, else the
-// first one. False when the PC has no Wi-Fi adapter.
+// The Wi-Fi interface (wlan_interface.h) on the process's client handle.
 bool wifi_interface(GUID* guid, WLAN_INTERFACE_STATE* state) {
-    HANDLE h = wlan();
-    PWLAN_INTERFACE_INFO_LIST list = nullptr;
-    if (!h || WlanEnumInterfaces(h, nullptr, &list) != ERROR_SUCCESS) return false;
-    bool found = false;
-    for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
-        const WLAN_INTERFACE_INFO& info = list->InterfaceInfo[i];
-        if (!found || info.isState == wlan_interface_state_connected) {
-            *guid = info.InterfaceGuid;
-            *state = info.isState;
-            found = true;
-            if (info.isState == wlan_interface_state_connected) break;
-        }
-    }
-    WlanFreeMemory(list);
-    return found;
-}
-
-std::string ssid_text(const DOT11_SSID& s) {
-    return std::string(reinterpret_cast<const char*>(s.ucSSID), std::min<ULONG>(s.uSSIDLength, DOT11_SSID_MAX_LENGTH));
+    return winapk::host::wifi_interface(wlan(), guid, state);
 }
 
 std::string mac_text(const unsigned char* b) {
@@ -133,9 +117,11 @@ std::string capabilities(const WLAN_AVAILABLE_NETWORK* n) {
         case DOT11_AUTH_ALGO_RSNA: caps = std::string("[WPA2-EAP-") + cipher + "]"; break;
         case DOT11_AUTH_ALGO_WPA_PSK: caps = std::string("[WPA-PSK-") + cipher + "]"; break;
         case DOT11_AUTH_ALGO_WPA: caps = std::string("[WPA-EAP-") + cipher + "]"; break;
-        case 9:   // DOT11_AUTH_ALGO_WPA3_SAE, newer than some SDK headers
-        case 10:  // DOT11_AUTH_ALGO_OWE
+        case 9:  // DOT11_AUTH_ALGO_WPA3_SAE, newer than some SDK headers
             caps = std::string("[RSN-SAE-") + cipher + "]";
+            break;
+        case 10:  // DOT11_AUTH_ALGO_OWE: Enhanced Open, which a WifiNetworkSpecifier asks for by name
+            caps = std::string("[RSN-OWE-") + cipher + "]";
             break;
         case 8:  // DOT11_AUTH_ALGO_WPA3 (enterprise)
             caps = std::string("[RSN-EAP-SUITE-B-192-") + cipher + "]";

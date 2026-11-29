@@ -16,6 +16,8 @@ public final class MacAddress {
 
     public static final MacAddress BROADCAST_ADDRESS =
             fromBytes(new byte[] { -1, -1, -1, -1, -1, -1 });
+    /** AOSP's 00:00:00:00:00:00 (API 28). */
+    public static final MacAddress ALL_ZEROS_ADDRESS = fromBytes(new byte[6]);
 
     private final byte[] mAddr;
 

@@ -53,12 +53,6 @@ public class PatternMatcher implements Parcelable {
      *  NoSuchMethodError from us. (The name is historical: PatternMatcher was
      *  introduced for IntentFilter's <data android:path*> attributes.) */
     public final String getPath() { return mPattern; }
-    /** Non-AOSP alias for getPath(). Kept because
-     *  android/net/wifi/WifiNetworkSpecifier.java on this tree calls it; an
-     *  extra method is invisible to guest bytecode (an app can only call what
-     *  its compile-time android.jar declared), so it is safe to carry until
-     *  that caller is migrated. */
-    public final String getPattern() { return mPattern; }
     public final int getType() { return mType; }
 
     public boolean match(String str) {

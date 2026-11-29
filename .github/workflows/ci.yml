@@ -468,6 +468,8 @@ jobs:
           ./build/winapk-aot-cache-test.exe "$(cygpath -w "$PWD/aot-cache-scratch")"
       - name: Run the translation stamp test (its line, what the loader refuses, when the worker has work)
         run: ./build/winapk-aot-stamp-test.exe
+      - name: Run the user verification test (Windows Hello's answers as BiometricManager and BiometricPrompt give them)
+        run: ./build/winapk-user-verification-test.exe
       - name: Run the host code test (which pages of a PE image an arm64 library may not mprotect)
         run: ./build/winapk-host-code-test.exe
       - name: Run the App Link sign-in window test (which navigation returns to the app)
@@ -478,6 +480,8 @@ jobs:
         run: ./build/winapk-data-protection-test.exe
       - name: Run the host URL test (which URLs go to Windows' protocol handlers)
         run: ./build/winapk-host-url-test.exe
+      - name: Run the Wi-Fi join test (the temporary profile, the network before joined again; no adapter touched)
+        run: ./build/winapk-wifi-connect-test.exe
       - name: Run the frame-time record test (percentiles, the line at exit)
         run: ./build/winapk-frame-times-test.exe
       - name: Run the machine load test (busy shares and the busiest others to the first frame)
@@ -742,6 +746,16 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/hostnet-test windows/test/java/android/net/HostNetworkTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/hostnet-test)" android.net.HostNetworkTest
+      - name: Run the Wi-Fi connect test
+        run: |
+          # An app joining a device's Wi-Fi (requestNetwork with a WifiNetworkSpecifier, a legacy app's
+          # addNetwork/enableNetwork, suggestions) over stand-ins for the host's Wi-Fi and the launcher's
+          # dialog, on a plain JVM: no adapter is touched.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/wifi-connect-test windows/test/java/android/net/wifi/WifiConnectTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/wifi-connect-test)" android.net.wifi.WifiConnectTest | tee wifi-connect-test.log
+          grep -q "ALL PASSED" wifi-connect-test.log
       - name: Run the notification actions test
         run: |
           # Which of a notification's actions become the host's buttons, and the reply's intent.
