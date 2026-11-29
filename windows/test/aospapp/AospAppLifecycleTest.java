@@ -147,7 +147,7 @@ public class AospAppLifecycleTest {
     static volatile boolean mhSaw;
     static final List<String> platform = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> PLATFORM_EXPECTED = List.of("safety center true enabled false",
-            "domain verification true same class true",
+            "domain verification true same class true", "domain verification user state answered true",
             "backup transport null enabled false", "mH callback saw the launch true",
             "main tid is pid true, another thread's is not true",
             "launch intent NEW_TASK true RESET_TASK_IF_NEEDED true");
@@ -282,6 +282,19 @@ public class AospAppLifecycleTest {
                 platform.add("domain verification " + (dvm != null) + " same class "
                         + (dvm != null && getSystemService(DOMAIN_VERIFICATION_SERVICE) != null
                            && getSystemService(DOMAIN_VERIFICATION_SERVICE).getClass() == dvm.getClass()));
+                // Its query for the app itself answers (a state, null, or NameNotFoundException as AOSP's
+                // declares) and throws nothing else.
+                boolean answered;
+                try {
+                    ((android.content.pm.verify.domain.DomainVerificationManager) dvm)
+                            .getDomainVerificationUserState(getPackageName());
+                    answered = true;
+                } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                    answered = true;
+                } catch (RuntimeException e) {
+                    answered = false;
+                }
+                platform.add("domain verification user state answered " + answered);
                 // BackupManager's system members as AOSP answers them with no backup service.
                 android.app.backup.BackupManager bm = new android.app.backup.BackupManager(this);
                 platform.add("backup transport " + bm.getCurrentTransport() + " enabled " + bm.isBackupEnabled());
