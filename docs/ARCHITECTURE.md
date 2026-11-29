@@ -603,6 +603,14 @@ checked against its SHA-256.
   as a BufferQueue producer's reach only its consumer. Before, every Surface was
   the one screen window, and a small animation in a TextureView covered the
   whole screen with its black buffer (Roborock's login screen).
+- `ro.hardware.egl` is `emulation`, the Android emulator's driver: GLES carried
+  to the host's GPU, with no gralloc buffers and no
+  `EGL_ANDROID_native_fence_sync`, which is what this is. Code that picks a
+  path by the driver reads it so: Chromium then composites into its
+  SurfaceView's EGL window surface, as on an emulator, instead of handing
+  AHardwareBuffers to SurfaceFlinger through `ASurfaceTransaction_setBuffer`
+  (`gpu_finch_features.cc` `IsAndroidSurfaceControlEnabled`), whose buffers
+  have no way to the screen here.
 
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host

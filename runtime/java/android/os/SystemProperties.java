@@ -87,6 +87,16 @@ public class SystemProperties {
         KNOWN.put("ro.product.board",                     Build.BOARD);
         KNOWN.put("ro.bootloader",                        Build.BOOTLOADER);
         KNOWN.put("ro.hardware",                          Build.HARDWARE);
+        // The GLES driver, which Android's EGL loader loads as libEGL_<value>.so.
+        // "emulation" is the emulator's: GLES calls carried to the host's GPU (here
+        // ANGLE on Direct3D), with no gralloc buffers and no EGL_ANDROID_native_fence_sync.
+        // That is what this is, and code that decides on the driver reads it so:
+        // Chromium (gpu_finch_features.cc IsAndroidSurfaceControlEnabled, gl_display.cc)
+        // then composites into the SurfaceView's EGL window surface, not into
+        // AHardwareBuffers it hands to SurfaceFlinger through ASurfaceTransaction,
+        // as it does on an emulator. Unset, Chrome took the SurfaceControl path and
+        // showed nothing: setBuffer's buffers have no way to the screen here.
+        KNOWN.put("ro.hardware.egl",                      "emulation");
         // ---- ABIs. abilist32 is PRESENT WITH AN EMPTY VALUE on a 64-only device,
         // not absent: init sets all three base keys unconditionally.
         KNOWN.put("ro.product.cpu.abi",                   Build.CPU_ABI);
