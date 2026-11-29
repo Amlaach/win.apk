@@ -39,6 +39,7 @@
 
 #include "cds.h"
 #include "frame_times.h"
+#include "guest_remote.h"
 #include "host_url.h"
 #include "machine_load.h"
 #include "hwui_host.h"
@@ -1178,13 +1179,27 @@ void gl_tick(JNIEnv* env, jlong view, Renderer& r, jobject callbacks, jmethodID 
     env->CallVoidMethod(callbacks, draw);
     check_tick_exception(env);
     // A producer's window surface (guest_window_surface_held) shows its own last frame, as a
-    // compositor keeps a surface's last buffer, even while it draws nothing (guest_live).
-    if (t_tick_withheld || view != g_content_view.load() || guest_live() || guest_window_surface_held()) {
+    // compositor keeps a surface's last buffer, even while it draws nothing (guest_live); so does one
+    // another process of the app draws on (guest_remote_receiving).
+    if (t_tick_withheld || view != g_content_view.load() || guest_live() || guest_window_surface_held() ||
+        guest_remote_receiving()) {
         return;
     }
     static std::vector<uint32_t> black;
     black.assign(static_cast<size_t>(w) * h, 0xff000000u);
     composite_gl_frame(env, black, w, h);
+}
+
+// The first frame another process of the app drew on this window's native window was shown: the
+// Surface it got (Surface.macapkNoteRemoteProducer, the one last written to a parcel) is a native
+// window's, as ANativeWindow_fromSurface tells of a Surface of this process
+// (macapkNoteNativeWindowConsumer): its SurfaceView then composites below the window, hole punched.
+void note_remote_producer(JNIEnv* env) {
+    jclass cls = env->FindClass("android/view/Surface");
+    jmethodID note = cls ? env->GetStaticMethodID(cls, "macapkNoteRemoteProducer", "()V") : nullptr;
+    if (note) env->CallStaticVoidMethod(cls, note);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
 }
 
 void pull_guest_layer_z(JNIEnv* env) {
@@ -1315,6 +1330,9 @@ DWORD WINAPI render_thread(void*) {
         }
         g_content_w = w;
         g_content_h = h;
+        // Another process of the app (Chromium's GPU process) may draw this window's native window.
+        guest_remote_publish_size(w, h);
+        if (guest_remote_take_first()) note_remote_producer(env);
         if (g_guest_last_ms.load() != 0) pull_guest_layer_z(env);
         std::vector<std::pair<jlong, jobject>> now;
         {
@@ -1531,6 +1549,8 @@ void hwui_frame_pixels(const uint32_t* argb, int w, int h) {
 }
 
 bool content_pixel_size(int* w, int* h) {
+    // A process that draws another's window (guest_remote.h): that window's size.
+    if (guest_remote_sender()) return guest_remote_size(w, h);
     *w = g_content_w.load();
     *h = g_content_h.load();
     return *w > 0 && *h > 0;
@@ -1542,6 +1562,8 @@ void phone_size_dp(int* w, int* h) {
 }
 
 void guest_frame_present(const uint32_t* argb, int w, int h) {
+    // A child process of the app has no window: its frames go to the window process's.
+    if (guest_remote_sender() && guest_remote_send(argb, w, h)) return;
     if (g_guest_last_ms.exchange(GetTickCount64()) == 0) {
         std::fprintf(stderr, "[win.apk] native window: first frame from the app's native code (%dx%d)\n", w, h);
     }

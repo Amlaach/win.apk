@@ -473,7 +473,25 @@ public class Surface implements android.os.Parcelable {
     // achieved the only way it can be in-process. Writing bytes instead would
     // hand back a DIFFERENT, dead Surface.
     @Override public int describeContents() { return 0; }
-    @Override public void writeToParcel(android.os.Parcel dest, int flags) { }
+    @Override public void writeToParcel(android.os.Parcel dest, int flags) {
+        sParcelled = new java.lang.ref.WeakReference<>(this);
+    }
+
+    /** The Surface last written to a parcel: the one a parcel to another process of the app
+     *  carries (Chromium's SurfaceWrapper, IGpuProcessCallback.getViewSurface). */
+    private static volatile java.lang.ref.WeakReference<Surface> sParcelled;
+
+    /** Win.apk framework-internal, from the host (native_cocoa.cpp note_remote_producer): another
+     *  process of the app drew the first frame of its native window, which this process shows as
+     *  its own (host/guest_remote.h). The Surface that process got is the last one written to a
+     *  parcel; its SurfaceView is the native window's owner, as ANativeWindow_fromSurface makes a
+     *  Surface of this process's (macapkNoteNativeWindowConsumer): it composites below the window,
+     *  through the hole the SurfaceView punches. */
+    public static void macapkNoteRemoteProducer() {
+        java.lang.ref.WeakReference<Surface> ref = sParcelled;
+        Surface s = ref != null ? ref.get() : null;
+        if (s != null && s.mOwnerSurfaceView != null) s.macapkNoteNativeWindowConsumer();
+    }
 
     /** AOSP Surface.readFromParcel(Parcel): re-point THIS Surface at the one the
      *  parcel describes. */
