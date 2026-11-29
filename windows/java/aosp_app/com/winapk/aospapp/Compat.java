@@ -331,4 +331,133 @@ public final class Compat {
     public static String toReceiverId(Object obj) {
         return obj == null ? null : obj.getClass().getName() + "@" + System.identityHashCode(obj);
     }
+
+
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+
+    /** A feature split's class loader (null: the base's), by split name, for the process's life, as
+     *  AOSP LoadedApk.SplitDependencyLoaderImpl's mCachedClassLoaders. */
+    private static final java.util.Map<String, ClassLoader> SPLIT_LOADERS = new java.util.HashMap<>();
+
+    /** ContextImpl.createContextForSplit. An app with android:isolatedSplits="true" (Chrome) has its
+     *  feature splits' code outside the base's class loader (the DEX converter leaves it out of the
+     *  app's classes.jar, as on a device): the split's Context has the split's own loader, a
+     *  PathClassLoader over the split APK whose parent is the loader of the split it uses-split
+     *  (else the base's), as LoadedApk's split loader makes it. Its resources are the base's, which
+     *  already hold every installed split's. Any other app, or a split without code, keeps one class
+     *  loader for everything: the Context itself, as AOSP answers without isolated split loading. */
+    public static android.content.Context createContextForSplit(android.content.Context self, String splitName)
+            throws android.content.pm.PackageManager.NameNotFoundException {
+        android.content.pm.ApplicationInfo ai = self.getApplicationInfo();
+        if (splitName == null || ai == null || ai.splitNames == null) return self;
+        if (!java.util.Arrays.asList(ai.splitNames).contains(splitName)) {
+            throw new android.content.pm.PackageManager.NameNotFoundException("No split " + splitName);
+        }
+        ClassLoader loader = splitClassLoader(self, ai, splitName, 0);
+        if (loader == null) return self;
+        android.content.Context c = self.createConfigurationContext(self.getResources().getConfiguration());
+        try {
+            java.lang.reflect.Field f = c.getClass().getDeclaredField("mClassLoader");
+            f.setAccessible(true);
+            f.set(c, loader);
+        } catch (ReflectiveOperationException e) {
+            com.macapk.loader.NativeLog.w("Compat", "split " + splitName + ": no ContextImpl.mClassLoader: " + e);
+            return self;
+        }
+        return c;
+    }
+
+    /** The split's own loader, or null when it shares the base's (not an isolated app's feature split
+     *  with code). */
+    private static ClassLoader splitClassLoader(android.content.Context self, android.content.pm.ApplicationInfo ai,
+                                                String splitName, int depth) {
+        synchronized (SPLIT_LOADERS) {
+            if (SPLIT_LOADERS.containsKey(splitName)) return SPLIT_LOADERS.get(splitName);
+        }
+        int idx = java.util.Arrays.asList(ai.splitNames).indexOf(splitName);
+        if (idx < 0 || ai.splitSourceDirs == null || idx >= ai.splitSourceDirs.length || depth > 16) return null;
+        String path = ai.splitSourceDirs[idx];
+        org.w3c.dom.Element base = manifestRoot(ai.sourceDir);
+        org.w3c.dom.Element split = manifestRoot(path);
+        ClassLoader loader = null;
+        if (base != null && split != null
+                && "true".equalsIgnoreCase(base.getAttributeNS(ANDROID_NS, "isolatedSplits"))
+                && "true".equalsIgnoreCase(split.getAttributeNS(ANDROID_NS, "isFeatureSplit"))
+                && hasCode(path)) {
+            ClassLoader parent = self.getClassLoader();
+            org.w3c.dom.NodeList uses = split.getElementsByTagName("uses-split");
+            if (uses.getLength() > 0) {
+                String dep = ((org.w3c.dom.Element) uses.item(0)).getAttributeNS(ANDROID_NS, "name");
+                ClassLoader p = dep.isEmpty() ? null : splitClassLoader(self, ai, dep, depth + 1);
+                if (p != null) parent = p;
+            }
+            String jar = convertedSplit(self, path, splitName);
+            loader = new dalvik.system.PathClassLoader(jar != null ? jar : path, ai.nativeLibraryDir, parent);
+            com.macapk.loader.NativeLog.i("Compat", "isolated split " + splitName + ": own class loader over " + path);
+        }
+        synchronized (SPLIT_LOADERS) {
+            if (SPLIT_LOADERS.containsKey(splitName)) return SPLIT_LOADERS.get(splitName);
+            SPLIT_LOADERS.put(splitName, loader);
+            return loader;
+        }
+    }
+
+    /** The split's code converted to class files once per install, beside the app's classes.jar
+     *  (<data>/apps/<app>/split_<name>.jar, its ".stamp" the APK's size and time): a host path,
+     *  read as a class-file jar. The split APK's own path would be converted on every run, into
+     *  the dynamic-DEX cache under the Android data directory. Null when it cannot be made. */
+    private static String convertedSplit(android.content.Context self, String androidApk, String splitName) {
+        try {
+            String root = System.getProperty("winapk.android.root");
+            if (root == null || root.isEmpty() || !androidApk.startsWith("/data/app/")) return null;
+            java.io.File apk = new java.io.File(root, androidApk.substring(1));
+            ClassLoader base = self.getClassLoader();
+            if (!apk.isFile() || !(base instanceof java.net.URLClassLoader)) return null;
+            java.net.URL[] urls = ((java.net.URLClassLoader) base).getURLs();
+            if (urls.length == 0 || !"file".equals(urls[0].getProtocol())) return null;
+            java.io.File appDir = new java.io.File(urls[0].toURI()).getParentFile();
+            if (appDir == null || !appDir.isDirectory()) return null;
+            java.io.File jar = new java.io.File(appDir, "split_" + splitName.replaceAll("[^A-Za-z0-9_.-]", "_") + ".jar");
+            java.io.File stamp = new java.io.File(jar.getPath() + ".stamp");
+            String want = apk.length() + ":" + apk.lastModified();
+            if (jar.isFile() && stamp.isFile()
+                    && want.equals(new String(java.nio.file.Files.readAllBytes(stamp.toPath()),
+                                              java.nio.charset.StandardCharsets.US_ASCII).trim())) {
+                return jar.getPath();
+            }
+            java.nio.file.Path tmp = java.nio.file.Paths.get(jar.getPath() + ".tmp");
+            long t0 = System.nanoTime();
+            int classes = com.macapk.dex.Main.run(apk.toPath(), tmp);
+            java.nio.file.Files.move(tmp, jar.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            java.nio.file.Files.write(stamp.toPath(), want.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            com.macapk.loader.NativeLog.i("Compat", "isolated split " + splitName + ": " + classes
+                    + " classes converted in " + (System.nanoTime() - t0) / 1_000_000 + " ms -> " + jar);
+            return jar.getPath();
+        } catch (Exception | LinkageError e) {
+            com.macapk.loader.NativeLog.w("Compat", "isolated split " + splitName + ": no converted jar (" + e
+                    + "); the split APK is converted at run time");
+            return null;
+        }
+    }
+
+    private static boolean hasCode(String apk) {
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+            return z.getEntry("classes.dex") != null;
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    private static org.w3c.dom.Element manifestRoot(String apk) {
+        if (apk == null) return null;
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) {
+            java.util.zip.ZipEntry e = z.getEntry("AndroidManifest.xml");
+            if (e == null) return null;
+            try (java.io.InputStream in = z.getInputStream(e)) {
+                return com.macapk.loader.BinaryXmlParser.parse(in.readAllBytes()).getDocumentElement();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
 }

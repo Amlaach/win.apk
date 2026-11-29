@@ -1133,7 +1133,15 @@ the change refused from anyone but the launcher.
    s; `dex_jit_options`); one that runs out of it (seen through JVMTI, even when the
    converter caught the error and left a class out) converts again on a
    larger heap, and a jar is kept only when it is a whole zip, whatever the
-   exit code says (under Wine a killed converter reported 0). The launcher then moves the label and
+   exit code says (under Wine a killed converter reported 0). The jar holds
+   the base's DEX and every installed split's, except the feature splits of
+   an app with `android:isolatedSplits="true"` (Chrome): on a device their
+   code is in each split's own class loader, and the app checks that it is
+   (Chrome's "ClassLoader mismatch"). `createContextForSplit` (ContextImpl's,
+   through `Compat`; ContextWrapper's goes to its base) gives such a split a
+   `PathClassLoader` whose parent is its `uses-split` split's loader or the
+   app's, over `apps\<name>\split_<split>.jar`, converted the first time it is
+   asked for and again when the split APK changes. The launcher then moves the label and
    `package.txt` beside the APK as `library\<name>.label` and `.package`.
    A bundle (`.apkm`, `.xapk`, `.apks`) is then replaced by
    `library\<name>.apk` and `library\<name>.splits\split_*.apk`: hard links to

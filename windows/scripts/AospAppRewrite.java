@@ -117,7 +117,10 @@ public class AospAppRewrite {
             "android/app/ContextImpl.createAttributionSource(Ljava/lang/String;Landroid/content/AttributionSource;Ljava/util/Set;)Landroid/content/AttributionSource;",
             // The package manager is the host's MacApkPackageManager (AOSP's ApplicationPackageManager
             // is a client of PackageManagerService).
-            "android/app/ContextImpl.getPackageManager()Landroid/content/pm/PackageManager;");
+            "android/app/ContextImpl.getPackageManager()Landroid/content/pm/PackageManager;",
+            // An isolated-splits app's feature split has its own class loader (LoadedApk's split
+            // loader works from splitDependencies and requestsIsolatedSplitLoading, inert here).
+            "android/app/ContextImpl.createContextForSplit(Ljava/lang/String;)Landroid/content/Context;");
 
     /** Methods of the taken classes whose whole body becomes an empty return: they install process-wide
      *  hooks of ART's libcore that HotSpot has no counterpart of (the zip path validator), or tell a

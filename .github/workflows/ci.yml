@@ -745,6 +745,15 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bad-debug-info-test)" com.macapk.dex.BadDebugInfoTest \
             2>&1 | tee bad-debug-info-test.log
           grep -q "ALL PASSED" bad-debug-info-test.log
+      - name: Run the isolated splits DEX test
+        run: |
+          # An app with android:isolatedSplits="true" (Chrome): its feature splits' DEX stays out of the
+          # base's classes.jar, as each has a class loader of its own on a device.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/isolated-splits-test windows/test/java/com/macapk/dex/IsolatedSplitsDexTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/isolated-splits-test)" com.macapk.dex.IsolatedSplitsDexTest             2>&1 | tee isolated-splits-test.log
+          grep -q "ALL PASSED" isolated-splits-test.log
       - name: Run the service discovery test
         run: |
           # NsdManager over a stand-in for Windows' DNS-SD, on a plain JVM: found and lost services,
