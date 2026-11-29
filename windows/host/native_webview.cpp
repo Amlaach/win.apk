@@ -1258,9 +1258,28 @@ void enable_universal(View* v) {
             [id](ICoreWebView2* wv, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* a) -> HRESULT {
                 LPWSTR raw = nullptr;
                 a->get_ParameterObjectAsJson(&raw);
-                const wvuni::Answer ans = wvuni::decide(wv2::take_co_string(raw), wvfile::kFileOrigin);
-                if (ans.method.empty() || !wv) return S_OK;
-                wv->CallDevToolsProtocolMethod(ans.method.c_str(), ans.params.c_str(), nullptr);
+                const std::wstring params = wv2::take_co_string(raw);
+                wvuni::Answer ans = wvuni::decide(params, wvfile::kFileOrigin);
+                if (ans.method.empty()) {
+                    // JSON decide() could not read: the request still goes on, untouched, never left paused.
+                    const std::wstring rid = wvuni::request_id_of(params);
+                    if (rid.empty()) return S_OK;
+                    ans.method = L"Fetch.continueRequest";
+                    ans.params = L"{\"requestId\":" + wvuni::quote(rid) + L"}";
+                }
+                if (!wv) return S_OK;
+                const std::wstring method = ans.method;
+                auto sent = wv2::handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                    IID_ICoreWebView2CallDevToolsProtocolMethodCompletedHandler,
+                    [id, method](HRESULT hr, LPCWSTR result) -> HRESULT {
+                        if (FAILED(hr)) {
+                            std::fprintf(stderr, "[win.apk] webview %d: %s refused (0x%08lx %s)\n", id,
+                                         wv2::narrow(method).c_str(), static_cast<unsigned long>(hr),
+                                         result ? wv2::narrow(result).c_str() : "");
+                        }
+                        return S_OK;
+                    });
+                wv->CallDevToolsProtocolMethod(ans.method.c_str(), ans.params.c_str(), sent.get());
                 View* v = find_view(id);
                 if (ans.granted && v && !v->universal_logged) {
                     v->universal_logged = true;

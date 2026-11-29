@@ -113,11 +113,40 @@ int main() {
     }
 
     std::printf("Fetch.enable patterns\n");
-    check("requests at the request stage, responses at the response stage",
-          has(wvuni::enable_params(), L"\"requestStage\":\"Request\"") &&
-              has(wvuni::enable_params(), L"\"requestStage\":\"Response\""));
-    check("no resourceType filter (WebView2 158 refuses \"Preflight\" there)",
-          !has(wvuni::enable_params(), L"resourceType"));
+    {
+        const std::wstring e = wvuni::enable_params();
+        wvuni::Json j;
+        check("valid JSON", wvuni::JsonReader(e).parse(&j) && j.get(L"patterns") &&
+                                j.get(L"patterns")->kind == wvuni::Json::kArray);
+        check("script requests at the request stage (where a preflight comes, typed XHR)",
+              has(e, L"\"resourceType\":\"XHR\",\"requestStage\":\"Request\"") &&
+                  has(e, L"\"resourceType\":\"Fetch\",\"requestStage\":\"Request\""));
+        check("cross-origin readable types at the response stage",
+              has(e, L"\"resourceType\":\"XHR\",\"requestStage\":\"Response\"") &&
+                  has(e, L"\"resourceType\":\"Font\",\"requestStage\":\"Response\""));
+        check("documents never paused", !has(e, L"Document"));
+        check("no type WebView2 158 refuses (Preflight, TextTrack)",
+              !has(e, L"Preflight") && !has(e, L"TextTrack"));
+    }
+    std::printf("never left paused\n");
+    check("requestId found without a full parse",
+          wvuni::request_id_of(L"{\"requestId\":\"interception-job-7.0\",\"request\":{bad json") ==
+              L"interception-job-7.0");
+    check("decide() answers nothing for bad JSON (the caller continues by request_id_of)",
+          decide(L"{\"requestId\":\"x\",\"request\":{bad", kOrigin).method.empty());
+    check("no requestId: nothing", wvuni::request_id_of(L"{\"other\":1}").empty());
+    {
+        Answer a = decide(L"{\"requestId\":\"o1\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                          L"\"headers\":{\"Origin\":\"https://WINAPK-FILE.example:443\"}},\"responseStatusCode\":200,"
+                          L"\"responseHeaders\":[]}",
+                          kOrigin);
+        check("the file origin written with another case or the default port is still it", a.granted);
+        a = decide(L"{\"requestId\":\"o2\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
+                   L"\"headers\":{\"Origin\":\"https://winapk-file.example:8443\"}},\"responseStatusCode\":200,"
+                   L"\"responseHeaders\":[]}",
+                   kOrigin);
+        check("another port is another origin: not granted", !a.granted);
+    }
     {
         Answer a = decide(L"{\"requestId\":\"q1\",\"request\":{\"url\":\"https://api.example/x\",\"method\":\"GET\","
                           L"\"headers\":{\"Origin\":\"https://winapk-file.example\"}}}",

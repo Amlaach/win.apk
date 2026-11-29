@@ -233,13 +233,43 @@ inline std::wstring quote(const std::wstring& s) {
 
 // ---- the decision -------------------------------------------------------------------------------------------------
 
-// What Fetch.enable is given for a view with universal access: every request at the request stage (a CORS
-// preflight among them is answered here, the rest continue at once) and every response (the cross-origin ones of a
-// file: document get the grant). No resourceType filter: WebView2 158's CDP refuses "Preflight" in a Fetch pattern
-// ("Unknown resource type in fetch filter"), and Fetch.enable then fails as a whole.
+// What Fetch.enable is given for a view with universal access. Only what CORS applies to is paused, each pause
+// being a round trip to the WebView2 thread: at the request stage the script requests (XHR, Fetch), where a CORS
+// preflight comes, typed "XHR" (measured on Chromium 158 with a cross-origin POST carrying a custom header: the
+// OPTIONS is paused, answered here, never reaches the server, and the POST is then read by the page); at the
+// response stage the types a page reads across origins. Documents, the app's navigations, are never paused.
+// WebView2 158's CDP refuses "Preflight" and "TextTrack" in a Fetch pattern ("Unknown resource type in fetch
+// filter"), and one unknown type makes Fetch.enable fail as a whole.
 inline std::wstring enable_params() {
-    return L"{\"patterns\":[{\"urlPattern\":\"*\",\"requestStage\":\"Request\"},"
-           L"{\"urlPattern\":\"*\",\"requestStage\":\"Response\"}]}";
+    std::wstring p = L"{\"patterns\":[";
+    bool first = true;
+    auto add = [&](const wchar_t* type, const wchar_t* stage) {
+        if (!first) p += L",";
+        first = false;
+        p += L"{\"urlPattern\":\"*\",\"resourceType\":\"";
+        p += type;
+        p += L"\",\"requestStage\":\"";
+        p += stage;
+        p += L"\"}";
+    };
+    for (const wchar_t* t : {L"XHR", L"Fetch"}) add(t, L"Request");
+    for (const wchar_t* t : {L"XHR", L"Fetch", L"Script", L"Stylesheet", L"Font", L"Image", L"Media", L"Other"}) {
+        add(t, L"Response");
+    }
+    return p + L"]}";
+}
+
+// The requestId of a Fetch.requestPaused, found in its JSON without parsing the rest: what keeps a request from
+// staying paused when the full parse fails (decide() then answers nothing).
+inline std::wstring request_id_of(const std::wstring& params_json) {
+    const std::wstring key = L"\"requestId\"";
+    size_t at = params_json.find(key);
+    if (at == std::wstring::npos) return {};
+    at = params_json.find(L'"', params_json.find(L':', at + key.size()));
+    if (at == std::wstring::npos) return {};
+    const size_t end = params_json.find(L'"', at + 1);
+    if (end == std::wstring::npos) return {};
+    return params_json.substr(at + 1, end - at - 1);
 }
 
 struct Answer {
