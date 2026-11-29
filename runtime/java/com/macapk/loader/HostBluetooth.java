@@ -40,15 +40,24 @@ public final class HostBluetooth {
      *  below API 31). */
     public static boolean canConnect() { return granted(PERM_CONNECT); }
 
-    /** The Bluetooth service's answer to a call without BLUETOOTH_CONNECT:
-     *  a SecurityException naming the permission. */
-    public static void enforceConnect(String what) {
-        if (!canConnect()) throw new SecurityException("Need " + PERM_CONNECT + " permission for " + what);
+    /** True when the app may scan (BLUETOOTH_SCAN, or BLUETOOTH_ADMIN below
+     *  API 31). */
+    public static boolean canScan() { return granted(PERM_SCAN); }
+
+    /** The Bluetooth service's answer to a call without `permission`: a
+     *  SecurityException naming it. */
+    public static SecurityException denied(String permission, String what) {
+        return new SecurityException("Need " + permission + " permission for " + what);
     }
 
-    /** The same for BLUETOOTH_SCAN (BLUETOOTH_ADMIN below API 31). */
+    /** Throws denied(BLUETOOTH_CONNECT) without it. */
+    public static void enforceConnect(String what) {
+        if (!canConnect()) throw denied(PERM_CONNECT, what);
+    }
+
+    /** The same for BLUETOOTH_SCAN. */
     public static void enforceScan(String what) {
-        if (!granted(PERM_SCAN)) throw new SecurityException("Need " + PERM_SCAN + " permission for " + what);
+        if (!canScan()) throw denied(PERM_SCAN, what);
     }
 
     /** Whether scan results may reach the app: location is needed for them

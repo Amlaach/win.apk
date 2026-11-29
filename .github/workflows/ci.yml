@@ -999,6 +999,17 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/scan-test windows/test/java/ScanRecordTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/scan-test)" ScanRecordTest
+      - name: Run the classic Bluetooth test
+        run: |
+          # Classic discovery, bonding and SDP (BluetoothClassicService) over a stand-in for Windows'
+          # Bluetooth, on a plain JVM: the broadcasts in a device's order with their extras, cancel, the
+          # permission and location rules, a found device's name and class, a live bond state, the
+          # UUIDs. Nothing pairs.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-classic-test windows/test/java/android/bluetooth/BluetoothClassicTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-classic-test)"             android.bluetooth.BluetoothClassicTest | tee bt-classic-test.log
+          grep -q "ALL PASSED" bt-classic-test.log
       - name: Run the resource name lookup test
         run: |
           # getIdentifier on AOSP's resources (aosp-resources.jar): LoadedPackage.FindEntryByName as
