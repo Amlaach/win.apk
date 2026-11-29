@@ -6,8 +6,10 @@
 // (com.macapk.loader.HostBluetooth; Win.apk) gets the RFCOMM server sockets
 // here and the LE scanner, and classic discovery (startDiscovery:
 // BluetoothClassicService, on com.macapk.loader.HostBluetoothClassic); the
-// profiles (A2DP, headset...) and LE advertising still answer "not possible". With no
-// radio -- or on a host that does not report one (the Mac) --
+// profiles (A2DP, headset...) and LE advertising still answer "not possible". A radio
+// switched off in Windows is still this adapter, off (isEnabled() false, STATE_OFF), as
+// on a phone with Bluetooth off. With no radio -- or on a host that does not report one
+// (the Mac) --
 // getDefaultAdapter() is null, AOSP's answer for a device without Bluetooth,
 // which real apps handle.
 package android.bluetooth;
