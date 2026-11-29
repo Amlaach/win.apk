@@ -108,6 +108,8 @@ final class ActiveServices {
     private final Map<IBinder, List<Connection>> byConnection = new HashMap<>();
     /** A connection to another app's service: the broker's, through a ServiceConnection. */
     private final Map<IBinder, ServiceConnection> remote = new HashMap<>();
+    /** The android:isolatedProcess services already refused (logged once each). */
+    private final java.util.Set<ComponentName> refusedIsolated = new java.util.HashSet<>();
 
     ActiveServices(AospApp app) { this.app = app; }
 
@@ -165,6 +167,23 @@ final class ActiveServices {
             return null;
         }
         if (si == null) return null;
+        if ((si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
+            // android:isolatedProcess. Android runs such a service in a new process made for it,
+            // with nothing of the app's (ProcessList.startProcessLocked, isolated uid), and the
+            // service counts on that: Chromium's ChildProcessService takes over the process's
+            // statics (the application context, "this is a child process"), its default
+            // uncaught-exception handler (one that exits) and its native library. Win.apk runs
+            // an app in one process and has no such process to give it: hosted here it would
+            // take those over in the app's own process (Chrome's spare renderer ended the
+            // browser with exit code 10). So it is not brought up, and a bind or a start fails
+            // as AMS fails one whose process cannot be started (bringUpServiceLocked's error:
+            // bindService returns false).
+            if (refusedIsolated.add(cn)) {
+                System.err.println("[aosp-app] " + si.name + " is declared android:isolatedProcess:"
+                        + " it needs a process of its own, which Win.apk does not start; not started");
+            }
+            return null;
+        }
         if (runtimeOwn(si)) si = hostedHere(si);
         if (si.applicationInfo == null) si.applicationInfo = app.info;
         if (si.packageName == null) si.packageName = app.info.packageName;

@@ -2075,6 +2075,12 @@ every such change is listed here:
   `android/content/pm/PackageManager.java`: `<permission-tree>`, and
   `addPermission` / `removePermission` inside a tree of the package's own
   (Google Services Framework adds its GOOGLE_AUTH.<service> permissions so).
+- `runtime/java/com/macapk/loader/Manifest.java`, `MacApkPackageManager.java`:
+  a service's `android:isolatedProcess` is read and reported as
+  `ServiceInfo.FLAG_ISOLATED_PROCESS`; the activity manager
+  (`windows/java/aosp_app/.../ActiveServices.java`) does not start such a
+  service in the app's process (Chromium's sandboxed renderers took over its
+  statics), and a bind to it fails as one whose process cannot start.
 - `runtime/java/com/macapk/loader/ApkVerification.java` (new),
   `MacApkPackageManager.java`, `android/content/pm/PackageManager.java`,
   `Signature.java`, `com/macapk/gms/GoogleGmsCertificate.java`: APK
