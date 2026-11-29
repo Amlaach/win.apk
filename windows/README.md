@@ -3131,6 +3131,19 @@ every such change is listed here:
   so the JDK's lookup failed, the annotation was an `AnnotationFormatError`,
   and Litho's layout threads died on `isAnnotationPresent` (YouTube: whole
   screens empty).
+- `windows/java/java_base_patch/jdk/internal/reflect/ReflectionFactory.java`
+  (new, the JDK's with one change): a `Field` made accessible writes a static
+  final (and a record's or hidden class's final), as ART writes any accessible
+  final; HotSpot threw `IllegalAccessException` ("Can not set static final ...
+  field"), and an app that swaps a framework constant at start (a repackaged
+  app's Application setting `PackageInfo.CREATOR`) died in its static
+  initializer. Without `setAccessible` it still throws, as on ART. Unlike ART,
+  code the JIT compiled before the write may keep the old value (HotSpot folds
+  static finals); reflection reads the new one. Only reflection: a `MethodHandle`
+  or `VarHandle` setter is still refused. The change is the one block between
+  `Win.apk begin`/`Win.apk end`; CI's final field step checks that the rest is
+  the running JDK's own file (`lib/src.zip`), so a JDK update that changes it
+  fails there. `test/java/FinalFieldReflectionTest.java`.
 - `runtime/java/android/security/MacApkConscryptTls.java` (new): the SSLContexts
   of the `Conscrypt` and `GmsCore_OpenSSL` providers hand out the JDK's
   sockets wrapped to also answer Conscrypt's methods (`setAlpnProtocols`,
