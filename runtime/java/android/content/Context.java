@@ -1579,15 +1579,23 @@ public abstract class Context {
             case GAME_SERVICE:
                 result = new android.app.GameManager();
                 break;
-            // DOMAIN_VERIFICATION_SERVICE and APP_SEARCH_SERVICE are
-            // DELIBERATELY still absent, and that is a named gap rather than an
-            // oversight: both are large subsystems we do not implement, and
-            // CLAUDE.md's decision ladder has no rung on which we hand an app a
-            // convincing fake. Returning null matches a device whose
-            // corresponding mainline module is not installed, which is a real
-            // device state; inventing a manager that answers "verified" or
-            // "indexed" would fail later and harder. Revisit when an app in the
-            // corpus actually calls one.
+            // AOSP SystemServiceRegistry registers DomainVerificationManager for
+            // every app (API 31+). Its class here answers from the real
+            // verifier (com.macapk.loader.AppLinks: assetlinks.json against the
+            // APK's certificate, NONE for a domain not checked yet), but no case
+            // reached it, so the lookup gave null. Aurora Store 4.8.4 (issue
+            // #275) does `getSystemService(DomainVerificationManager.class)
+            // .getClass()` while composing its onboarding permissions page and
+            // died with a NullPointerException on "Next".
+            case DOMAIN_VERIFICATION_SERVICE:
+                result = new android.content.pm.verify.domain.DomainVerificationManager(this);
+                break;
+            // APP_SEARCH_SERVICE is DELIBERATELY still absent, and that is a
+            // named gap rather than an oversight: it is a large subsystem we do
+            // not implement, and CLAUDE.md's decision ladder has no rung on
+            // which we hand an app a convincing fake. Returning null matches a
+            // device whose AppSearch mainline module is not installed, which is
+            // a real device state. Revisit when an app in the corpus calls it.
             case WIFI_SERVICE:
                 result = new android.net.wifi.WifiManager();
                 break;
