@@ -6,6 +6,9 @@
  * It writes "argc=<n>", each argument, and the variable WINAPK_EXEC_TEST to stdout, a line to
  * stderr, then copies stdin to stdout upper-cased, and exits with 7 (or with the number its first
  * argument after argv[0] gives, "exit=N").
+ *
+ * The process group test's programs: "spawn <path>" starts <path> "hold" (a daemon), writes
+ * "daemon=<its pid>" and exits 0 at once; "hold" sleeps until it is ended.
  */
 typedef unsigned long size_t;
 typedef long ssize_t;
@@ -14,6 +17,9 @@ extern ssize_t write(int fd, const void* buf, size_t n);
 extern ssize_t read(int fd, void* buf, size_t n);
 extern char* getenv(const char* name);
 extern size_t strlen(const char* s);
+extern unsigned sleep(unsigned seconds);
+extern int posix_spawn(int* pid, const char* path, const void* actions, const void* attrs, char* const* argv,
+                       char* const* envp);
 extern void __libc_init(void* raw_args, void (*onexit)(void), int (*slingshot)(int, char**, char**),
                         void* structors);
 
@@ -25,8 +31,31 @@ static int number(const char* s) {
     return n;
 }
 
+static int same(const char* a, const char* b) {
+    while (*a && *a == *b) ++a, ++b;
+    return *a == *b;
+}
+
 int main(int argc, char** argv, char** envp) {
-    (void)envp;
+    if (argc > 1 && same(argv[1], "hold")) {
+        for (;;) sleep(60);
+    }
+    if (argc > 2 && same(argv[1], "spawn")) {
+        char* args[] = {argv[2], (char*)"hold", 0};
+        int pid = 0;
+        if (posix_spawn(&pid, argv[2], 0, 0, args, envp) != 0) return 1;
+        char digits[16];
+        int n = 15;
+        digits[n] = 0;
+        do {
+            digits[--n] = (char)('0' + pid % 10);
+            pid /= 10;
+        } while (pid && n);
+        put(1, "daemon=");
+        put(1, digits + n);
+        put(1, "\n");
+        return 0;
+    }
     char digits[4] = {(char)('0' + argc % 10), '\n', 0, 0};
     put(1, "argc=");
     put(1, digits);

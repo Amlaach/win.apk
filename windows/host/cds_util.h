@@ -60,6 +60,13 @@ std::string graphics_of(const std::vector<std::string>& opts);
 // The other graphics' files, and anything not starting "framework-", stay.
 bool stale_archive_file(const std::wstring& name, const std::wstring& stem);
 
+// The process id in the name of a working file of a dump or a start in the archive folder:
+// "framework-<graphics>-<key>.<pid>.classlist" (the classes a start recorded), ".<pid>.merged.classlist"
+// and ".<pid>.part" (a dump's list and its archive before the rename). 0 for any other name. A file whose
+// process is gone was left by a dump or a start that was cut off (Win.apk closed, a kill): nothing else
+// ever deletes it (cds.cpp, drop_leftovers).
+unsigned long leftover_pid(const std::wstring& name);
+
 // Class lists merged for -XX:SharedClassListFile: comments dropped, the
 // " id: <n>" of HotSpot's format dropped (ids are per file), the classes of
 // other loaders (lines with super:/source:) dropped, each line once, in order.

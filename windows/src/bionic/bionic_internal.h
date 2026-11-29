@@ -174,6 +174,8 @@ std::wstring host_path(const char* guest_path);
 std::wstring android_root();
 std::string app_package();
 std::wstring app_data_dir();
+// The app's uid (set_app_uid): getuid, the owner of its files in stat, signals' sender.
+uint32_t app_uid();
 // misc.cpp: the guest's `environ` array as it is now.
 char** guest_environ();
 // process.cpp: kill() of a child this process started: true (and *result) when `pid` is one.

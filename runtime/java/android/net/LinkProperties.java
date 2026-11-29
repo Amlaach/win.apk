@@ -19,11 +19,30 @@ import java.util.Collections;
 import java.util.List;
 
 public class LinkProperties {
-    public LinkProperties() {}
+    // A link described in full (WifiNetworkRequests: a WifiNetworkSpecifier's Wi-Fi network), not the
+    // default network's that every other instance answers for.
+    private final boolean mExplicit;
+    private final String mInterfaceName;
+    private final List<LinkAddress> mLinkAddresses;
+    private final List<InetAddress> mDnsServers;
+    private final int mMtu;
+
+    public LinkProperties() { this(false, null, null, null, 0); }
+    LinkProperties(String interfaceName, List<LinkAddress> addresses, List<InetAddress> dnsServers, int mtu) {
+        this(true, interfaceName, addresses, dnsServers, mtu);
+    }
+    private LinkProperties(boolean explicit, String interfaceName, List<LinkAddress> addresses,
+            List<InetAddress> dnsServers, int mtu) {
+        mExplicit = explicit;
+        mInterfaceName = interfaceName;
+        mLinkAddresses = addresses == null ? Collections.emptyList() : Collections.unmodifiableList(addresses);
+        mDnsServers = dnsServers == null ? Collections.emptyList() : Collections.unmodifiableList(dnsServers);
+        mMtu = mtu;
+    }
 
     /** The resolvers macOS is actually using, in order. */
     public List<InetAddress> getDnsServers() {
-        return MacApkHostNetwork.get().dnsServers;
+        return mExplicit ? mDnsServers : MacApkHostNetwork.get().dnsServers;
     }
 
     /** macOS's search-domain list is not surfaced yet; AOSP's "none" is null. */
@@ -37,13 +56,13 @@ public class LinkProperties {
 
     /** The BSD name of the interface carrying the default route (e.g. "en0"). */
     public String getInterfaceName() {
-        return MacApkHostNetwork.get().interfaceName;
+        return mExplicit ? mInterfaceName : MacApkHostNetwork.get().interfaceName;
     }
 
     // AOSP getLinkAddresses(): the IP addresses assigned on this link. Real:
     // read off the host interface, with the prefix length macOS reports.
     public List<LinkAddress> getLinkAddresses() {
-        return MacApkHostNetwork.get().linkAddresses;
+        return mExplicit ? mLinkAddresses : MacApkHostNetwork.get().linkAddresses;
     }
 
     // AOSP getRoutes(): the routing table for this link. Empty here.
@@ -54,7 +73,7 @@ public class LinkProperties {
     public ProxyInfo getHttpProxy() { return ProxyInfo.macapkSystemProxyOrNull(); }
 
     // AOSP getMtu(): the link MTU, 0 if unknown. Read from the host interface.
-    public int getMtu() { return MacApkHostNetwork.get().mtu; }
+    public int getMtu() { return mExplicit ? mMtu : MacApkHostNetwork.get().mtu; }
 
     // AOSP getNat64Prefix(): the NAT64 prefix for CLAT, or null when none.
     public IpPrefix getNat64Prefix() { return null; }

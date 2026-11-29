@@ -170,6 +170,7 @@ struct RenameInfoEx {
     wchar_t name[1];
 };
 constexpr int kFileRenameInfoEx = 22;  // FILE_INFO_BY_HANDLE_CLASS
+constexpr DWORD kFileRenameFlagIgnoreReadOnly = 0x40;  // FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
 
 jint JNICALL rename_replace(JNIEnv* env, jclass, jstring from, jstring to) {
     if (!from || !to) return ERROR_INVALID_PARAMETER;
@@ -188,6 +189,13 @@ jint JNICALL rename_replace(JNIEnv* env, jclass, jstring from, jstring to) {
     std::string buf(bytes, '\0');
     auto* info = reinterpret_cast<RenameInfoEx*>(&buf[0]);
     info->flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+    // rename(2) replaces a read-only file (a chmod without owner-write) as any other. Asked only
+    // then: a Windows 10 before 1809 refuses the flag, and the whole rename with it.
+    const DWORD target = GetFileAttributesW(full.c_str());
+    if (target != INVALID_FILE_ATTRIBUTES && (target & FILE_ATTRIBUTE_READONLY) &&
+        !(target & FILE_ATTRIBUTE_DIRECTORY)) {
+        info->flags |= kFileRenameFlagIgnoreReadOnly;
+    }
     info->root = nullptr;
     info->length = static_cast<DWORD>(full.size() * sizeof(wchar_t));
     std::copy(full.begin(), full.end(), info->name);

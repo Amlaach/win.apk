@@ -2117,6 +2117,59 @@ static void test_flock(const char* dir) {
     close(b);
 }
 
+// A file's mode and owner, as Windows can keep them: owner-write is the read-only attribute
+// (chmod, fchmod, fchmodat), stat reads 0660 or 0440 back and the app's uid as owner, a chown
+// to anyone else is EPERM, and unlink and rename take a read-only file as any other (Linux looks
+// only at the directory). java.nio's posix view gives the same (PosixFileAttributesTest.java).
+int chmod(const char*, unsigned);
+int fchmod(int, unsigned);
+int fchmodat(int, const char*, unsigned, int);
+int chown(const char*, unsigned, unsigned);
+int fchown(int, unsigned, unsigned);
+int rename(const char*, const char*);
+unsigned getuid(void);
+unsigned getgid(void);
+static void test_file_modes(const char* dir) {
+    char path[512], other[512];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/mode_a.txt", dir);
+    snprintf(other, sizeof other, "%s/mode_b.txt", dir);
+    unlink(path);
+    unlink(other);
+    int fd = open(path, 0x41 | 0x200, 0644);  // O_WRONLY | O_CREAT | O_TRUNC
+    check("a file to chmod is created", fd >= 0, why(fd >= 0));
+    if (fd < 0) return;
+    write(fd, "abc", 3);
+    check("a new file is 0100660, owned by the app's uid",
+          stat(path, &st) == 0 && st.mode == 0100660 && st.uid == getuid() && st.gid == getgid(), 0);
+    check("chmod 0644 keeps it writable", chmod(path, 0644) == 0 && stat(path, &st) == 0 && st.mode == 0100660, 0);
+    check("chmod 0444 makes it read-only: 0100440", chmod(path, 0444) == 0 && stat(path, &st) == 0 && st.mode == 0100440, 0);
+    int ro = open(path, 0x1, 0);  // O_WRONLY
+    check("a read-only file does not open for writing: EACCES", ro == -1 && *__errno() == 13, 0);
+    if (ro >= 0) close(ro);
+    check("fchmod 0600 makes it writable again", fchmod(fd, 0600) == 0 && stat(path, &st) == 0 && st.mode == 0100660, 0);
+    check("fchmodat 0400 makes it read-only", fchmodat(-100, path, 0400, 0) == 0 && stat(path, &st) == 0 && st.mode == 0100440, 0);
+    close(fd);
+    check("chown to the app's own uid succeeds", chown(path, getuid(), getgid()) == 0 && chown(path, -1, -1) == 0, 0);
+    check("chown to another uid: EPERM", chown(path, 0, 0) == -1 && *__errno() == 1, 0);
+    check("chown of a missing file: ENOENT", chown(other, getuid(), -1) == -1 && *__errno() == 2, 0);
+    check("chmod of a missing file: ENOENT", chmod(other, 0644) == -1 && *__errno() == 2, 0);
+    check("a directory's chmod is accepted and it stays 040771",
+          chmod(dir, 0500) == 0 && stat(dir, &st) == 0 && st.mode == 040771, 0);
+
+    // rename onto a read-only file replaces it, and unlink deletes one.
+    fd = open(other, 0x41 | 0x200, 0644);
+    if (fd >= 0) {
+        write(fd, "new", 3);
+        close(fd);
+    }
+    check("rename onto a read-only file replaces it", rename(other, path) == 0, 0);
+    check("the replaced file is the new one (writable)", stat(path, &st) == 0 && st.size == 3 && st.mode == 0100660, 0);
+    chmod(path, 0444);
+    check("unlink deletes a read-only file", unlink(path) == 0 && stat(path, &st) == -1 && *__errno() == 2,
+          why(stat(path, &st) == -1));
+}
+
 static void test_missing_forms(const char* dir) {
     char b[512], path[512], other[512];
     struct stat st;
@@ -2605,6 +2658,7 @@ static void test_popular_imports(const char* dir) {
           ptrace(0, 0, 0, 0) == -1 && *__errno() == 13 && ptrace(0, 0, 0, 0) == -1 && *__errno() == 13, 0);
     check("ptrace(PTRACE_PEEKDATA) of no tracee: ESRCH", ptrace(2, 12345, 0, 0) == -1 && *__errno() == 3, 0);
     check("ptrace(PTRACE_ATTACH) to itself: EPERM", ptrace(16, getpid(), 0, 0) == -1 && *__errno() == 1, 0);
+    snprintf(b, sizeof b, "%s/times.bin", dir);
     check("fchmodat is accepted", fchmodat(-100, b, 0600, 0) == 0, 0);
     syslog(3, "%s", "to nowhere");
     check("__android_log_buf_write / _print log a line",
@@ -2692,6 +2746,7 @@ EXPORT int bionic_test(const char* dir) {
     test_signal_ends_wait();
     test_sweep_gaps(dir);
     test_missing_forms(dir);
+    test_file_modes(dir);
     test_flock(dir);
     test_popular_imports(dir);
     test_fenv_and_stack_guard();

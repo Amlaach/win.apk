@@ -157,6 +157,21 @@ public final class Boot {
      *  ("Android-changed: Handle java.io.tmpdir changes"). So an app's
      *  File.createTempFile(prefix, suffix) still lands in the host temp dir; code
      *  that reads System.getProperty("java.io.tmpdir") itself sees the cache dir. */
+    /** Win.apk: the app's uid, Process.myUid(), as one identity for every layer, as on a
+     *  device: the guest shim's getuid and the owner of the app's files in its stat
+     *  (NativeCocoa.setAppUid), and the java.base overlay's (java.nio's posix view, and
+     *  WinApkExec's --uid for an Android program the app starts). */
+    private static void shareAppUid() {
+        if (System.getProperty("winapk.android.root") == null) return;
+        int uid = android.os.Process.myUid();
+        System.setProperty("winapk.app.uid", Integer.toString(uid));
+        try {
+            NativeCocoa.setAppUid(uid);
+        } catch (UnsatisfiedLinkError unbound) {
+            // a host without the guest shim
+        }
+    }
+
     /** Win.apk: /data/user/0/&lt;package&gt; once the host maps it to `hostDir`;
      *  `hostDir` itself on a host without Android paths. */
     private static File winApkAppDataDir(String packageName, File hostDir) {
@@ -1074,6 +1089,7 @@ public final class Boot {
         sManifest = manifest;
         // This package's app uid (per package when the broker is on; AppUids).
         AppUids.setSelf(manifest.packageName, manifest.sharedUserId);
+        shareAppUid();
         bootClock("manifest parsed");
         if (manifest.launchableActivity == null) {
             // A SERVICE HOST launches no activity (the broker started it to

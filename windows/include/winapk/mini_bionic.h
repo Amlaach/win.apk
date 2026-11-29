@@ -76,12 +76,24 @@ int bionic_unsetenv(const char* name);
 // process. exit and _exit say nothing (the program's stderr is the app's), and `env` ("NAME=value",
 // the spawner's environment) is set over Android's defaults.
 void mini_bionic_program_mode(const std::vector<std::string>& env);
+// The app's process group (src/bionic/process.cpp), as Android's: the programs an app starts live as
+// long as the app, whichever of them started them, and end with it. app_process_group: the job
+// object the app's process holds and every program it starts joins (made at the first call),
+// as "<pid>:<handle>" for --app-job; empty if there is none. join_app_process_group: a program
+// (--exec) joins the group it was given, and its own programs are given the same; false if the app
+// has already ended (the program is to end too).
+std::string app_process_group();
+bool join_app_process_group(const std::string& group);
 
 void set_android_root(const char* dir);
 void set_system_fonts_dir(const char* dir);
 // The running app: /data/user/0/<package> and /data/data/<package> are
 // `host_dir`, its data directory (UTF-8).
 void set_app_data(const char* package, const char* host_dir);
+// The running app's uid, android.os.Process.myUid() (Boot gives it once the manifest is read;
+// --exec passes the spawner's): getuid and getgid, the owner and group stat gives the app's
+// files, kill's sender. AID_APP_START (10000) until then.
+void set_app_uid(uint32_t uid);
 // The running app's installed base.apk (UTF-8 host path, under the android
 // root): it and its split_*.apk beside it are mapped read-only at the first
 // read of /proc/self/maps and listed there by their /data/app/... paths, as

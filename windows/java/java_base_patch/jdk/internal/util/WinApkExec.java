@@ -8,7 +8,9 @@
  * with the same loader, Bionic shim and Android paths as the app's native code, its argv as the app
  * gave it. A variable the app set or changed in the ProcessBuilder's environment is given to the
  * program over Android's defaults, as the shim's own posix_spawn gives it. An Android path as the
- * working directory is the host folder it names, as java.io names it (WinApkPaths).
+ * working directory is the host folder it names, as java.io names it (WinApkPaths). The program
+ * joins the app's process group (winapk.app.job, the job object the runtime holds): it ends when the
+ * app's process ends, as the shim's programs do.
  *
  * Any other command (a Windows program) is left as it is, and outside Win.apk's runtime (no
  * winapk.android.root) nothing changes.
@@ -45,6 +47,18 @@ public final class WinApkExec {
             out.add("--app");
             out.add(pkg);
             out.add(data);
+        }
+        String uid = System.getProperty("winapk.app.uid");
+        if (uid != null) {
+            out.add("--uid");
+            out.add(uid);
+        }
+        // The app's process group (the job winapk-runtime holds): the program lives as long as the app,
+        // and ends with it, as Android's activity manager ends an app's process group.
+        String group = System.getProperty("winapk.app.job");
+        if (group != null && !group.isEmpty()) {
+            out.add("--app-job");
+            out.add(group);
         }
         if (env != null) {
             for (Map.Entry<String, String> e : env.entrySet()) {

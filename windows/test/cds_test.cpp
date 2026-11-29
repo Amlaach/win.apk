@@ -148,6 +148,19 @@ int main(int argc, char** argv) {
               stale_archive_file(L"framework-java2d-0123456789abcdef.jsa", stem),
           "the archives of the resources' and the views' switches, and Java2D's, go");
 
+    // The working files a dump or a start cut off leaves behind, by the process that made them.
+    check(leftover_pid(stem + L".123.classlist") == 123 && leftover_pid(stem + L".4567.merged.classlist") == 4567 &&
+              leftover_pid(stem + L".89.part") == 89 && leftover_pid(L"framework-0123456789abcdef.77.classlist") == 77,
+          "a start's recorded list, a dump's merged list and its .part name their process");
+    check(leftover_pid(stem + L".jsa") == 0 && leftover_pid(stem + L".ok") == 0 && leftover_pid(stem + L".fails") == 0 &&
+              leftover_pid(L"dump.log") == 0 && leftover_pid(L"patch-digests.txt") == 0,
+          "the archive, its marks and the folder's other files are no one's leftovers");
+    check(leftover_pid(stem + L".classlist") == 0 && leftover_pid(stem + L"..classlist") == 0 &&
+              leftover_pid(stem + L".12x.part") == 0 && leftover_pid(stem + L".99999999999.part") == 0 &&
+              leftover_pid(L"framework-.5.part") == 0 && leftover_pid(L"other-aosp-0123.5.part") == 0 &&
+              leftover_pid(L"framework-a.b.5.part") == 0,
+          "a name with no process id, or not the folder's own, is not a leftover");
+
     // The class lists.
     const std::string a =
         "# NOTE: Do not modify this file.\n#\njava/lang/Object id: 0\r\nandroid/app/Activity id: 7\n"

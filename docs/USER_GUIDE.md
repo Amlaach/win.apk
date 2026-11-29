@@ -267,9 +267,13 @@ Win.apk keeps the Java classes every app loads (the JDK's and the Android
 framework's) ready in a file every app start maps, instead of reading and
 checking them again each time (class-data sharing): a fifth off a typical
 start, and about 30 MB less memory per running app. The installer makes that
-file once per Win.apk version, before any app starts (else Win.apk makes it in
-the background at the first app install): a few seconds of one core at low
-priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`.
+file once per Win.apk version, before any app starts: a few seconds of one core
+at low priority, and about 40 MB in `%LOCALAPPDATA%\Win.apk\cds`. When the
+installer did not (Win.apk copied rather than installed, or the file deleted),
+the next app install makes it beside its own work and, if it is not done yet,
+waits for it at its end: the install window then says **Getting Win.apk ready.
+This happens once.** (a few seconds; at most 30). Nothing of it goes on after the
+install window, the app or Win.apk is closed: it is made again next time.
 
 The library marks a running app with a green badge on its tile and counts
 them under its title, whether it was opened from the library or from its
@@ -696,6 +700,11 @@ kept in `%LOCALAPPDATA%\Win.apk\updates` until the update has been installed.
 ## Wi-Fi and Bluetooth
 
 Apps see the PC's Wi-Fi and the Bluetooth devices paired in Windows Settings.
+An app that looks for nearby Bluetooth devices finds the ones in pairing
+mode, and when it pairs with one, Windows' own pairing window asks you to
+confirm (or to type the device's PIN); nothing is paired without you.
+Apps cannot remove a pairing: that is done in Windows Settings only, so
+an app never unpairs your headphones or keyboard.
 Network names and scan results need location access for desktop apps in
 Windows' privacy settings, as Android needs the location permission. What
 exactly works is in [Compatibility](APPS.md#the-pcs-hardware).
@@ -709,6 +718,22 @@ service discovery (`NsdManager`, mDNS) is Windows' own: an app finds the
 printers, TVs, media servers and other devices that announce themselves on
 the local network, and a service the app offers is announced under your PC's
 name (Windows 10 version 1809 or later).
+
+Some apps set up a device by joining the device's own Wi-Fi first: a camera,
+a smart plug, an OBD car dongle, a robot vacuum. When an app asks to, Win.apk
+asks you as a phone does, over the app's window: **Device to use with Wiz**,
+the network's name, and that your PC's Wi-Fi is on the device's network
+instead of yours while the app uses it. **Connect** joins it (nothing is
+saved among your Windows networks); **Cancel**, Enter or Esc does not. The
+app is not asked about again for the same network until it is closed. When
+the app is done with the device, the device's network goes away, or the app
+closes, stops responding and is ended, or crashes, your PC goes back to the
+network it was on (a small Win.apk process waits for the app for that).
+The app hears that the device is ready only once your PC has an address on
+its network. Meanwhile your PC has no internet over
+Wi-Fi (a phone keeps its own; a PC has one Wi-Fi connection), unless a cable
+carries it. Networks that need a user name (802.1X, Enterprise) and WEP
+networks are not joined.
 
 An app's **Print** opens Windows' own Print dialog over the app's window:
 choose the printer, its preferences (paper, orientation, colour, two-sided),
@@ -910,6 +935,34 @@ There are no switches that change how Win.apk behaves: what the runtime reads
 from its environment carries a setting from the launcher, serves a test, or
 turns on a log. [`windows/README.md`](../windows/README.md#environment-variables)
 lists every one.
+
+### Command-line flags for Chromium-based apps
+
+Chrome and other apps built on Chromium read their command-line flags from a
+file, as they do on a phone. Every build reads `/data/local/<name>-command-line`
+(Chrome's is `chrome-command-line`), a folder only root can write on a phone.
+The other spelling, under `/data/local/tmp`, is read only by a debuggable
+build or by the app set as the debug app with USB debugging on, and Win.apk
+reports neither. Win.apk's `/data/local` is a folder you own, so here you are
+root: put the file in `%LOCALAPPDATA%\Win.apk\android\data\local\` and start
+the app again.
+
+```bat
+mkdir "%LOCALAPPDATA%\Win.apk\android\data\local"
+echo chrome --single-process> "%LOCALAPPDATA%\Win.apk\android\data\local\chrome-command-line"
+```
+
+The first word is the program's name and is ignored; the rest are Chromium
+switches. Chrome writes the flags it read to its log
+(`cr_CommandLine: COMMAND-LINE FLAGS: [...] (from /data/local/chrome-command-line)`).
+The file is the device's, as on a phone: every app that reads that name sees
+it (Chrome's stable, beta, dev and canary builds all read
+`chrome-command-line`). Delete the file to go back.
+
+`--single-process` runs Chrome's renderer, GPU and utility code inside the
+browser's own process. Without it Chrome starts them as services declared
+`android:isolatedProcess`, each of which needs a process of its own, which
+Win.apk does not start yet.
 
 ## Troubleshooting
 

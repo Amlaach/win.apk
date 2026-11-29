@@ -60,7 +60,9 @@ HostMethods native_webview_methods();   // native_webview.cpp
 HostMethods native_camera_methods();    // native_camera.cpp
 HostMethods native_vulkan_methods();    // native_vulkan.cpp
 HostMethods native_radios_methods();    // native_radios.cpp
+HostMethods native_wifi_connect_methods(); // native_wifi_connect.cpp (HostWifiConnection: joining a network for an app)
 HostMethods native_bluetooth_methods(); // native_bluetooth.cpp
+HostMethods native_bluetooth_classic_methods(); // native_bluetooth_classic.cpp (HostBluetoothClassic)
 HostMethods native_location_methods();  // native_location.cpp
 HostMethods native_activity_methods();  // native_activity.cpp
 HostMethods native_signin_methods();    // native_signin.cpp
@@ -71,6 +73,7 @@ HostMethods native_binder_methods();    // binder_win.cpp (MacApkBinderTransport
 HostMethods native_accessibility_methods(); // native_accessibility.cpp (HostAccessibility: screen readers)
 HostMethods native_text_input_methods();    // native_text_input.cpp (WindowsTextInput: input methods, touch keyboard)
 HostMethods native_data_protection_methods(); // native_data_protection.cpp (DataProtection: DPAPI, secrets at rest)
+HostMethods native_user_verification_methods(); // native_user_verification.cpp (UserVerificationBridge: Windows Hello)
 
 // The app's directory under the data directory, where Boot renders the
 // launcher icon (icon.png) that becomes the window's icon. native_cocoa.cpp.
