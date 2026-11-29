@@ -117,7 +117,10 @@ public class AospAppRewrite {
             "android/app/ContextImpl.createAttributionSource(Ljava/lang/String;Landroid/content/AttributionSource;Ljava/util/Set;)Landroid/content/AttributionSource;",
             // The package manager is the host's MacApkPackageManager (AOSP's ApplicationPackageManager
             // is a client of PackageManagerService).
-            "android/app/ContextImpl.getPackageManager()Landroid/content/pm/PackageManager;");
+            "android/app/ContextImpl.getPackageManager()Landroid/content/pm/PackageManager;",
+            // An isolated-splits app's feature split has its own class loader (LoadedApk's split
+            // loader works from splitDependencies and requestsIsolatedSplitLoading, inert here).
+            "android/app/ContextImpl.createContextForSplit(Ljava/lang/String;)Landroid/content/Context;");
 
     /** Methods of the taken classes whose whole body becomes an empty return: they install process-wide
      *  hooks of ART's libcore that HotSpot has no counterpart of (the zip path validator), or tell a
@@ -221,10 +224,9 @@ public class AospAppRewrite {
             "android/content/pm/InstrumentationInfo.nativeLibraryDir");
 
     /** Hidden fields Win.apk's classes lack whose value follows from what they have: a read becomes a
-     *  call of Compat's static of the same name, the object passed (StructStat.st_mtim, the
-     *  modification time SharedPreferencesImpl compares, from st_mtime and st_mtime_nsec). */
-    static final Set<String> FIELDS_TO_COMPAT = Set.of(
-            "android/system/StructStat.st_mtim");
+     *  call of Compat's static of the same name, the object passed. None now: StructStat has st_mtim,
+     *  which SharedPreferencesImpl compares, as AOSP has it. */
+    static final Set<String> FIELDS_TO_COMPAT = Set.of();
 
     /** ContextImpl's methods whose bodies become Win.apk's Context's: the lookups of system services
      *  (its managers are the host's; SystemServiceRegistry's fetchers are clients of system_server's),

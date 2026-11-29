@@ -167,6 +167,18 @@ public:
     // /proc/self/maps text for the loaded guest libraries (see linker.cpp).
     std::string proc_maps() const;
 
+    // A library of the platform's own rather than the app's: mapped from
+    // `host_file` and linked against the system libraries only, named
+    // `android_path` in /proc/self/maps, dladdr and dl_iterate_phdr, and, as
+    // Android's linker namespaces keep an app from the platform's private
+    // libraries, never what dlopen, RTLD_DEFAULT or RTLD_NEXT find. Loaded
+    // once; nullptr with `error` set on failure. (art_stand_in.h)
+    GuestLibrary* open_platform(const std::string& android_path, const std::filesystem::path& host_file,
+                                std::string* error);
+
+    // Whether an app library with this file name ("libx.so") is loaded, built for `machine` (e_machine).
+    bool has_library(const char* file_name, uint16_t machine) const;
+
     // What dladdr reports. Returns false for an address outside guest images.
     struct AddrInfo {
         const char* file;    // UTF-8 path; valid as long as the library is loaded

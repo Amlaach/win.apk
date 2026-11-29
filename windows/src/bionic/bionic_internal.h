@@ -18,6 +18,8 @@
 
 #include "winapk/guest_abi.h"
 
+struct _EXCEPTION_POINTERS;  // <windows.h>'s EXCEPTION_POINTERS
+
 namespace winapk {
 struct SysVVaList;  // abi_thunk.h
 }  // namespace winapk
@@ -77,6 +79,23 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kEINVAL = 22, kEMFILE = 24, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
               kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
+
+// ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
+
+// Guard mode, a diagnostic for heap corruption: every guest block on pages of
+// its own, ending at a page that is never committed, so a write past it faults
+// where it happens; freed blocks are never reused; free() reports a double
+// free or a pointer that is not a block's start, with who allocated and freed.
+bool guard_heap_on();
+bool guard_heap_owns(const void* p);
+void* guard_heap_alloc(size_t n, size_t align, uint64_t by);
+void guard_heap_free(void* p, uint64_t by);
+void* guard_heap_realloc(void* p, size_t n, uint64_t by);
+size_t guard_heap_size(const void* p);  // the block's size; 0 when p is no live block's start
+void guard_heap_note_fault(::_EXCEPTION_POINTERS* e);
+// The guest code that called the shim function whose return address is `ret`:
+// `ret` itself for x86_64 guest code, the arm64 caller's x30 otherwise.
+uint64_t guest_caller(void* ret);
 
 // ---- shared between modules ---------------------------------------------------
 

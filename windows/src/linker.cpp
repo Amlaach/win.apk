@@ -40,6 +40,7 @@ struct GuestLibrary {
     bool nodelete = false;      // RTLD_NODELETE: sticks, as in bionic
     int ref_count = 0;          // dlopen handles out, plus thread_local destructors pending
     bool init_started = false;  // guards constructor recursion on cycles
+    bool platform = false;      // open_platform: not the app's, not found by name
     LinkMap debug_map{};        // its entry in r_debug.r_map (process_image.h)
 };
 
@@ -224,9 +225,51 @@ GuestLibrary* GuestLinker::find_loaded(const std::string& name, uint16_t machine
         return nullptr;
     }
     for (const auto& l : libs_) {
-        if ((l->name == name || file_name_of(l->file) == name) && fits(*l)) return l.get();
+        if (!l->platform && (l->name == name || file_name_of(l->file) == name) && fits(*l)) return l.get();
     }
     return nullptr;
+}
+
+GuestLibrary* GuestLinker::open_platform(const std::string& android_path, const std::filesystem::path& host_file,
+                                         std::string* error) {
+    std::lock_guard<std::recursive_mutex> hold(lock_);
+    for (const auto& l : libs_) {
+        if (l->platform && l->file == android_path) return l.get();
+    }
+    std::string why;
+    std::unique_ptr<ElfImage> img = ElfImage::map(host_file, &why, config_.load);
+    if (!img) {
+        *error = "cannot load \"" + android_path + "\": " + why;
+        return nullptr;
+    }
+    SymbolResolver scope = [&](const char* sym) -> void* { return resolve_host(sym); };
+    TlsSymbolResolver no_tls = [](const char*, size_t*, uint64_t*) { return false; };
+    if (!img->link(scope, &why, no_tls)) {
+        *error = "cannot link \"" + android_path + "\": " + why;
+        return nullptr;
+    }
+    auto lib = std::make_unique<GuestLibrary>();
+    lib->path = host_file;
+    lib->file = android_path;
+    lib->name = img->soname().empty() ? file_name_of(android_path) : img->soname();
+    lib->image = std::move(img);
+    lib->platform = true;
+    lib->nodelete = true;
+    lib->ref_count = 1;
+    libs_.push_back(std::move(lib));
+    debug_map_add(libs_.back().get());
+    run_constructors(libs_.back().get());
+    return libs_.back().get();
+}
+
+bool GuestLinker::has_library(const char* file_name, uint16_t machine) const {
+    std::lock_guard<std::recursive_mutex> hold(lock_);
+    for (const auto& l : libs_) {
+        if (!l->platform && l->image && l->image->machine() == machine && file_name_of(l->file) == file_name) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::filesystem::path GuestLinker::locate(const std::string& name, const std::filesystem::path& needer_dir) const {
@@ -624,7 +667,7 @@ void* GuestLinker::lookup(void* handle, const char* name, const void* caller, st
         // there that is not RTLD_GLOBAL is not seen here.)
         found = resolve_linker_owned(name);
         for (size_t i = 0; !found && i < libs_.size(); ++i) {
-            if (libs_[i]->global) found = libs_[i]->image->dlsym(name);
+            if (libs_[i]->global && !libs_[i]->platform) found = libs_[i]->image->dlsym(name);
         }
         if (!found) found = resolve_host(name);
     } else if (handle == reinterpret_cast<void*>(-1)) {
@@ -632,7 +675,9 @@ void* GuestLinker::lookup(void* handle, const char* name, const void* caller, st
         // usual user is a wrapper that wants the libc function it shadows.
         size_t i = 0;
         while (i < libs_.size() && !libs_[i]->image->contains(caller)) ++i;
-        for (++i; !found && i < libs_.size(); ++i) found = libs_[i]->image->dlsym(name);
+        for (++i; !found && i < libs_.size(); ++i) {
+            if (!libs_[i]->platform) found = libs_[i]->image->dlsym(name);
+        }
         if (!found) found = resolve_host(name);
     } else if (!is_handle(handle)) {
         *error = "invalid handle";

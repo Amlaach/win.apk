@@ -174,6 +174,26 @@ public final class AndroidPathsTest {
         tru("delete forbidden dir", sub.delete() && !sub.exists());
         tru("delete test dir", dir.delete());
 
+        // A Chromium app's command-line file, which its CommandLineInitUtil reads as
+        // new File("/data/local", "chrome-command-line") in every build: the file the user
+        // puts at <android root>\data\local\chrome-command-line, where root would put it on a
+        // phone (docs/USER_GUIDE.md, "Command-line flags for Chromium-based apps"). Read
+        // through java.nio here: java.io's opens need winapk-runtime's natives (above).
+        if (root != null) {
+            File hostLocal = new File(root, "data\\local");
+            File hostFlags = new File(hostLocal, "chrome-command-line");
+            tru("mkdirs <root>\\data\\local", hostLocal.isDirectory() || hostLocal.mkdirs());
+            java.nio.file.Files.write(hostFlags.toPath(),
+                    "chrome --single-process\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            File flags = new File("/data/local", "chrome-command-line");
+            eq("command-line file path", flags.getPath(), "/data/local/chrome-command-line");
+            tru("command-line file exists", flags.isFile());
+            eq("command-line file length", flags.length(), (long) "chrome --single-process\n".length());
+            eq("command-line file text", new String(java.nio.file.Files.readAllBytes(flags.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8), "chrome --single-process\n");
+            tru("delete command-line file", hostFlags.delete());
+        }
+
         if (failed == 0) System.err.println("AndroidPathsTest: all checks passed");
 
         // Microbenchmark: the Java-side per-op cost the overlay adds for a path
