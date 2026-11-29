@@ -47,6 +47,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bluetoothapis.h>
+#include <inspectable.h>
 #include <iphlpapi.h>
 #include <netlistmgr.h>
 #include <wlanapi.h>
@@ -500,12 +501,161 @@ std::string bt_address(const BLUETOOTH_ADDRESS& a) {
     return out;
 }
 
+// Windows.Devices.Radios, for the radio the classic API does not list: Bluetooth switched off in Settings (or by
+// airplane mode) takes the radio's bthport interface away, so BluetoothFindFirstRadio finds nothing, though the PC
+// has Bluetooth. Android's adapter of a device with Bluetooth off is still there (getAdapter() non-null, isEnabled()
+// false, STATE_OFF); null is for a device with none. LibrePods' AirPodsService calls getAdapter().getAddress() in
+// onCreate and died on the null. The raw ABI, with combase loaded at run time, and the async call polled through
+// IAsyncInfo (no completion handler needed); the vtables are windows.devices.radios.h's.
+struct IRadioAbi : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE SetStateAsync(int, void**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE add_StateChanged(void*, INT64*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE remove_StateChanged(INT64) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_State(int*) = 0;  // RadioState: 0 Unknown, 1 On, 2 Off, 3 Disabled
+    virtual HRESULT STDMETHODCALLTYPE get_Name(HSTRING*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Kind(int*) = 0;  // RadioKind: 3 Bluetooth
+};
+struct IRadioStaticsAbi : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetRadiosAsync(IInspectable**) = 0;
+};
+struct IAsyncInfoAbi : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Id(UINT32*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Status(int*) = 0;  // 0 Started, 1 Completed, 2 Canceled, 3 Error
+    virtual HRESULT STDMETHODCALLTYPE get_ErrorCode(HRESULT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Cancel() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Close() = 0;
+};
+struct IAsyncRadiosAbi : IInspectable {  // IAsyncOperation<IVectorView<Radio>>
+    virtual HRESULT STDMETHODCALLTYPE put_Completed(void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Completed(void**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetResults(IInspectable**) = 0;
+};
+struct IRadioListAbi : IInspectable {  // IVectorView<Radio>
+    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32, IRadioAbi**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32*) = 0;
+};
+constexpr GUID kIidRadioStatics = {0x5fb6a12e, 0x67cb, 0x46ae, {0xaa, 0xe9, 0x65, 0x91, 0x9f, 0x86, 0xef, 0xf4}};
+constexpr GUID kIidAsyncInfo = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+// Drops the left-to-right / right-to-left marks (U+200E, U+200F) Windows puts before a radio's name.
+std::string without_marks(std::string s) {
+    while (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xE2 && static_cast<unsigned char>(s[1]) == 0x80 &&
+           (static_cast<unsigned char>(s[2]) == 0x8E || static_cast<unsigned char>(s[2]) == 0x8F)) {
+        s.erase(0, 3);
+    }
+    return s;
+}
+
+// The Bluetooth radio Windows' radio manager knows of: {name, "1" when on else "0"}, or empty when there is none.
+std::vector<std::string> radio_manager_bluetooth_now() {
+    using RoInitializeFn = HRESULT(WINAPI*)(int);
+    using RoUninitializeFn = void(WINAPI*)();
+    using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING, REFIID, void**);
+    using WindowsCreateStringFn = HRESULT(WINAPI*)(const wchar_t*, UINT32, HSTRING*);
+    using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING);
+    using WindowsGetStringRawBufferFn = const wchar_t*(WINAPI*)(HSTRING, UINT32*);
+    static HMODULE m = LoadLibraryW(L"combase.dll");
+    if (!m) return {};
+    auto sym = [](const char* name) { return reinterpret_cast<void*>(GetProcAddress(m, name)); };
+    auto ro_init = reinterpret_cast<RoInitializeFn>(sym("RoInitialize"));
+    auto ro_uninit = reinterpret_cast<RoUninitializeFn>(sym("RoUninitialize"));
+    auto ro_factory = reinterpret_cast<RoGetActivationFactoryFn>(sym("RoGetActivationFactory"));
+    auto create = reinterpret_cast<WindowsCreateStringFn>(sym("WindowsCreateString"));
+    auto destroy = reinterpret_cast<WindowsDeleteStringFn>(sym("WindowsDeleteString"));
+    auto raw = reinterpret_cast<WindowsGetStringRawBufferFn>(sym("WindowsGetStringRawBuffer"));
+    if (!ro_init || !ro_uninit || !ro_factory || !create || !destroy || !raw) return {};
+    // RO_INIT_MULTITHREADED, undone before returning when this call is what joined it (S_OK or S_FALSE): the
+    // calling Java thread (often the app's main thread) keeps whatever apartment it had. A thread already in an
+    // STA answers RPC_E_CHANGED_MODE and keeps it; the polling below needs no message pump there.
+    const bool joined = SUCCEEDED(ro_init(1));
+    std::vector<std::string> out;
+    const wchar_t kCls[] = L"Windows.Devices.Radios.Radio";
+    HSTRING cls = nullptr;
+    IRadioStaticsAbi* statics = nullptr;
+    if (SUCCEEDED(create(kCls, static_cast<UINT32>(wcslen(kCls)), &cls))) {
+        if (FAILED(ro_factory(cls, kIidRadioStatics, reinterpret_cast<void**>(&statics)))) statics = nullptr;
+        destroy(cls);
+    }
+    if (!statics) {
+        if (joined) ro_uninit();
+        return out;
+    }
+    IInspectable* op = nullptr;
+    if (SUCCEEDED(statics->GetRadiosAsync(&op)) && op) {
+        IAsyncInfoAbi* info = nullptr;
+        op->QueryInterface(kIidAsyncInfo, reinterpret_cast<void**>(&info));
+        int status = 0;
+        for (int waited = 0; info && SUCCEEDED(info->get_Status(&status)) && status == 0 && waited < 3000;
+             waited += 10) {
+            Sleep(10);
+        }
+        if (info && status == 0) info->Cancel();  // timed out: not left running
+        IInspectable* list = nullptr;
+        if (status == 1 && SUCCEEDED(reinterpret_cast<IAsyncRadiosAbi*>(op)->GetResults(&list)) && list) {
+            auto* radios = reinterpret_cast<IRadioListAbi*>(list);
+            UINT32 n = 0;
+            radios->get_Size(&n);
+            for (UINT32 i = 0; i < n && out.empty(); ++i) {
+                IRadioAbi* r = nullptr;
+                if (FAILED(radios->GetAt(i, &r)) || !r) continue;
+                int kind = 0, state = 0;
+                r->get_Kind(&kind);
+                r->get_State(&state);
+                if (kind == 3 && state != 0) {
+                    HSTRING name = nullptr;
+                    r->get_Name(&name);
+                    UINT32 len = 0;
+                    const wchar_t* w = name ? raw(name, &len) : nullptr;
+                    const std::string text = w ? without_marks(utf8(std::wstring(w, len).c_str())) : std::string();
+                    if (name) destroy(name);
+                    out = {text, state == 1 ? "1" : "0"};
+                }
+                r->Release();
+            }
+            list->Release();
+        }
+        if (info) {
+            info->Close();
+            info->Release();
+        }
+        op->Release();
+    }
+    statics->Release();
+    if (joined) ro_uninit();
+    return out;
+}
+
+// radio_manager_bluetooth_now, answered from a cache for two seconds. BluetoothAdapter asks on every
+// getDefaultAdapter/isEnabled/getState/getName, LE scans and GATT connects through leAvailable(), and on a PC whose
+// radio is off (or that has none) each ask would otherwise be an activation and an async call (tens of ms). Two
+// seconds is about how long Windows itself takes to switch the radio.
+std::vector<std::string> radio_manager_bluetooth() {
+    static std::mutex lock;
+    static ULONGLONG at = 0;
+    static std::vector<std::string> cached;
+    std::lock_guard<std::mutex> hold(lock);
+    const ULONGLONG now = GetTickCount64();
+    if (at == 0 || now - at > 2000) {
+        cached = radio_manager_bluetooth_now();
+        at = GetTickCount64();
+    }
+    return cached;
+}
+
 jobjectArray JNICALL Radio_bluetoothRadio(JNIEnv* env, jclass) {
     BLUETOOTH_FIND_RADIO_PARAMS params{};
     params.dwSize = sizeof(params);
     HANDLE radio = nullptr;
     HBLUETOOTH_RADIO_FIND find = BluetoothFindFirstRadio(&params, &radio);
-    if (!find) return nullptr;
+    if (!find) {
+        // No radio the classic API lists: switched off, or none at all. The address is not known without the
+        // radio's handle; BluetoothAdapter answers AOSP's redacted constant anyway. Always reported off: with no
+        // listed radio nothing (RFCOMM, discovery, LE) can work, even when the radio manager says On for a moment
+        // while the radio is being switched on.
+        const std::vector<std::string> off = radio_manager_bluetooth();
+        if (off.empty()) return nullptr;
+        return to_java(env, {off[0], std::string(), "0"});
+    }
     // A phone has one adapter; a PC can have two (a built-in one and a dongle). The one that is on is
     // the device's adapter, else the first listed.
     std::vector<std::string> out;
@@ -514,8 +664,9 @@ jobjectArray JNICALL Radio_bluetoothRadio(JNIEnv* env, jclass) {
         info.dwSize = sizeof(info);
         bool on = false;
         if (BluetoothGetRadioInfo(radio, &info) == ERROR_SUCCESS) {
-            // A radio switched off in Settings stays listed but stops accepting
-            // connections, which is what "on" means to an app.
+            // A listed radio that does not accept connections is off to an app. (Switched off in Settings
+            // it is not listed at all: measured on Windows 11 23H2, Intel Wireless Bluetooth,
+            // FindFirstRadio error 259 while Windows.Devices.Radios reports it Off. See above.)
             on = BluetoothIsConnectable(radio) || BluetoothIsDiscoverable(radio);
             if (out.empty() || on) out = {utf8(info.szName), bt_address(info.address), on ? "1" : "0"};
         }

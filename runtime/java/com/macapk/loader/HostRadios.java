@@ -111,7 +111,9 @@ public final class HostRadios {
     }
 
     /** The host's Bluetooth radio, {name, address "AA:BB:..", "1" when on else
-     *  "0"}, or null when there is none or it is not known. */
+     *  "0"}, or null when there is none or it is not known. A radio switched off
+     *  in Windows is reported too, off, with an empty address (Windows lists no
+     *  address for it). */
     public static String[] bluetoothRadio() {
         try {
             return nativeBluetoothRadio();
