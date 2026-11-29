@@ -804,6 +804,15 @@ jobs:
           "$JAVA_HOME/bin/javac" -d build/pbe-test windows/test/java/PbeProvidersTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/pbe-test)" PbeProvidersTest
+      - name: Run the AndroidKeyStoreBCWorkaround test
+        run: |
+          # The second provider AndroidKeyStoreProvider.install() registers, as on a device, which apps
+          # name for Cipher/Mac/Signature with AndroidKeyStore keys: flutter_secure_storage wraps its AES
+          # key with Cipher.getInstance("RSA/ECB/PKCS1Padding", "AndroidKeyStoreBCWorkaround") (and the
+          # OAEP form), plus AES/GCM, AES/CBC, HmacSHA256 and SHA256withECDSA with keystore keys.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar)" -d build/bcw-test             windows/test/java/KeyStoreBCWorkaroundTest.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")"             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/bcw-test)" KeyStoreBCWorkaroundTest
       - name: Run the DateTimeView test
         run: |
           # android.widget.DateTimeView (a notification template's time) as
