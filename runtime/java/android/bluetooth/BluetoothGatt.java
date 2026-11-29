@@ -70,7 +70,11 @@ public final class BluetoothGatt implements BluetoothProfile {
     static BluetoothGatt create(BluetoothDevice device, boolean autoConnect, BluetoothGattCallback callback,
             android.os.Handler handler) {
         BluetoothGatt gatt = new BluetoothGatt(device, callback, handler, autoConnect);
-        if (device != null && device.getAddress() != null && HostBluetooth.leAvailable()) {
+        // An adapter that is off (Bluetooth switched off in Windows) connects nothing: the failure is reported at
+        // once, as AOSP's connectGatt fails with the adapter off.
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (device != null && device.getAddress() != null && adapter != null && adapter.isEnabled()
+                && HostBluetooth.leAvailable()) {
             HostBluetooth.enforceConnect("connectGatt");
             gatt.mHandle = HostBluetooth.gattConnect(device.getAddress(), autoConnect);
         }

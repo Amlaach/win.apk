@@ -547,8 +547,9 @@ std::string without_marks(std::string s) {
 }
 
 // The Bluetooth radio Windows' radio manager knows of: {name, "1" when on else "0"}, or empty when there is none.
-std::vector<std::string> radio_manager_bluetooth() {
+std::vector<std::string> radio_manager_bluetooth_now() {
     using RoInitializeFn = HRESULT(WINAPI*)(int);
+    using RoUninitializeFn = void(WINAPI*)();
     using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING, REFIID, void**);
     using WindowsCreateStringFn = HRESULT(WINAPI*)(const wchar_t*, UINT32, HSTRING*);
     using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING);
@@ -557,20 +558,28 @@ std::vector<std::string> radio_manager_bluetooth() {
     if (!m) return {};
     auto sym = [](const char* name) { return reinterpret_cast<void*>(GetProcAddress(m, name)); };
     auto ro_init = reinterpret_cast<RoInitializeFn>(sym("RoInitialize"));
+    auto ro_uninit = reinterpret_cast<RoUninitializeFn>(sym("RoUninitialize"));
     auto ro_factory = reinterpret_cast<RoGetActivationFactoryFn>(sym("RoGetActivationFactory"));
     auto create = reinterpret_cast<WindowsCreateStringFn>(sym("WindowsCreateString"));
     auto destroy = reinterpret_cast<WindowsDeleteStringFn>(sym("WindowsDeleteString"));
     auto raw = reinterpret_cast<WindowsGetStringRawBufferFn>(sym("WindowsGetStringRawBuffer"));
-    if (!ro_init || !ro_factory || !create || !destroy || !raw) return {};
-    ro_init(1);  // RO_INIT_MULTITHREADED; a thread that already has an apartment keeps it
+    if (!ro_init || !ro_uninit || !ro_factory || !create || !destroy || !raw) return {};
+    // RO_INIT_MULTITHREADED, undone before returning when this call is what joined it (S_OK or S_FALSE): the
+    // calling Java thread (often the app's main thread) keeps whatever apartment it had. A thread already in an
+    // STA answers RPC_E_CHANGED_MODE and keeps it; the polling below needs no message pump there.
+    const bool joined = SUCCEEDED(ro_init(1));
+    std::vector<std::string> out;
     const wchar_t kCls[] = L"Windows.Devices.Radios.Radio";
     HSTRING cls = nullptr;
-    if (FAILED(create(kCls, static_cast<UINT32>(wcslen(kCls)), &cls))) return {};
     IRadioStaticsAbi* statics = nullptr;
-    const HRESULT got = ro_factory(cls, kIidRadioStatics, reinterpret_cast<void**>(&statics));
-    destroy(cls);
-    if (FAILED(got) || !statics) return {};
-    std::vector<std::string> out;
+    if (SUCCEEDED(create(kCls, static_cast<UINT32>(wcslen(kCls)), &cls))) {
+        if (FAILED(ro_factory(cls, kIidRadioStatics, reinterpret_cast<void**>(&statics)))) statics = nullptr;
+        destroy(cls);
+    }
+    if (!statics) {
+        if (joined) ro_uninit();
+        return out;
+    }
     IInspectable* op = nullptr;
     if (SUCCEEDED(statics->GetRadiosAsync(&op)) && op) {
         IAsyncInfoAbi* info = nullptr;
@@ -580,6 +589,7 @@ std::vector<std::string> radio_manager_bluetooth() {
              waited += 10) {
             Sleep(10);
         }
+        if (info && status == 0) info->Cancel();  // timed out: not left running
         IInspectable* list = nullptr;
         if (status == 1 && SUCCEEDED(reinterpret_cast<IAsyncRadiosAbi*>(op)->GetResults(&list)) && list) {
             auto* radios = reinterpret_cast<IRadioListAbi*>(list);
@@ -604,11 +614,32 @@ std::vector<std::string> radio_manager_bluetooth() {
             }
             list->Release();
         }
-        if (info) info->Release();
+        if (info) {
+            info->Close();
+            info->Release();
+        }
         op->Release();
     }
     statics->Release();
+    if (joined) ro_uninit();
     return out;
+}
+
+// radio_manager_bluetooth_now, answered from a cache for two seconds. BluetoothAdapter asks on every
+// getDefaultAdapter/isEnabled/getState/getName, LE scans and GATT connects through leAvailable(), and on a PC whose
+// radio is off (or that has none) each ask would otherwise be an activation and an async call (tens of ms). Two
+// seconds is about how long Windows itself takes to switch the radio.
+std::vector<std::string> radio_manager_bluetooth() {
+    static std::mutex lock;
+    static ULONGLONG at = 0;
+    static std::vector<std::string> cached;
+    std::lock_guard<std::mutex> hold(lock);
+    const ULONGLONG now = GetTickCount64();
+    if (at == 0 || now - at > 2000) {
+        cached = radio_manager_bluetooth_now();
+        at = GetTickCount64();
+    }
+    return cached;
 }
 
 jobjectArray JNICALL Radio_bluetoothRadio(JNIEnv* env, jclass) {
@@ -618,10 +649,12 @@ jobjectArray JNICALL Radio_bluetoothRadio(JNIEnv* env, jclass) {
     HBLUETOOTH_RADIO_FIND find = BluetoothFindFirstRadio(&params, &radio);
     if (!find) {
         // No radio the classic API lists: switched off, or none at all. The address is not known without the
-        // radio's handle; BluetoothAdapter answers AOSP's redacted constant anyway.
+        // radio's handle; BluetoothAdapter answers AOSP's redacted constant anyway. Always reported off: with no
+        // listed radio nothing (RFCOMM, discovery, LE) can work, even when the radio manager says On for a moment
+        // while the radio is being switched on.
         const std::vector<std::string> off = radio_manager_bluetooth();
         if (off.empty()) return nullptr;
-        return to_java(env, {off[0], std::string(), off[1]});
+        return to_java(env, {off[0], std::string(), "0"});
     }
     // A phone has one adapter; a PC can have two (a built-in one and a dongle). The one that is on is
     // the device's adapter, else the first listed.
