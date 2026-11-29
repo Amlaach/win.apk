@@ -764,7 +764,8 @@ bool Socket::export_to(FdTransfer* out) {
     // The pair type and O_NONBLOCK; for a socketpair end, what it read and has not delivered and what it
     // has not sent yet. What it read goes as records again, with their descriptors: each leaves this
     // process as one sent with SCM_RIGHTS does (framed_send), and the end's new process takes it over as
-    // it parses them (adopt).
+    // it parses them (adopt). A Transfer its carrier discards closes only the end's own handle; those
+    // descriptors' handles then stay open in this process, unowned (before, the descriptors were lost).
     out->state.push_back(static_cast<char>(pair_type_));
     out->state.push_back(nonblocking ? 1 : 0);
     if (pair_type_) {
