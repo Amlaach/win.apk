@@ -43,22 +43,28 @@ struct WlanApi {
     decltype(&::WlanFreeMemory) free_memory;
 };
 
+// A function of `m` as type T (by way of void*, as the launcher casts GetProcAddress elsewhere).
+template <typename T>
+T wlan_proc(HMODULE m, const char* name) {
+    return reinterpret_cast<T>(reinterpret_cast<void*>(GetProcAddress(m, name)));
+}
+
 inline const WlanApi* wlan_api() {
     static const WlanApi* api = []() -> const WlanApi* {
         HMODULE m = LoadLibraryExW(L"wlanapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!m) return nullptr;
         static WlanApi a;
-        a.open = reinterpret_cast<decltype(a.open)>(GetProcAddress(m, "WlanOpenHandle"));
-        a.close = reinterpret_cast<decltype(a.close)>(GetProcAddress(m, "WlanCloseHandle"));
+        a.open = wlan_proc<decltype(a.open)>(m, "WlanOpenHandle");
+        a.close = wlan_proc<decltype(a.close)>(m, "WlanCloseHandle");
         a.register_notification =
-            reinterpret_cast<decltype(a.register_notification)>(GetProcAddress(m, "WlanRegisterNotification"));
-        a.enum_interfaces = reinterpret_cast<decltype(a.enum_interfaces)>(GetProcAddress(m, "WlanEnumInterfaces"));
-        a.query_interface = reinterpret_cast<decltype(a.query_interface)>(GetProcAddress(m, "WlanQueryInterface"));
+            wlan_proc<decltype(a.register_notification)>(m, "WlanRegisterNotification");
+        a.enum_interfaces = wlan_proc<decltype(a.enum_interfaces)>(m, "WlanEnumInterfaces");
+        a.query_interface = wlan_proc<decltype(a.query_interface)>(m, "WlanQueryInterface");
         a.available_networks =
-            reinterpret_cast<decltype(a.available_networks)>(GetProcAddress(m, "WlanGetAvailableNetworkList"));
-        a.connect = reinterpret_cast<decltype(a.connect)>(GetProcAddress(m, "WlanConnect"));
-        a.disconnect = reinterpret_cast<decltype(a.disconnect)>(GetProcAddress(m, "WlanDisconnect"));
-        a.free_memory = reinterpret_cast<decltype(a.free_memory)>(GetProcAddress(m, "WlanFreeMemory"));
+            wlan_proc<decltype(a.available_networks)>(m, "WlanGetAvailableNetworkList");
+        a.connect = wlan_proc<decltype(a.connect)>(m, "WlanConnect");
+        a.disconnect = wlan_proc<decltype(a.disconnect)>(m, "WlanDisconnect");
+        a.free_memory = wlan_proc<decltype(a.free_memory)>(m, "WlanFreeMemory");
         if (!a.open || !a.close || !a.register_notification || !a.enum_interfaces || !a.query_interface ||
             !a.available_networks || !a.connect || !a.disconnect || !a.free_memory) {
             return nullptr;

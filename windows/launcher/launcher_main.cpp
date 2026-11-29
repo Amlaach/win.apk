@@ -12932,7 +12932,8 @@ std::wstring ssid_for_display(const std::string& bytes) {
             s += static_cast<wchar_t>(cp);
         }
     }
-    return L"⁨\"" + s + L"\"⁩";
+    // FSI (U+2068) .. PDI (U+2069), written as numbers: GCC refuses a bidi control in a literal.
+    return std::wstring(1, static_cast<wchar_t>(0x2068)) + L"\"" + s + L"\"" + std::wstring(1, static_cast<wchar_t>(0x2069));
 }
 
 // --ssid-hex: the name's bytes in hex, so no name is ever taken for another argument (a quote in it would
