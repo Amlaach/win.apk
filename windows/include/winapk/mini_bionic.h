@@ -76,6 +76,14 @@ int bionic_unsetenv(const char* name);
 // process. exit and _exit say nothing (the program's stderr is the app's), and `env` ("NAME=value",
 // the spawner's environment) is set over Android's defaults.
 void mini_bionic_program_mode(const std::vector<std::string>& env);
+// The app's process group (src/bionic/process.cpp), as Android's: the programs an app starts live as
+// long as the app, whichever of them started them, and end with it. app_process_group: the job
+// object the app's process holds and every program it starts joins (made at the first call),
+// as "<pid>:<handle>" for --app-job; empty if there is none. join_app_process_group: a program
+// (--exec) joins the group it was given, and its own programs are given the same; false if the app
+// has already ended (the program is to end too).
+std::string app_process_group();
+bool join_app_process_group(const std::string& group);
 
 void set_android_root(const char* dir);
 void set_system_fonts_dir(const char* dir);

@@ -42,7 +42,7 @@ EXEC_STUBS="$OUT/exec-stubs"
 mkdir -p "$EXEC_STUBS"
 # An executable may leave nothing undefined, so the stub defines what the program imports.
 printf '%s\n' 'void write(void){}' 'void read(void){}' 'void getenv(void){}' 'void strlen(void){}' \
-    'void __libc_init(void){}' 'void __stack_chk_fail(void){}' > "$EXEC_STUBS/libc_stub.c"
+    'void __libc_init(void){}' 'void __stack_chk_fail(void){}' 'void sleep(void){}' 'void posix_spawn(void){}' > "$EXEC_STUBS/libc_stub.c"
 "$CC" "${COMMON[@]}" -fvisibility=default -Wl,-soname,libc.so -o "$EXEC_STUBS/libc.so" "$EXEC_STUBS/libc_stub.c"
 "$CC" --target=x86_64-linux-android24 -fPIE -pie -O2 -fstack-protector-all -ffreestanding -nostdlib -fuse-ld=lld \
     -Wl,-z,relro -Wl,-z,now -Wl,-e,_start -Wl,--dynamic-linker=/system/bin/linker64 \
