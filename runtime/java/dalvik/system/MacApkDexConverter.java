@@ -454,12 +454,27 @@ final class MacApkDexConverter {
      *  (VMRuntime.setProcessDataDirectory, our handleBindApplication). Before
      *  that -- or in an offline tool with no app at all -- a private per-run
      *  dir under java.io.tmpdir, named by pid so a later process can remove it
-     *  exactly. */
+     *  exactly.
+     *
+     *  <p>Win.apk: the data dir the app sees is its Android name,
+     *  "/data/user/0/<package>"; java.io and java.nio open the host folder it
+     *  names, but URLClassPath does not: on Windows it turns a jar's file: URL
+     *  into a path at the drive's root (data/user/0/... under it), which is no
+     *  Android path, and drops a jar it cannot open without a word, so every
+     *  class in it was a ClassNotFoundException (soundcore, whose packer hands
+     *  the app's whole DEX over in memory). The jars go to the same folder by
+     *  its host name, winapk.data.dir (runtime_main.cpp), which every reader
+     *  opens. windows/test/java/dalvik/system/DynDexCacheDirTest.java. */
     private static Path cacheDir() {
         String d = VMRuntime.processDataDirectory();
         Path dir;
         try {
             if (d != null && !d.isEmpty()) {
+                String host = System.getProperty("winapk.data.dir");
+                if (d.startsWith("/") && !d.startsWith("//") && host != null && !host.isEmpty()
+                        && new java.io.File(host).isDirectory()) {
+                    d = host;
+                }
                 dir = Paths.get(d, "code_cache", "macapk-dex");
                 Files.createDirectories(dir);
             } else {

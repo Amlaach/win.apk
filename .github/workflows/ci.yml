@@ -658,6 +658,15 @@ jobs:
             --add-exports java.base/jdk.internal.util=ALL-UNNAMED \
             -Dwinapk.android.root="$(cygpath -w "$RUNNER_TEMP")" \
             -cp "$(cygpath -w build/android-paths-test)" AndroidPathsTest
+      - name: Run the dynamic DEX cache dir test (converted jars under the data dir's host name)
+        run: |
+          # A DEX converted at run time goes to <data dir>/code_cache/macapk-dex by the data dir's
+          # host name (winapk.data.dir), where URLClassPath finds the jar, not under /data/user/0.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dyn-dex-dir-test windows/test/java/dalvik/system/DynDexCacheDirTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/dyn-dex-dir-test);$cp" dalvik.system.DynDexCacheDirTest 2>&1 | tee dyn-dex-dir-test.log
+          grep -q "ALL PASSED" dyn-dex-dir-test.log
       - name: Run the ProcessBuilder test (an Android program run by winapk-runtime --exec)
         run: |
           # ProcessBuilder on an app's ELF program goes through winapk-runtime.exe --exec
