@@ -603,6 +603,21 @@ checked against its SHA-256.
   as a BufferQueue producer's reach only its consumer. Before, every Surface was
   the one screen window, and a small animation in a TextureView covered the
   whole screen with its black buffer (Roborock's login screen).
+  libandroid's other display APIs, which Android has guaranteed for years and
+  code calls without checking (Chromium loads every function at once and ends,
+  or calls a null pointer, when one is missing): `AChoreographer`
+  (`host/native_choreographer.cpp`: per thread on its ALooper, a 60 Hz tick
+  on a timerfd running the frame and vsync callbacks posted before it, with
+  one frame timeline; the refresh-rate callback hears 60 Hz once),
+  `ASurfaceControl` and `ASurfaceTransaction` (`host/native_surface_control.cpp`:
+  the tree of surfaces and their references are real, a transaction's OnCommit
+  and OnComplete run on a thread of their own with stats that say it latched
+  now, with no present fence and every previous buffer released; a buffer set
+  on a surface is not shown, as Win.apk has no AHardwareBuffer, so a client
+  that must be seen draws to the window with EGL), and API 35's
+  `AInputTransferToken` and `AInputReceiver` (`host/native_input_transfer.cpp`:
+  a token wraps its Java object; no receiver can be made, the window manager's
+  refusal, so input stays with the views, where Win.apk delivers it).
 
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host
