@@ -1067,6 +1067,73 @@ package changes with a copy of the test program as `Win.apk.exe` above a
 `bin\` copy: a package added while the broker runs, replaced, removed, and
 the change refused from anyone but the launcher.
 
+### Child processes: isolated services (Chromium's renderers)
+
+Win.apk runs an app in one process: a component with an `android:process` of
+its own runs in the app's process too, unless Google services are on (the
+broker's process split, above). A few services cannot run there at all, and
+for those alone Win.apk starts real separate processes, as Android does:
+
+- **The rule** (`Manifest.runsInChildProcess`). An `android:isolatedProcess`
+  service always; and, in a package that declares such a service, its other
+  services that declare an `android:process` of their own. Chromium is the
+  case: its renderers are `SandboxedProcessService0..N` (`isolatedProcess`,
+  `:sandboxed_process<N>`), its GPU and utility processes
+  `PrivilegedProcessService<N>` (`:privileged_process<N>`), and each takes over
+  the process it runs in (`ChildProcessService` sets the process's statics,
+  its uncaught-exception handler, which exits, and loads `libchrome` with
+  `--type=renderer`), so none of them can share the browser's. Every other
+  app, and every other service, keeps the one process as before; an isolated
+  service that is started (`startService`) rather than bound, or that finds no
+  broker, is refused as AMS refuses a service whose process cannot start.
+- **The process.** `bindService` or `bindIsolatedService` of such a service
+  (`ActiveServices.bindService`, `SystemClient.bindsInChildProcess`) goes to
+  the system broker, as a bind into another app does. With Google services off
+  the app is not attached to the broker; its first child-process bind starts
+  one for child processes alone (`WindowsBroker.start`,
+  `MACAPK_BROKER_CHILD_PROCESSES=1`) and registers the app's process with it
+  (`SystemClient.childLink`): that broker boots no system app, runs no jobs,
+  sends no boot broadcasts, binds nothing but the caller's own child-process
+  services, and learns a package the registry does not list from the APK file
+  its process runs (an app started from its file). It has a name of its own,
+  `<the session broker's name>.children.<the app's pid>`
+  (`SystemServer.childProcessesName`, given to it and to the processes it
+  starts as `MACAPK_SYSTEM_NAME`), and so a lock of its own in `runtime_main`
+  (`Local\WinApk-system-<name>`): an app with Google services on looks up the
+  session's broker by its name and never reaches it, the session's broker runs
+  beside it, and the launcher's `broker_running` does not count it. It leaves
+  the session broker's state alone (no account ownership, no job store, no
+  readiness file) and does not serve under the session's name. It stops a minute after
+  the app closes, with the processes it started, as the Google-services broker
+  does; with Google services on, the session's broker serves both. The broker starts
+  the child as any service host, `winapk-runtime --apk <the app's file>`,
+  headless, with `MACAPK_PROCESS_NAME` (the manifest's process name, which
+  `Application.getProcessName` reports) and, for an isolated service,
+  `MACAPK_PROCESS_INSTANCE`: AMS gives each isolated service record a process
+  of its own, and another `bindIsolatedService` instance name is another
+  record, so the broker's process key is `<name>#<class>[:<instance>]`, the
+  runtime's single-instance lock and registration take it, and
+  `Process.isIsolated()` is true there. The child attaches, the broker binds
+  the service in it (`ChildProcessService.onBind`) and the binder goes back to
+  the app, whose `linkToDeath` hears the child die.
+- **What crosses.** Chromium hands the child, in
+  `IChildProcessService.setupConnection`, a Bundle of `ParcelFileDescriptor`s
+  (its mojo channel, a socketpair end; shared-memory regions; files) and sends
+  the rest over that socketpair as `SCM_RIGHTS`: "Descriptors across
+  processes" (`winapk/fd_transfer.h`) is what makes those arrive as what they
+  are.
+- **What is not there.** The broker does not stop a child when its last client
+  unbinds, and `Process.killProcess` of a child does nothing: a child lives
+  until it exits, its app closes (then up to a minute, with the broker), or
+  the broker stops. The child is not sandboxed: it runs with the user's rights
+  and the app's data folder, as every app process here (see "The limit"
+  above).
+
+`BinderTransportTest`'s child-process checks test the rule and a
+child-processes broker: an isolated service per instance in a process of its
+own, told its name and record, the privileged one by its process name, nothing
+else bound, and the broker's own name, which the session's name never looks up.
+
 ### Descriptors across processes
 
 On Linux a descriptor crosses processes two ways, and Android uses both: a
@@ -1357,10 +1424,11 @@ with its protection).
    `ActiveServices` and `ActiveBroadcasts`, `installContentProviders`); a
    service or receiver of another app is the system broker's. A service
    declared `android:isolatedProcess` (`ServiceInfo.FLAG_ISOLATED_PROCESS`,
-   Chromium's sandboxed renderers) is not started: Android gives it a new
-   process of its own, which Win.apk does not, and hosted in the app's process
-   it takes over that process's statics; its bind fails as one whose process
-   cannot be started does (`bindService` returns false). The framework
+   Chromium's sandboxed renderers) is never started in the app's process:
+   hosted there it takes over that process's statics. Its bind goes to a
+   process of its own ("Child processes" above); a start, or a bind with no
+   broker to be had, fails as one whose process cannot be started does
+   (`bindService` returns false). The framework
    has no `Activity`, `Application`, `ActivityThread`, `Service` or
    `BroadcastReceiver` of its own: it is compiled against AOSP's
    (`windows/scripts/aosp_app_take.sh`), and asks the process's Application

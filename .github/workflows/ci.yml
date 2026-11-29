@@ -1115,7 +1115,9 @@ jobs:
           # both ways keeping their identity, fds (files, a socketpair end that
           # then carries SCM_RIGHTS, a read-only shared-memory region), death notification, and the
           # system broker's caller checks (a process claiming another package is
-          # refused; android:exported), and the Google account mirror.
+          # refused; android:exported), a child-processes broker (an isolated
+          # service per instance in a process of its own, the privileged one by
+          # its process name, nothing else bound), and the Google account mirror.
           export PATH="$(cygpath -u "$JAVA_HOME")/bin/server:$(cygpath -u "$JAVA_HOME")/bin:$PATH"
           jh="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"

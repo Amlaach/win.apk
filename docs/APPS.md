@@ -95,7 +95,7 @@ issue has none yet; please open one before working on it.
 | 5 | Code signing | SmartScreen and some antivirus programs warn about the downloads | |
 | 6 | Real sensors | PCs with an accelerometer cannot steer tilt games | |
 | 7 | Bluetooth: GATT server, profiles | Apps that act as a Bluetooth peripheral or use audio and HID profiles | |
-| 8 | Child processes: `fork`, a component's own `android:process` without Google services, passing file descriptors | Browsers that run their engine in separate processes (Firefox family) end at start. An x86_64 program an app runs (`posix_spawn`, `exec`, `ProcessBuilder`) runs | [#117](https://github.com/israel2176/win.apk/issues/117) |
+| 8 | Child processes: `fork`, a component's own `android:process` without Google services | An `android:isolatedProcess` service (Chromium's renderers) and its package's other `android:process` services run in processes of their own ([child processes](ARCHITECTURE.md#child-processes-isolated-services-chromiums-renderers)); every other app's stay in its one process. A process the app forks itself does not run. An x86_64 program an app runs (`posix_spawn`, `exec`, `ProcessBuilder`) runs | [#117](https://github.com/israel2176/win.apk/issues/117) |
 
 ## The automated sweep
 
