@@ -53,6 +53,32 @@ __attribute__((constructor)) static void arm64_ctor(void) {
 
 EXPORT int arm64_ctor_ran(void) { return g_ctor_value; }
 
+// ---- mallinfo: a struct returned in memory ------------------------------------
+// AAPCS64 returns a struct larger than 16 bytes through x8, the indirect result
+// register; x0 is the first argument, which mallinfo has none of. A caller's x0
+// pointing at something it owns (here a canary) must come out untouched, and
+// the result must be the shim's (zeros: the CRT's heap keeps no totals).
+struct mallinfo_a64 { unsigned long f[10]; };
+struct mallinfo_a64 mallinfo(void);
+static volatile unsigned char g_mallinfo_canary[80];
+
+__attribute__((noinline)) static struct mallinfo_a64 call_mallinfo_with_x0(volatile unsigned char* p) {
+    register volatile unsigned char* x0 __asm__("x0") = p;
+    __asm__ volatile("" : "+r"(x0));
+    return mallinfo();
+}
+
+EXPORT int arm64_mallinfo(void) {
+    for (int i = 0; i < 80; ++i) g_mallinfo_canary[i] = 0x5a;
+    struct mallinfo_a64 r;
+    for (int i = 0; i < 10; ++i) r.f[i] = ~0ul;
+    r = call_mallinfo_with_x0(g_mallinfo_canary);
+    int zeros = 1, canary = 1;
+    for (int i = 0; i < 10; ++i) zeros &= r.f[i] == 0;
+    for (int i = 0; i < 80; ++i) canary &= g_mallinfo_canary[i] == 0x5a;
+    return zeros | canary << 1;
+}
+
 // Built with -fstack-protector-all: every function here reads the guard from
 // TPIDR_EL0 slot 5. A local array keeps the check meaningful.
 EXPORT int arm64_stack_guard(int seed) {

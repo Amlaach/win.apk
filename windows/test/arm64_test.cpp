@@ -240,6 +240,9 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     }
     check("cleanup handlers: pop(1) and pthread_exit run guest routines", call0("arm64_cleanup") == 213,
           std::to_string(call0("arm64_cleanup")));
+    // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
+    check("mallinfo returns its struct through x8 and writes nothing at x0", call0("arm64_mallinfo") == 3,
+          std::to_string(call0("arm64_mallinfo")));
 
     // The bridge converts a va_list by the host function's address: a shim
     // function shared with another name would have that name's calls
