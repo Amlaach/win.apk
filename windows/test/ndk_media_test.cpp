@@ -66,7 +66,13 @@ namespace {
 int g_window = 0;
 std::atomic<int> g_frames_shown{0};
 }  // namespace
+// A SurfaceTexture's window (a TextureView's): its pictures go to the stream, not the screen.
+int g_texture_window = 0;
+std::atomic<int> g_frames_queued{0};
 const void* native_window_handle() { return &g_window; }
+bool native_window_is_texture(const void* window) { return window == &g_texture_window; }
+bool native_window_is_ours(const void* window) { return window == &g_window || window == &g_texture_window; }
+void native_window_texture_frame(const void*, const uint32_t*, int, int) { ++g_frames_queued; }
 void guest_frame_present(const uint32_t*, int, int) { ++g_frames_shown; }
 }  // namespace host
 }  // namespace winapk
@@ -585,17 +591,21 @@ void async_checks(const Ndk& n, const std::string& path) {
     n.ex_delete(r.ex);
 }
 
-// A surface: no memory in the output buffers, and a released picture with render is shown.
-void surface_checks(const Ndk& n, const std::string& path) {
+// A surface: no memory in the output buffers, and a released picture with render is shown: on the
+// screen for the runtime's window, on the stream (never the screen) for a SurfaceTexture's.
+void surface_checks(const Ndk& n, const std::string& path, bool texture) {
+    const void* window = texture ? static_cast<const void*>(&winapk::host::g_texture_window)
+                                 : winapk::host::native_window_handle();
+    const char* what = texture ? "surface (a SurfaceTexture's): 25 pictures on the stream, none on the screen"
+                               : "surface: 25 pictures shown, no buffer memory";
     void* ex = n.ex_new();
     n.ex_source(ex, path.c_str());
     const int track = track_of(n, ex, "video/");
     void* format = n.ex_track_format(ex, static_cast<size_t>(track));
     n.ex_select(ex, static_cast<size_t>(track));
     void* codec = n.by_type(mime_of(n, format).c_str());
-    const bool ok = codec && n.configure(codec, format, winapk::host::native_window_handle(), nullptr, 0) == 0 &&
-                    n.start(codec) == 0;
-    int shown_before = winapk::host::g_frames_shown, buffers = 0;
+    const bool ok = codec && n.configure(codec, format, window, nullptr, 0) == 0 && n.start(codec) == 0;
+    int shown_before = winapk::host::g_frames_shown, queued_before = winapk::host::g_frames_queued, buffers = 0;
     bool null_memory = true, eos = false, input_done = false;
     for (int spins = 0; ok && spins < 10000 && !eos; ++spins) {
         if (!input_done) {
@@ -624,9 +634,11 @@ void surface_checks(const Ndk& n, const std::string& path) {
             n.release(codec, static_cast<size_t>(o), true);
         }
     }
-    check("surface: 25 pictures shown, no buffer memory",
-          ok && buffers == 25 && winapk::host::g_frames_shown - shown_before == 25 && null_memory,
-          std::to_string(winapk::host::g_frames_shown - shown_before) + " shown");
+    const int shown = winapk::host::g_frames_shown - shown_before;
+    const int queued = winapk::host::g_frames_queued - queued_before;
+    check(what,
+          ok && buffers == 25 && null_memory && (texture ? queued == 25 && shown == 0 : shown == 25 && queued == 0),
+          std::to_string(shown) + " shown, " + std::to_string(queued) + " on the stream");
     if (codec) n.codec_delete(codec);
     n.format_delete(format);
     n.ex_delete(ex);
@@ -935,7 +947,8 @@ int main(int argc, char** argv) {
     check_audio("Opus, codec data in band", decode_sync(n, webm, "audio/", true), 48000);
     source_checks(n, webm);
     async_checks(n, webm);
-    surface_checks(n, webm);
+    surface_checks(n, webm, false);
+    surface_checks(n, webm, true);
     remux_checks(n, webm);
 
     std::printf("MP4: H.264 and AAC\n");

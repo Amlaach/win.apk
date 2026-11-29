@@ -129,6 +129,24 @@ a guest library imports (`windows/host/guest_libs.cpp`), is also counted
 this run reached and how often, the busiest first, so a report says which
 missing piece an app kept asking for and not only which it touched once.
 
+A catch clause whose exception class does not exist never matches, as on ART
+(`ArtMethod::FindCatchBlock` skips a catch type it cannot resolve, for classes
+"removed by a pro-guard like tool"); HotSpot instead throws
+`NoClassDefFoundError` out of the exception dispatch. Apps ship that shape when
+R8 stripped an optional SDK but kept the `try`/`catch` around calls into it
+(Dreamehome: Aliyun IoT's `catch (JAQException)` around the missing Alibaba
+Security Guard). Every `BaseDexClassLoader` (the app's loader, `DexClassLoader`,
+`InMemoryDexClassLoader`, classes a `DexFile` defines into one) answers a lookup
+that failed everywhere with a placeholder, `public final synthetic class X
+extends Throwable` with no constructors, only when the JVM itself is resolving
+`X` as the catch type of an exception-table row that covers the throwing
+instruction of the method below the loader's frames
+(`dalvik.system.UnresolvedCatchTypes`). `Class.forName("X")` still throws
+`ClassNotFoundException` until the clause is first reached; after that it
+returns the placeholder, the one difference from ART left. The converter
+emits nothing for this, so it covers classes converted before the change too;
+`windows/test/java/UnresolvedCatchTypeTest.java` checks it.
+
 The providers a phone's system image has are attached in every app's process by
 `Boot.installSystemProviders`, after the app's own: MediaStore (`media`), the
 documents the user picks, and the contacts and call log (`com.android.contacts`,
@@ -284,9 +302,9 @@ functions, every one declared with the System V calling convention
 | `string.cpp` | `string.h`, ctype, 32-bit `wchar_t`, `strto*`, the FORTIFY `_chk` variants |
 | `printf.cpp` | A printf engine that reads the System V `va_list`; the printf and scanf families; liblog's variadic calls |
 | `pthread.cpp` | Mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress`, over Bionic's struct layouts; cleanup handlers (`pthread_exit` runs the pending ones); semaphores |
-| `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select`, `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
+| `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, `fcntl(F_GETFL)` with the access mode the file was opened for (its handle's granted access), directories, `FILE`, hard links; Bionic's `fts` over the same calls (it never changes directory: always `FTS_NOCHDIR`); `popen` and `system`, which find no shell to run (the command exits 127, as when `/system/bin/sh` cannot be run); pipes, eventfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
 | `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback |
-| `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device (`include/winapk/process_image.h`; app packers choose their loader's build by them); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
+| `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device; `/proc/self/exe` is `app_process64` to `readlink` and to `open`, and that image's `DT_DEBUG` holds the linker's `r_debug` in memory (`include/winapk/process_image.h`; app packers choose their loader's build by them, DexProtector keys its code by `r_debug.r_brk`); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
 | `looper.cpp` | The NDK's `ALooper` |
 | `misc.cpp` | Clocks and time, `strptime`, `mmap` on `VirtualAlloc` (with `PROT_NONE` as a reservation; a file mapped `MAP_SHARED`, or read-only, is a view of the file (`MapViewOfFile`), also `MAP_FIXED` into an untouched reservation, so writes reach the file and every mapping sees them; a writable private one is a copy); `mprotect`, `munmap` and `madvise(MADV_DONTNEED)` go region by region (`VirtualQuery`), as a range may hold reserved and committed pages of several allocations: opening a reserved page commits it, `PROT_NONE` leaves a reserved one as it is and keeps a committed one's contents, `MADV_DONTNEED` decommits and commits again in a mapping made here, system properties, the guest environment (`setenv`, `putenv`, `clearenv`), `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap` (Gecko's allocator), `sysconf`, `uname`, `getauxval`, `sched_getaffinity` (the process's affinity), `fork`/`vfork` (-1, `ENOSYS`: a Windows process cannot be copied; `process.cpp` starts programs), `random(3)` as Bionic's (NetBSD's) generator, libm (the `long double` rounding functions on binary128), libandroid's `ATrace` (tracing off) |
 | `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay). The programs an app starts are its process group, as on Android, where the activity manager kills an app's process group when its process dies (`ProcessList.killProcessGroup`): a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that the app's process holds (`app_process_group`; the app's process is not in it, so the system broker and the AOT worker it starts outlive it), which every program joins before it runs (`--exec --app-job <pid>:<handle>`, `join_app_process_group`; ProcessBuilder's by `winapk.app.job`) and a program's own programs are born in. A program lives as long as the app, whichever program started it (a helper that starts a daemon and exits leaves the daemon running), and none outlives the app's process however it ends, so none holds the app's files after it; a program whose app has already ended ends at once |
@@ -327,7 +345,10 @@ HotSpot differs: `GetMethodID` finds an inherited constructor, `GetFieldID`
 knows libcore's renamed `FileDescriptor.descriptor`, and `FindClass` inside a
 library's `JNI_OnLoad` leaves the class uninitialized (HotSpot registers the
 library only after `JNI_OnLoad`, so an initializer calling one of its natives
-would fail).
+would fail). A method lookup that finds nothing is said in the log
+(`JNI GetMethodID: no <class>.<name><signature> (<what it threw>)`, the first
+16): code that goes on with the null ID aborts at its next call, as on ART,
+with nothing that names the method.
 
 ### The variadic JNI bridge
 
@@ -352,6 +373,14 @@ and `System.load`s the result. On Windows (`host/guest_libs.cpp`,
    guest `JavaVM`.
 3. Natives bound by name: HotSpot's `NativeLibraries.findEntry0` is replaced
    so that, for a stub module, the lookup is `dlsym` on the guest library.
+   While a library's `JNI_OnLoad` runs, ART already has it in its class
+   loader's list; HotSpot adds it, and sets its handle, only after. So for the
+   length of `JNI_OnLoad` the JDK's record of the load
+   (`NativeLibraryContext.peek()`) is put in its class loader's map, and a
+   lookup through it, its handle still 0, is answered from the libraries whose
+   `JNI_OnLoad` is running: a static initializer `JNI_OnLoad` sets off
+   (`GetStaticMethodID` runs it, on ART too) finds the library's `Java_*`
+   functions (libpag's `VideoSurface.<clinit>` calls its `nativeInit`).
 4. A JVMTI `NativeMethodBind` hook sees every binding, and whenever the
    address is guest code it puts a thunk built from the method's signature in
    its place. The guest's `RegisterNatives` slot wraps function pointers the
@@ -380,6 +409,14 @@ an APK is copied out once to `<data dir>/code_cache/macapk-native-libs/`, with
 the libraries beside it that it needs, because the ELF loader maps files; it
 then gets a stub like any ELF the app loads by path, and the JVM binds it to
 the loader whose class called `System.loadLibrary`.
+
+A protector that restores the code it extracted from an app's DEX from a
+hook on ART's class loading (ijiami) gets a hook site:
+`include/winapk/art_stand_in.h` writes a small x86_64 `libart.so` that the
+guest linker loads as a platform library (named in `/proc/self/maps` at
+`/apex/com.android.art/lib64/libart.so`, not found by `dlopen`), and
+`dalvik.system.DexFile` calls its hooked `ClassLinker::LoadClass` for each
+class of an in-memory DEX before converting it (`docs/research/packers.md`).
 
 ### ARM64 code: translation, JIT, interpreter
 
@@ -497,7 +534,8 @@ sleeps, files (`openat` relative to a directory descriptor, with arm64's
 too; `read`, `pread64`, `readlinkat`, `fstatat` with arm64's `struct stat`,
 `flock`, `renameat`, `fdatasync`, the xattr calls 5-16, `ENOTSUP`...),
 `epoll` with arm64's 16-byte `struct epoll_event`, `eventfd2`, `timerfd`,
-`memfd_create`, `socket`, `connect`, `getrlimit`, `getcpu`, the `mlock`
+`memfd_create`, `socket`, `connect`, `getrlimit` (`EFAULT` into memory the
+process cannot write, as the kernel answers), `getcpu`, the `mlock`
 family, `mincore`, `uname`, `ptrace`, `prlimit64` and others whose structs
 both ABIs share. Where the kernel's interface is not libc's the kernel's is
 kept: `getcwd` returns the length, `getpriority` 20 - nice, `clock_nanosleep`
@@ -546,7 +584,15 @@ checked against its SHA-256.
   can call and the ANGLE loaded resolves (`host/gl/guest_gl_extensions.cpp`):
   Skia and Flutter give up on GL when a listed one's function is missing. An app's `ANativeWindow` (`host/native_window.cpp`) is
   a size and a format; a window surface on it is a pbuffer that grows with
-  the window, and `eglSwapBuffers` reads it back and presents it.
+  the window, and `eglSwapBuffers` reads it back and presents it. A Surface
+  built on a SurfaceTexture (a TextureView's: libpag's `PAGView`, a video or
+  camera preview) gets a window of its own, one per stream, of the stream's
+  default buffer size: its frames (`eglSwapBuffers`, `ANativeWindow_unlockAndPost`,
+  `AMediaCodec_releaseOutputBuffer`, the NDK camera's) are queued on that
+  SurfaceTexture, alpha kept, and the TextureView draws them in its own bounds,
+  as a BufferQueue producer's reach only its consumer. Before, every Surface was
+  the one screen window, and a small animation in a TextureView covered the
+  whole screen with its black buffer (Roborock's login screen).
 
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host
@@ -770,7 +816,11 @@ verbs of upstream's macapk-installhelper), which shows the dialog and signs
 the answer into `appops\app-ops.json` with an ECDSA P-256 key
 (`signing-key.p256` under DPAPI, `signing-key.pub` beside it). The runtime
 verifies the signature and never writes the store. The requesting app is
-identified from the parent process, never from arguments. `AppOpsManager`,
+identified from the parent process, never from arguments: a library app run
+from the library. A runtime started on an APK outside the library (by hand, a
+test harness) gets no dialog (`identity_refused`); the request is answered
+from the store as it is, and the runtime logs one `SpecialAccess` warning
+saying so. `AppOpsManager`,
 `checkPermission`, `canDrawOverlays`, `areNotificationsEnabled`, the camera
 and microphone classes all answer from the store.
 
@@ -1041,9 +1091,11 @@ the change refused from anyone but the launcher.
    upstream chooses them. Before the installed copy is touched, the APKs are
    checked as one session the way PackageInstallerSession checks one
    (`validateApkInstallLocked`, AOSP 14): one base, each split once, every APK
-   of the base's package and version code, and a base that declares
-   `android:isSplitRequired` with its splits (those of every type its
-   `android:requiredSplitTypes` lists). A set that fails exits 3 with
+   of the base's package and version code, and a base that requires its
+   splits with them: one that declares `android:isSplitRequired` or names
+   any `android:requiredSplitTypes` (a Play bundle's `base__abi`,
+   `base__density`), as AOSP's `ApkLite` counts both, comes with a split of
+   every type it lists. A set that fails exits 3 with
    Android's error (`INSTALL_FAILED_INVALID_APK: Full install must include a
    base package`, `INSTALL_FAILED_MISSING_SPLIT: Missing split for <package>`,
    `Inconsistent package`/`version`, `Split <name> was defined multiple
@@ -1082,7 +1134,15 @@ the change refused from anyone but the launcher.
    s; `dex_jit_options`); one that runs out of it (seen through JVMTI, even when the
    converter caught the error and left a class out) converts again on a
    larger heap, and a jar is kept only when it is a whole zip, whatever the
-   exit code says (under Wine a killed converter reported 0). The launcher then moves the label and
+   exit code says (under Wine a killed converter reported 0). The jar holds
+   the base's DEX and every installed split's, except the feature splits of
+   an app with `android:isolatedSplits="true"` (Chrome): on a device their
+   code is in each split's own class loader, and the app checks that it is
+   (Chrome's "ClassLoader mismatch"). `createContextForSplit` (ContextImpl's,
+   through `Compat`; ContextWrapper's goes to its base) gives such a split a
+   `PathClassLoader` whose parent is its `uses-split` split's loader or the
+   app's, over `apps\<name>\split_<split>.jar`, converted the first time it is
+   asked for and again when the split APK changes. The launcher then moves the label and
    `package.txt` beside the APK as `library\<name>.label` and `.package`.
    A bundle (`.apkm`, `.xapk`, `.apks`) is then replaced by
    `library\<name>.apk` and `library\<name>.splits\split_*.apk`: hard links to
@@ -1105,8 +1165,10 @@ the change refused from anyone but the launcher.
 
 ## A run, step by step
 
-1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`) shows the
-   app's starting window at once: a normal window with the app's name and
+1. The launcher (or a shortcut: `Win.apk.exe --run <library apk>`, which a
+   running launcher is handed, as Explorer's files are, so that one process
+   serves the library and every app it starts) shows the app's starting
+   window at once: a normal window with the app's name and
    icon on its frame and the icon in its middle, as Android's starting window
    is, of the size the app's window will open at (`host/window_fit.h`, the
    arithmetic the runtime sizes its window with) and with the app's
@@ -1153,7 +1215,12 @@ the change refused from anyone but the launcher.
    and rebuilt in the background once a day; the package manager reads the
    installed app, the framework resources load, `Application.onCreate`
    runs, the first activity is created and resumed, and the window opens with
-   the app's icon.
+   the app's icon. That start is the home screen's, as Launcher3 makes it:
+   `ACTION_MAIN`, `CATEGORY_LAUNCHER`, `FLAG_ACTIVITY_NEW_TASK |
+   FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`; a start from another app or from the
+   host (a URL) carries `FLAG_ACTIVITY_NEW_TASK` too. Apps read the flags:
+   Chrome's first run starts its activity once more with `NEW_TASK` when the
+   intent has none and finishes the first, which left an empty task.
 6. When the app loads a native library, the path in
    [Loading an app's libraries](#loading-an-apps-libraries) runs; an arm64
    library picks up its translation DLL if one exists and the JIT otherwise
@@ -1221,7 +1288,12 @@ the change refused from anyone but the launcher.
    to that task manager. Services, broadcasts and the app's
    providers run through `ActivityThread` too (the activity manager's
    `ActiveServices` and `ActiveBroadcasts`, `installContentProviders`); a
-   service or receiver of another app is the system broker's. The framework
+   service or receiver of another app is the system broker's. A service
+   declared `android:isolatedProcess` (`ServiceInfo.FLAG_ISOLATED_PROCESS`,
+   Chromium's sandboxed renderers) is not started: Android gives it a new
+   process of its own, which Win.apk does not, and hosted in the app's process
+   it takes over that process's statics; its bind fails as one whose process
+   cannot be started does (`bindService` returns false). The framework
    has no `Activity`, `Application`, `ActivityThread`, `Service` or
    `BroadcastReceiver` of its own: it is compiled against AOSP's
    (`windows/scripts/aosp_app_take.sh`), and asks the process's Application

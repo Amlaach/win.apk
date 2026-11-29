@@ -9,12 +9,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -528,10 +530,36 @@ private:
     size_t instructions_ = 0;
 };
 
+// libc's system call stubs, found where the walk cannot reach them: a protector that keeps its own
+// copy of bionic's stubs and calls them through a table of function pointers (NetEase's libnesec
+// fills one at run time and calls `faccessat` through it) has no direct call or jump to them. The
+// shape is the one bionic's (and glibc's) generated stubs have, `mov eax, <number>; syscall;
+// cmp rax, -4095` (an optional `mov r10, rcx` before them changes nothing), with a Linux x86_64
+// number: ten fixed bytes and two of a number below 512, which no other code or data is.
+// Each match's `mov` is an entry for the walk, so the site it patches is one the decoder reached.
+void stub_entries(uintptr_t lo, uintptr_t hi, std::vector<uintptr_t>* out) {
+    static constexpr uint8_t kCmp[] = {0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff};  // cmp rax, -4095
+    if (hi - lo < 13) return;
+    for (uintptr_t p = lo; p + 13 <= hi; ++p) {
+        const auto* b = reinterpret_cast<const uint8_t*>(p);
+        if (b[0] != 0xb8 || b[2] > 1 || b[3] != 0 || b[4] != 0) continue;  // mov eax, imm32 < 512
+        if (b[5] != 0x0f || b[6] != 0x05) continue;                         // syscall
+        if (std::memcmp(b + 7, kCmp, sizeof kCmp) != 0) continue;
+        out->push_back(p);
+    }
+}
+
 // ---- the sites and the deferred pages ----------------------------------------------------
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::unordered_set<uintptr_t> g_sites;   // SYSCALLs made UD2, under g_lock
+// The bytes around each site as patched, under g_lock: code that copies itself (a UPX stub moves its
+// decompressor into memory it maps, then runs it there) carries the UD2 the scan put in, which the
+// copy's first run cannot find as a SYSCALL any more. A UD2 that is not a site but sits in the same
+// bytes as one is such a copy, and is the SYSCALL a device would run there.
+// 16 bytes before a site and 8 from it: the end of a stub is followed by other bytes in its copy.
+constexpr size_t kBefore = 16, kFrom = 8;
+std::unordered_map<uintptr_t, std::array<uint8_t, kBefore + kFrom>> g_site_bytes;
 std::map<uintptr_t, int> g_pending;      // page -> the PROT_* asked for, executable once run, under g_lock
 std::atomic<bool> g_active{false};       // x86_64 guest code has been loaded
 
@@ -541,6 +569,19 @@ DWORD win_exec_protect(int prot) {
 
 bool executable(DWORD protect) {
     return protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+}
+
+// Whether [p, p + n) is committed memory that can be read.
+bool readable(uintptr_t p, size_t n) {
+    for (uintptr_t at = p; at < p + n;) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || mbi.Protect == 0) {
+            return false;
+        }
+        at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    return true;
 }
 
 // Under g_lock (exclusive). `writable`: the bytes may be written as they are.
@@ -560,20 +601,54 @@ size_t patch_sites(const std::vector<uintptr_t>& sites, bool writable) {
         g_sites.insert(s);
         ++n;
     }
+    // After every site is patched: a copy carries them all.
+    for (uintptr_t s : sites) {
+        if (g_sites.count(s) && readable(s - kBefore, kBefore + kFrom)) {
+            std::memcpy(g_site_bytes[s].data(), reinterpret_cast<const void*>(s - kBefore), kBefore + kFrom);
+        }
+    }
     g_sites_patched.fetch_add(n, std::memory_order_relaxed);
     return n;
 }
 
+// The loaded x86_64 libraries' unwind tables (.eh_frame_hdr), under g_lock: [lo, hi) the image, hdr and
+// size the table's segment.
+struct UnwindTable {
+    uintptr_t lo, hi, hdr;
+    size_t size;
+};
+std::vector<UnwindTable> g_unwind;
+std::atomic<bool> g_any_unwind{false};  // g_unwind has had an entry
+
+// Under g_lock. The functions the unwind table of the library holding `rip` lists, as it is in memory
+// now: code a library unpacked or decrypted in place reaches much of itself only through pointers (a
+// thread's start routine, a callback, a table), which a walk from the faulting instruction never
+// meets, while the pages that walk opens run those functions without another fault (soundcore's
+// ijiami library: its watchdog thread's raw getpid and kill entered the Windows kernel). Read here and
+// not at load, where a packed library's table may be whole while the code it lists is still packed.
+std::vector<uintptr_t> unwind_entries(uintptr_t rip) {
+    std::vector<uintptr_t> out;
+    for (const UnwindTable& t : g_unwind) {
+        if (rip >= t.lo && rip < t.hi && readable(t.hdr, t.size)) {
+            unwind_function_starts(reinterpret_cast<const uint8_t*>(t.hdr), t.size, &out);
+        }
+    }
+    return out;
+}
+
 // A guest page asked to be executable is first run: patch what can be reached
-// from here, then let the pages decoded run.
-bool on_execute(uintptr_t rip) {
-    const uintptr_t page = rip & ~(kPage - 1);
+// from here and from the functions its library's unwind table lists, then let the pages decoded run.
+// `at` is the address the fault names: the page of an
+// instruction that starts at the end of a page already open and runs into the next one is that next
+// page, not rip's (an ijiami-packed library's unpacked code looped on such a fault for ever).
+bool on_execute(uintptr_t rip, uintptr_t at) {
+    const uintptr_t page = at & ~(kPage - 1);
     AcquireSRWLockExclusive(&g_lock);
     if (!g_pending.count(page)) {
         ReleaseSRWLockExclusive(&g_lock);
         // Another thread may have opened it while this one waited.
         MEMORY_BASIC_INFORMATION mbi{};
-        return VirtualQuery(reinterpret_cast<void*>(rip), &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
+        return VirtualQuery(reinterpret_cast<void*>(at), &mbi, sizeof mbi) && mbi.State == MEM_COMMIT &&
                executable(mbi.Protect) && !(mbi.Protect & PAGE_GUARD);
     }
     if (arm64::is_guest_code(reinterpret_cast<const void*>(rip))) {
@@ -584,9 +659,36 @@ bool on_execute(uintptr_t rip) {
     uintptr_t lo = page, hi = page + kPage;
     while (g_pending.count(lo - kPage)) lo -= kPage;
     while (g_pending.count(hi)) hi += kPage;
+    lo = std::min(lo, rip & ~(kPage - 1));  // the instruction that ran into the page starts before it
     const CodeRange run{lo, hi};
     Walk walk(&run, 1);
     walk.from(rip);
+    const std::vector<uintptr_t> functions = unwind_entries(rip);
+    // What runs from now on without another fault, on the pages opened below: libc's stubs written there,
+    // and every function that starts there however it is reached (its library's unwind table lists it).
+    // Walked too, until the pages opened hold none not walked: a stub's or function's own path may decode
+    // into a page not yet swept. One on a page left closed is walked when it first runs there (its bytes
+    // may not be written yet).
+    std::set<uintptr_t> swept;
+    std::vector<bool> walked(functions.size(), false);
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<uintptr_t> pages = walk.pages();
+        pages.push_back(page);
+        std::sort(pages.begin(), pages.end());
+        std::vector<uintptr_t> entries;
+        for (uintptr_t p : pages) {
+            if (p < lo || p >= hi || !swept.insert(p).second) continue;
+            stub_entries(p, std::min(p + kPage + 12, hi), &entries);
+        }
+        for (size_t i = 0; i < functions.size(); ++i) {
+            if (walked[i] || !std::binary_search(pages.begin(), pages.end(), functions[i] & ~(kPage - 1))) continue;
+            walked[i] = true;
+            entries.push_back(functions[i]);
+        }
+        for (uintptr_t p : entries) walk.from(p);
+        more = !entries.empty();
+    }
     patch_sites(walk.sites(), false);
     std::vector<uintptr_t> open = walk.pages();
     open.push_back(page);
@@ -606,7 +708,24 @@ bool is_site(uintptr_t rip) {
     AcquireSRWLockShared(&g_lock);
     const bool yes = g_sites.count(rip) != 0;
     ReleaseSRWLockShared(&g_lock);
-    return yes;
+    if (yes || !readable(rip - kBefore, kBefore + kFrom)) return yes;
+    // A copy of patched code (see g_site_bytes): a site from now on.
+    AcquireSRWLockExclusive(&g_lock);
+    bool copy = false;
+    for (const auto& [site, bytes] : g_site_bytes) {
+        if (std::memcmp(bytes.data(), reinterpret_cast<const void*>(rip - kBefore), bytes.size()) == 0) {
+            copy = true;
+            break;
+        }
+    }
+    if (copy) {
+        g_sites.insert(rip);
+        std::array<uint8_t, kBefore + kFrom> bytes;
+        std::memcpy(bytes.data(), reinterpret_cast<const void*>(rip - kBefore), bytes.size());
+        g_site_bytes.emplace(rip, bytes);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return copy;
 }
 
 // First in the vectored chain, so that neither the guest's signal emulation
@@ -633,7 +752,8 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     }
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 &&
         r->ExceptionInformation[0] == 8 /* EXCEPTION_EXECUTE_FAULT */ && g_active.load(std::memory_order_relaxed)) {
-        return on_execute(c->Rip) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+        return on_execute(c->Rip, r->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION
+                                                              : EXCEPTION_CONTINUE_SEARCH;
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -647,6 +767,39 @@ void activate() {
 }
 
 }  // namespace
+
+void add_unwind_table(const void* image, size_t image_size, const uint8_t* hdr, size_t size) {
+    const auto lo = reinterpret_cast<uintptr_t>(image);
+    AcquireSRWLockExclusive(&g_lock);
+    g_unwind.push_back({lo, lo + image_size, reinterpret_cast<uintptr_t>(hdr), size});
+    ReleaseSRWLockExclusive(&g_lock);
+    g_any_unwind.store(true, std::memory_order_relaxed);
+}
+
+size_t unwind_function_starts(const uint8_t* hdr, size_t size, std::vector<uintptr_t>* out) {
+    // version 1; eh_frame_ptr in any 4-byte encoding; fde_count udata4 (0x03); the table datarel sdata4
+    // (0x3b), pairs of (function start, its FDE) relative to hdr, sorted by start. What lld and ld write.
+    if (size < 12 || hdr[0] != 1 || ((hdr[1] & 0x0f) != 0x03 && (hdr[1] & 0x0f) != 0x0b) || hdr[2] != 0x03 ||
+        hdr[3] != 0x3b) {
+        return 0;
+    }
+    uint32_t count;
+    std::memcpy(&count, hdr + 8, 4);
+    if (count == 0 || count > (size - 12) / 8) return 0;
+    const size_t first = out->size();
+    int32_t prev = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        int32_t start;
+        std::memcpy(&start, hdr + 12 + 8 * size_t{i}, 4);
+        if (i && start <= prev) {  // out of order: not a table (yet)
+            out->resize(first);
+            return 0;
+        }
+        prev = start;
+        out->push_back(reinterpret_cast<uintptr_t>(hdr) + static_cast<intptr_t>(start));
+    }
+    return count;
+}
 
 size_t instruction_length(const uint8_t* p, size_t avail) {
     Insn in;
@@ -687,13 +840,18 @@ int exec_protection(void* addr, size_t len, int prot) {
 }
 
 void forget(const void* addr, size_t len) {
-    if (!g_active.load(std::memory_order_relaxed) || len == 0) return;
+    if (len == 0) return;
+    if (!g_active.load(std::memory_order_relaxed) && !g_any_unwind.load(std::memory_order_relaxed)) return;
     const auto lo = reinterpret_cast<uintptr_t>(addr);
     const uintptr_t hi = lo + len;
     AcquireSRWLockExclusive(&g_lock);
     for (auto it = g_sites.begin(); it != g_sites.end();) {
         it = (*it >= lo && *it < hi) ? g_sites.erase(it) : std::next(it);
     }
+    // Their bytes stay known: a copy made before the unmap still runs them.
+    g_unwind.erase(std::remove_if(g_unwind.begin(), g_unwind.end(),
+                                  [&](const UnwindTable& t) { return t.lo >= lo && t.hi <= hi; }),
+                   g_unwind.end());
     g_pending.erase(g_pending.lower_bound(lo & ~(kPage - 1)), g_pending.lower_bound(hi));
     ReleaseSRWLockExclusive(&g_lock);
 }

@@ -167,6 +167,18 @@ public:
     // /proc/self/maps text for the loaded guest libraries (see linker.cpp).
     std::string proc_maps() const;
 
+    // A library of the platform's own rather than the app's: mapped from
+    // `host_file` and linked against the system libraries only, named
+    // `android_path` in /proc/self/maps, dladdr and dl_iterate_phdr, and, as
+    // Android's linker namespaces keep an app from the platform's private
+    // libraries, never what dlopen, RTLD_DEFAULT or RTLD_NEXT find. Loaded
+    // once; nullptr with `error` set on failure. (art_stand_in.h)
+    GuestLibrary* open_platform(const std::string& android_path, const std::filesystem::path& host_file,
+                                std::string* error);
+
+    // Whether an app library with this file name ("libx.so") is loaded, built for `machine` (e_machine).
+    bool has_library(const char* file_name, uint16_t machine) const;
+
     // What dladdr reports. Returns false for an address outside guest images.
     struct AddrInfo {
         const char* file;    // UTF-8 path; valid as long as the library is loaded
@@ -216,8 +228,9 @@ void* guest_libdl_resolve(const char* name);
 // The process's auxiliary vector, as the kernel hands it to app_process64 and
 // /proc/self/auxv holds it: (type, value) pairs of 64 bits each, AT_NULL last.
 // AT_PHDR, AT_BASE and AT_ENTRY name the program's and linker's images that
-// /proc/self/maps lists (process_image.h: an ELF header with no program
-// headers, so AT_PHNUM is 0 and AT_ENTRY is the image's base); AT_PAGESZ is
+// /proc/self/maps lists (process_image.h: the program's three program headers
+// follow its ELF header, so AT_PHNUM is 3; it has no code, and AT_ENTRY is the
+// image's base); AT_PAGESZ is
 // 4096, AT_CLKTCK 100, AT_RANDOM 16 random bytes made once, AT_EXECFN the
 // program's path; no AT_SYSINFO_EHDR, as there is no vDSO. The CPU is the
 // caller's: for x86_64 code AT_HWCAP is CPUID leaf 1's EDX and AT_PLATFORM

@@ -26,4 +26,21 @@ public final class NativeLinker {
      *  dlerror() text. Throws UnsatisfiedLinkError when the runtime binary does
      *  not carry the native (a jar newer than the runtime). */
     public static native String nativeLinkOnly(String absPath);
+
+    /** Whether the app's native code has hooked ART's class loading in
+     *  Win.apk's libart.so stand-in (windows/include/winapk/art_stand_in.h):
+     *  art::ClassLinker::LoadClass, where method-extraction protectors put the
+     *  extracted code back. Throws UnsatisfiedLinkError on a runtime without
+     *  the native. */
+    public static native boolean isClassLoadingHooked();
+
+    /** The hooked LoadClass run for class {@code classDefIndex} of {@code dex},
+     *  a direct buffer that is the runtime's own copy of an in-memory DEX (the
+     *  hook may write it), with ART's arguments. False when nothing hooked it. */
+    public static native boolean loadClassHook(java.nio.ByteBuffer dex, int classDefIndex);
+
+    /** Whether every byte of the direct buffer {@code b} is in readable memory
+     *  now: a protector may unmap or protect the memory it handed over once
+     *  ART has copied it. */
+    public static native boolean isReadable(java.nio.ByteBuffer b);
 }

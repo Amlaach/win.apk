@@ -37,6 +37,15 @@ public final class ActivityClientService {
         }
     }
 
+    /** ActivityClientController.reportSizeConfigurations: the size buckets of the app's resources,
+     *  which a later configuration change is filtered by (Tasks.ensureConfiguration). */
+    public void reportSizeConfigurations(IBinder token, android.window.SizeConfigurationBuckets sizeConfigurations) {
+        tasks().handler.post(() -> {
+            Tasks.Record r = tasks().find(token);
+            if (r != null) r.sizeConfigurations = sizeConfigurations;
+        });
+    }
+
     public void activityIdle(IBinder token, Configuration config, boolean stopProfiling) {
         tasks().handler.post(() -> tasks().idle(token));
     }

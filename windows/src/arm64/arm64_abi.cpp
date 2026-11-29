@@ -260,14 +260,29 @@ void track_exec(void* addr, size_t len, int prot) {
     if (!addr || !len) return;
     const uint64_t lo = page_down(addr);
     const uint64_t hi = page_up(addr, len);
-    void* start = reinterpret_cast<void*>(lo);
     std::lock_guard<std::mutex> hold(g_exec_lock);
     if (prot & kProtExec) {
-        if (is_guest_code(start) || host_code_in(lo, hi)) return;
-        register_code(start, hi - lo);
-        g_exec_ranges.insert(lo);
-    } else if (g_exec_ranges.erase(lo)) {
-        unregister_code(start);
+        if (host_code_in(lo, hi)) return;
+        // Each run of pages in the range that is not code yet. A range can start in a library's code
+        // segment and go past its end: a self-unpacking library makes the gap after its code
+        // executable and decompresses code there (ijiami's libijm-emulator.so: the host ran that code
+        // as x86_64 and crashed).
+        for (uint64_t p = lo; p < hi;) {
+            if (is_guest_code(reinterpret_cast<void*>(p))) {
+                p += kPage;
+                continue;
+            }
+            uint64_t e = p;
+            while (e < hi && !is_guest_code(reinterpret_cast<void*>(e))) e += kPage;
+            register_code(reinterpret_cast<void*>(p), e - p);
+            g_exec_ranges.insert(p);
+            p = e;
+        }
+    } else {
+        for (auto it = g_exec_ranges.lower_bound(lo); it != g_exec_ranges.end() && *it < hi;) {
+            unregister_code(reinterpret_cast<void*>(*it));
+            it = g_exec_ranges.erase(it);
+        }
     }
 }
 

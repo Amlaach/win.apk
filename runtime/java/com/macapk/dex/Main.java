@@ -518,6 +518,37 @@ public final class Main {
      * apply the same rules: when they disagree, an app converts to a
      * different class set here than it has when installed on a device.
      */
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+
+    /** The root element of {@code zip}'s binary AndroidManifest.xml, or null. */
+    private static org.w3c.dom.Element manifestRoot(ZipFile zip) {
+        try {
+            ZipEntry e = zip.getEntry("AndroidManifest.xml");
+            if (e == null) return null;
+            try (java.io.InputStream is = zip.getInputStream(e)) {
+                return com.macapk.loader.BinaryXmlParser.parse(is.readAllBytes()).getDocumentElement();
+            }
+        } catch (Throwable t) {
+            return null;   // unreadable: treated as the common, non-isolated case
+        }
+    }
+
+    /** {@code <manifest android:isolatedSplits="true">} in the base APK. */
+    static boolean isolatedSplits(ZipFile base) {
+        org.w3c.dom.Element root = manifestRoot(base);
+        return root != null && "true".equalsIgnoreCase(root.getAttributeNS(ANDROID_NS, "isolatedSplits"));
+    }
+
+    /** {@code <manifest android:isFeatureSplit="true">}: a dynamic feature module, not a config split. */
+    static boolean isFeatureSplit(Path split) {
+        try (ZipFile z = new ZipFile(split.toFile())) {
+            org.w3c.dom.Element root = manifestRoot(z);
+            return root != null && "true".equalsIgnoreCase(root.getAttributeNS(ANDROID_NS, "isFeatureSplit"));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     public static List<byte[]> readDexes(Path in) throws IOException {
         byte[] head = new byte[8];
         try (java.io.InputStream is = Files.newInputStream(in)) {
@@ -561,7 +592,16 @@ public final class Main {
                     } catch (IOException ignored) {
                         // An unreadable directory listing is the plain-apk case.
                     }
+                    // android:isolatedSplits="true" (Chrome): a feature split's
+                    // code is NOT on the base's classpath on a device. Its
+                    // classes are defined by the split's own class loader
+                    // (createContextForSplit, or the app's own PathClassLoader
+                    // over the split), and the app checks that they are.
+                    // Folding them into the base here makes the base loader
+                    // define them first: Chrome's "ClassLoader mismatch".
+                    boolean isolated = isolatedSplits(zip);
                     for (Path split : splits) {
+                        if (isolated && isFeatureSplit(split)) continue;
                         try (ZipFile inner = new ZipFile(split.toFile())) {
                             out.addAll(collectDexes(inner));
                         } catch (IOException ignored) {

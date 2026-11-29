@@ -825,6 +825,14 @@ void ElfImage::patch_x86_syscalls() {
     array(init_array_, init_arraysz_);
     array(fini_array_, fini_arraysz_);
     for (uint64_t v : code_entries_) vaddr(v);
+    // Its unwind table, for the run-time scan of code it writes over itself (an unpacked library's
+    // functions reached only through pointers). Not walked now: a packed library's table may be whole
+    // while the code it lists is not unpacked yet (soundcore's ijiami library).
+    for (const Phdr& ph : phdrs_) {
+        if (ph.p_type == kPtGnuEhFrame && ph.p_memsz && in_image(ph.p_vaddr, ph.p_memsz)) {
+            x86::add_unwind_table(mem_, size_, at<const uint8_t>(ph.p_vaddr), ph.p_memsz);
+        }
+    }
     const Sym* syms = at<const Sym>(symtab_);
     for (size_t i = 1; i < nsyms_; ++i) {
         const uint8_t type = st_type(syms[i].st_info);
@@ -850,7 +858,12 @@ void ElfImage::register_arm64_code() {
     uint64_t code_lo = UINT64_MAX, code_hi = 0;
     for (const Segment& s : loads_) {
         if (!(s.flags & kPfX) || s.memsz == 0) continue;
-        arm64::register_code(at<const void>(s.vaddr), s.memsz);
+        // Up to the end of its last page, which the kernel maps executable too: a self-unpacking
+        // library writes code past the segment's end there and runs it (libscsecurity.so, packed
+        // by ijiami, at the segment's memsz; the host ran it as x86_64 and crashed).
+        const uint64_t start = reinterpret_cast<uint64_t>(at<const void>(s.vaddr));
+        const uint64_t end = (start + s.memsz + 0xfff) & ~uint64_t{0xfff};
+        arm64::register_code(at<const void>(s.vaddr), end - start);
         arm64_code_.push_back(at<const void>(s.vaddr));
         if (s.filesz) text_hash = arm64::aot_hash_segment(s.vaddr, at<const uint8_t>(s.vaddr), s.filesz, text_hash);
         code_lo = std::min(code_lo, reinterpret_cast<uint64_t>(at<const void>(s.vaddr)));

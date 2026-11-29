@@ -77,6 +77,7 @@ struct Phdr {
 constexpr Word kPtLoad = 1;
 constexpr Word kPtDynamic = 2;
 constexpr Word kPtTls = 7;
+constexpr Word kPtGnuEhFrame = 0x6474e550;  // .eh_frame_hdr
 constexpr Word kPtGnuRelro = 0x6474e552;
 
 constexpr Word kPfX = 1;

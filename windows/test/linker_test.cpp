@@ -22,6 +22,7 @@
 #include "winapk/guest_abi.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/process_image.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -266,6 +267,24 @@ std::string read_whole(const std::string& path) {
 }
 using DlerrorFn = char*(WINAPK_GUEST_ABI*)();
 
+// Whether r_debug.r_map, reached as a debugger reaches it (AT_PHDR's program, its DT_DEBUG),
+// lists a library whose path ends with `name`, after the program and the linker.
+bool in_debug_map(const char* name) {
+    uint64_t phdr = 0;
+    if (!winapk::auxv_value(winapk::process_auxv(), 3 /* AT_PHDR */, &phdr) || !phdr) return false;
+    const uint64_t base = phdr - winapk::kProgramPhdrOffset;
+    uint64_t debug = 0;
+    std::memcpy(&debug, reinterpret_cast<const void*>(base + winapk::kProgramDebugValueOffset), sizeof debug);
+    const auto* r = reinterpret_cast<const winapk::RDebug*>(debug);
+    if (!r || r->r_version != 1 || !r->r_map || !r->r_map->l_next) return false;
+    const size_t n = std::strlen(name);
+    for (const winapk::LinkMap* m = r->r_map->l_next->l_next; m; m = m->l_next) {
+        const size_t len = std::strlen(m->l_name);
+        if (len >= n && std::strcmp(m->l_name + len - n, name) == 0 && m->l_ld && m->l_prev->l_next == m) return true;
+    }
+    return false;
+}
+
 void test_dlopen_ext(winapk::GuestLinker& linker, const char* dir) {
     const auto dlopen_ext = reinterpret_cast<DlopenExtFn>(winapk::guest_libdl_resolve("android_dlopen_ext"));
     const auto dlerror = reinterpret_cast<DlerrorFn>(winapk::guest_libdl_resolve("dlerror"));
@@ -493,9 +512,11 @@ int main(int argc, char** argv) {
     check("opened twice and closed once, the plugin stays loaded",
           linker.open(kPlugin, 0, &error) == plugin && linker.close(plugin, &error) == 0 && loaded(linker, kPlugin) &&
               linker.image_containing(square) != nullptr);
+    check("r_debug's r_map lists the loaded plugin", in_debug_map(kPlugin));
     check("the last close unloads it: the registry forgets its addresses",
           linker.close(plugin, &error) == 0 && !loaded(linker, kPlugin) && linker.image_containing(square) == nullptr &&
               linker.images().size() == 3);
+    check("r_map no longer lists the unloaded plugin", !in_debug_map(kPlugin));
     check("dlclose of a bad handle fails", linker.close(&error, &error) == -1 && error == "invalid handle", error);
 
     // A thread_local destructor registered on another thread holds the
