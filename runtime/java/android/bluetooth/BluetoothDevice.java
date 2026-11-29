@@ -170,9 +170,9 @@ public class BluetoothDevice implements Parcelable {
 
     // ---- System APIs (pairing, the link, per-device settings) ---------------
 
-    /** AOSP removeBond() (hidden, BLUETOOTH_CONNECT): removes the pairing,
-     *  reported by ACTION_BOND_STATE_CHANGED; false unless the device is
-     *  bonded. */
+    /** AOSP 14 removeBond(): a system API that needs BLUETOOTH_PRIVILEGED,
+     *  which no app here holds, so false; Windows' pairing is never removed
+     *  for an app (BluetoothClassicService.removeBond). */
     public boolean removeBond() { return BluetoothClassicService.removeBond(this); }
     /** AOSP cancelBondProcess() (BLUETOOTH_PRIVILEGED): false. A pairing in
      *  progress is Windows' pairing UI, the user's to cancel. */

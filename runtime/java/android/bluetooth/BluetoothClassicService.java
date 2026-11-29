@@ -2,8 +2,7 @@
 //
 // The classic (BR/EDR) half of Android's Bluetooth service, in the app's
 // process: discovery (BluetoothAdapter.startDiscovery and its broadcasts),
-// bonding (BluetoothDevice.createBond / removeBond and
-// ACTION_BOND_STATE_CHANGED), the service UUIDs SDP finds (getUuids,
+// bonding (BluetoothDevice.createBond and ACTION_BOND_STATE_CHANGED), the service UUIDs SDP finds (getUuids,
 // fetchUuidsWithSdp and ACTION_UUID) and what is known of each remote device
 // (its name, class and type), as AOSP 14's AdapterService, RemoteDevices and
 // BondStateMachine keep them (packages/modules/Bluetooth,
@@ -30,6 +29,18 @@
 // - Pairing happens in Windows' own pairing UI (no ACTION_PAIRING_REQUEST:
 //   the PIN or the number to compare is asked there, and the app cannot answer
 //   it with setPin or setPairingConfirmation).
+// - Unpairing is never done for an app. AOSP 14's removeBond is a system API
+//   that needs BLUETOOTH_PRIVILEGED, which no app here holds, so it answers
+//   false and Windows' pairings (the user's headphones, keyboard...) are left
+//   alone: they are the user's, for every program on the PC.
+// - A query that answered before this service existed (getBondState,
+//   getType, getBluetoothClass, getUuids, isDiscovering, cancelDiscovery)
+//   answers as it did, not with a SecurityException, when the app lacks the
+//   permission, and nothing the service learned is passed on. What is new
+//   (startDiscovery, createBond, fetchUuidsWithSdp) checks as AOSP 14 does.
+// - Windows' paired list is read at most once a second (sBondedTtlMs), and a
+//   paired device's installed services once, not on every call: apps ask
+//   getBondState for every LE scan result, on their main thread.
 package android.bluetooth;
 
 import android.content.Intent;
@@ -66,7 +77,6 @@ final class BluetoothClassicService {
         /** The addresses of the paired devices, null when not known. */
         String[] bonded();
         int pair(String address);
-        boolean unpair(String address);
         String[] installedServices(String address);
         String[] sdpServices(String address);
         void sendBroadcast(Intent intent);
@@ -89,7 +99,6 @@ final class BluetoothClassicService {
             return out;
         }
         @Override public int pair(String address) { return HostBluetoothClassic.pair(address); }
-        @Override public boolean unpair(String address) { return HostBluetoothClassic.unpair(address); }
         @Override public String[] installedServices(String address) {
             return HostBluetoothClassic.installedServices(address);
         }
@@ -109,12 +118,16 @@ final class BluetoothClassicService {
     static int sInquiries = 5, sInquiryUnits = 2;
     static long sUuidWaitMs = 6000;
 
+    /** How long Windows' paired list is reused, in ms; tests set 0. */
+    static long sBondedTtlMs = 1000;
+
     /** What is known of a remote device: AOSP's DeviceProperties. */
     private static final class Remote {
         String name;
         int classOfDevice;
         int type = BluetoothDevice.DEVICE_TYPE_UNKNOWN;
         ParcelUuid[] uuids;
+        boolean installedAsked;  // Windows' installed services were read while it was paired
     }
 
     private static final Object sLock = new Object();
@@ -123,6 +136,8 @@ final class BluetoothClassicService {
     private static final Set<String> sBonding = new HashSet<>();
     private static final Set<String> sFetching = new HashSet<>();  // AOSP's mSdpTracker
     private static boolean sDiscovering;
+    private static String[] sBonded;  // Windows' paired list as last read; null when unread or unknown
+    private static long sBondedAt;    // System.nanoTime() of that read
     private static int sDiscovery;  // the current discovery's number; a cancel moves it on
 
     // ---- discovery --------------------------------------------------------------
@@ -147,17 +162,21 @@ final class BluetoothClassicService {
     }
 
     /** AOSP cancelDiscovery: true when the adapter is on (whether or not
-     *  discovery was running); a running one ends with DISCOVERY_FINISHED. */
+     *  discovery was running); a running one ends with DISCOVERY_FINISHED.
+     *  Without BLUETOOTH_SCAN no discovery can have been started: false, as
+     *  before this service, not AOSP's SecurityException (apps call it before
+     *  an RFCOMM connect holding BLUETOOTH_CONNECT only). */
     static boolean cancelDiscovery() {
         if (!sHost.enabled()) return false;
-        if (!sHost.canScan()) throw HostBluetooth.denied(HostBluetooth.PERM_SCAN, "cancelDiscovery");
+        if (!sHost.canScan()) return false;
         stopDiscovery();
         return true;
     }
 
+    /** AOSP isDiscovering; false without BLUETOOTH_SCAN, as before this service. */
     static boolean isDiscovering() {
         if (!sHost.enabled()) return false;
-        if (!sHost.canScan()) throw HostBluetooth.denied(HostBluetooth.PERM_SCAN, "isDiscovering");
+        if (!sHost.canScan()) return false;
         synchronized (sLock) {
             return sDiscovering;
         }
@@ -234,19 +253,39 @@ final class BluetoothClassicService {
 
     /** AOSP getBondState: BONDING while a pairing this process began runs,
      *  else whether Windows has the device paired; `fallback` when Windows
-     *  cannot say. */
+     *  cannot say. Without BLUETOOTH_CONNECT `fallback`, as before this
+     *  service. */
     static int bondState(BluetoothDevice device, int fallback) {
-        enforceConnect("getBondState");
+        if (!sHost.canConnect()) return fallback;
+        return liveBondState(device, fallback);
+    }
+
+    private static int liveBondState(BluetoothDevice device, int fallback) {
         String address = device.getAddress();
         synchronized (sLock) {
             if (sBonding.contains(address)) return BluetoothDevice.BOND_BONDING;
         }
-        String[] bonded = sHost.bonded();
+        String[] bonded = bonded(false);
         if (bonded == null) return fallback;
         for (String b : bonded) {
             if (b.equalsIgnoreCase(address)) return BluetoothDevice.BOND_BONDED;
         }
         return BluetoothDevice.BOND_NONE;
+    }
+
+    /** Windows' paired addresses: read again after sBondedTtlMs, or now when
+     *  `fresh`; null when Windows cannot say. */
+    private static String[] bonded(boolean fresh) {
+        long now = System.nanoTime();
+        synchronized (sLock) {
+            if (!fresh && sBonded != null && now - sBondedAt < sBondedTtlMs * 1_000_000L) return sBonded;
+        }
+        String[] b = sHost.bonded();
+        synchronized (sLock) {
+            sBonded = b;
+            sBondedAt = now;
+        }
+        return b;
     }
 
     /** AOSP createBond: false with the adapter off or the device already
@@ -257,7 +296,7 @@ final class BluetoothClassicService {
     static boolean createBond(final BluetoothDevice device) {
         if (!sHost.enabled()) return false;
         enforceConnect("createBond");
-        int state = bondState(device, BluetoothDevice.BOND_NONE);
+        int state = liveBondState(device, BluetoothDevice.BOND_NONE);
         if (state != BluetoothDevice.BOND_NONE) return state == BluetoothDevice.BOND_BONDING;
         final String address = device.getAddress();
         synchronized (sLock) {
@@ -266,9 +305,26 @@ final class BluetoothClassicService {
         stopDiscovery();
         start("bt-bond", () -> {
             sendBondState(device, BluetoothDevice.BOND_BONDING, BluetoothDevice.BOND_NONE, 0);
-            int reason = sHost.pair(address);
+            // Whatever happens, the bond ends with a broadcast (BONDED, or NONE
+            // with a reason) and leaves BONDING: the app waits for it.
+            int reason = BluetoothDevice.UNBOND_REASON_AUTH_FAILED;
+            try {
+                reason = sHost.pair(address);
+            } catch (RuntimeException | LinkageError e) {
+                android.util.Log.w(TAG, "pairing failed", e);
+            }
             android.util.Log.i(TAG, "pairing " + (reason == 0 ? "done" : "failed, reason " + reason));
-            if (reason == 0) fetchUuids(device);
+            try {
+                bonded(true);  // Windows' list has the device now, or still has not
+            } catch (RuntimeException | LinkageError e) {
+                android.util.Log.w(TAG, "paired list", e);
+            }
+            if (reason == 0) {
+                synchronized (sLock) {
+                    remote(address).installedAsked = false;  // Windows keeps its services now
+                }
+                fetchUuids(device);
+            }
             synchronized (sLock) {
                 sBonding.remove(address);
             }
@@ -281,21 +337,14 @@ final class BluetoothClassicService {
         return true;
     }
 
-    /** AOSP removeBond: false unless the device is bonded; else Windows'
-     *  pairing is removed and BOND_NONE broadcast (UNBOND_REASON_REMOVED). */
-    static boolean removeBond(final BluetoothDevice device) {
-        if (!sHost.enabled()) return false;
-        enforceConnect("removeBond");
-        if (bondState(device, BluetoothDevice.BOND_NONE) != BluetoothDevice.BOND_BONDED) return false;
-        start("bt-unbond", () -> {
-            if (!sHost.unpair(device.getAddress())) return;
-            synchronized (sLock) {
-                remote(device.getAddress()).uuids = null;
-            }
-            sendBondState(device, BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDED,
-                    BluetoothDevice.UNBOND_REASON_REMOVED);
-        });
-        return true;
+    /** AOSP 14 removeBond: a system API that needs BLUETOOTH_PRIVILEGED,
+     *  which no app here holds. False, and nothing is unpaired: a Windows
+     *  pairing (the user's headphones, keyboard...) is the user's, for every
+     *  program on the PC. As on AOSP, a request refused at the call sends no
+     *  ACTION_BOND_STATE_CHANGED: the bond did not change. */
+    static boolean removeBond(BluetoothDevice device) {
+        android.util.Log.w(TAG, "removeBond refused (needs BLUETOOTH_PRIVILEGED): the device stays paired in Windows");
+        return false;
     }
 
     private static void sendBondState(BluetoothDevice device, int state, int previous, int reason) {
@@ -311,16 +360,23 @@ final class BluetoothClassicService {
 
     /** AOSP getUuids: the UUIDs the last SDP found, or for a paired device the
      *  services Windows keeps for it; null when none are known or the adapter
-     *  is off. */
+     *  is off or, as before this service, without BLUETOOTH_CONNECT.
+     *  Windows is asked once per device, and only for a paired one (it
+     *  keeps services for no other). */
     static ParcelUuid[] uuids(BluetoothDevice device) {
         if (!sHost.enabled()) return null;
-        enforceConnect("getUuids");
+        if (!sHost.canConnect()) return null;
         String address = device.getAddress();
         synchronized (sLock) {
             Remote r = sRemotes.get(address);
             if (r != null && r.uuids != null) return r.uuids.clone();
+            if (r != null && r.installedAsked) return null;
         }
+        if (liveBondState(device, BluetoothDevice.BOND_NONE) != BluetoothDevice.BOND_BONDED) return null;
         ParcelUuid[] installed = parseUuids(sHost.installedServices(address));
+        synchronized (sLock) {
+            remote(address).installedAsked = true;
+        }
         if (installed == null) return null;
         synchronized (sLock) {
             Remote r = remote(address);
@@ -415,7 +471,7 @@ final class BluetoothClassicService {
 
     /** AOSP getBluetoothClass: the class discovery learned, else `fallback`. */
     static BluetoothClass bluetoothClass(BluetoothDevice device, BluetoothClass fallback) {
-        enforceConnect("getBluetoothClass");
+        if (!sHost.canConnect()) return fallback;  // as before this service
         synchronized (sLock) {
             Remote r = sRemotes.get(device.getAddress());
             return r != null && r.type != BluetoothDevice.DEVICE_TYPE_UNKNOWN
@@ -425,7 +481,7 @@ final class BluetoothClassicService {
 
     /** AOSP getType: CLASSIC for a device discovery found, else `fallback`. */
     static int type(BluetoothDevice device, int fallback) {
-        enforceConnect("getType");
+        if (!sHost.canConnect()) return fallback;  // as before this service
         synchronized (sLock) {
             Remote r = sRemotes.get(device.getAddress());
             return r != null && r.type != BluetoothDevice.DEVICE_TYPE_UNKNOWN ? r.type : fallback;

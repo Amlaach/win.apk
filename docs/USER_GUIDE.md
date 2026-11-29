@@ -694,6 +694,8 @@ Apps see the PC's Wi-Fi and the Bluetooth devices paired in Windows Settings.
 An app that looks for nearby Bluetooth devices finds the ones in pairing
 mode, and when it pairs with one, Windows' own pairing window asks you to
 confirm (or to type the device's PIN); nothing is paired without you.
+Apps cannot remove a pairing: that is done in Windows Settings only, so
+an app never unpairs your headphones or keyboard.
 Network names and scan results need location access for desktop apps in
 Windows' privacy settings, as Android needs the location permission. What
 exactly works is in [Compatibility](APPS.md#the-pcs-hardware).

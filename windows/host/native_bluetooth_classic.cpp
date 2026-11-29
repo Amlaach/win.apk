@@ -1,7 +1,7 @@
 // native_bluetooth_classic.cpp -- com.macapk.loader.HostBluetoothClassic on
 // Windows: classic (BR/EDR) discovery, pairing and the service UUIDs SDP
 // finds, for android.bluetooth.BluetoothClassicService (startDiscovery,
-// createBond, removeBond, getUuids, fetchUuidsWithSdp). The radio and the
+// createBond, getUuids, fetchUuidsWithSdp). The radio and the
 // paired list are native_radios.cpp's, RFCOMM, LE and GATT
 // native_bluetooth.cpp's.
 //
@@ -21,7 +21,9 @@
 // - Pairing: BluetoothAuthenticateDeviceEx with no authentication callback
 //   registered, so Windows shows its own pairing UI (a PIN to type, a number
 //   to compare) and the user confirms there: nothing is accepted for them.
-//   Unpairing: BluetoothRemoveDevice.
+//   There is no unpairing (no BluetoothRemoveDevice): AOSP's removeBond needs
+//   BLUETOOTH_PRIVILEGED, and Windows' pairings are the user's, for every
+//   program on the PC, to remove in Windows Settings.
 // - Service UUIDs: a paired device's installed services
 //   (BluetoothEnumerateInstalledServices: what Windows keeps, no radio
 //   traffic) for getUuids; a fresh SDP search (WSALookupService with
@@ -188,16 +190,6 @@ jint JNICALL Classic_pair(JNIEnv* env, jclass, jstring jaddress) {
     return unbond_reason(rc);
 }
 
-// Removes Windows' pairing with the device. False when it had none or it
-// could not be removed.
-jboolean JNICALL Classic_unpair(JNIEnv* env, jclass, jstring jaddress) {
-    uint64_t address = 0;
-    if (!bt::address_parse(jstring_utf8(env, jaddress), &address)) return JNI_FALSE;
-    BLUETOOTH_ADDRESS a{};
-    a.ullLong = address;
-    return BluetoothRemoveDevice(&a) == ERROR_SUCCESS ? JNI_TRUE : JNI_FALSE;
-}
-
 // The services Windows has installed for a paired device, as UUIDs. Null
 // when it knows none (not paired, or the call failed).
 jobjectArray JNICALL Classic_installedServices(JNIEnv* env, jclass, jstring jaddress) {
@@ -268,7 +260,6 @@ constexpr const char* kCls = "com.macapk.loader.HostBluetoothClassic";
 const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeInquiry", "(I)[Ljava/lang/String;", Classic_inquiry),
     WINAPK_HOST_NATIVE(kCls, "nativePair", "(Ljava/lang/String;)I", Classic_pair),
-    WINAPK_HOST_NATIVE(kCls, "nativeUnpair", "(Ljava/lang/String;)Z", Classic_unpair),
     WINAPK_HOST_NATIVE(kCls, "nativeInstalledServices", "(Ljava/lang/String;)[Ljava/lang/String;",
                        Classic_installedServices),
     WINAPK_HOST_NATIVE(kCls, "nativeSdpServices", "(Ljava/lang/String;)[Ljava/lang/String;", Classic_sdpServices),

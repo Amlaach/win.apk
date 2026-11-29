@@ -1,6 +1,8 @@
 // HostBluetoothClassic -- classic (BR/EDR) discovery, pairing and SDP through
 // the host, for android.bluetooth.BluetoothClassicService (startDiscovery,
-// createBond, removeBond, getUuids, fetchUuidsWithSdp). Win.apk binds the
+// createBond, getUuids, fetchUuidsWithSdp). There is deliberately no unpair:
+// removing a Windows pairing is the user's, in Windows Settings, never an
+// app's (AOSP's removeBond needs BLUETOOTH_PRIVILEGED). Win.apk binds the
 // natives (windows/host/native_bluetooth_classic.cpp, on the Win32 Bluetooth
 // API and Winsock's SDP search). Every call blocks: the service makes them on
 // threads of its own.
@@ -40,16 +42,6 @@ public final class HostBluetoothClassic {
         }
     }
 
-    /** Removes the host's pairing with the device; false when there was none
-     *  or it could not be removed. */
-    public static boolean unpair(String address) {
-        try {
-            return nativeUnpair(address);
-        } catch (UnsatisfiedLinkError e) {
-            return false;
-        }
-    }
-
     /** The service UUIDs the host keeps for a paired device (no radio
      *  traffic), null when it knows none. */
     public static String[] installedServices(String address) {
@@ -72,7 +64,6 @@ public final class HostBluetoothClassic {
 
     private static native String[] nativeInquiry(int units);
     private static native int nativePair(String address);
-    private static native boolean nativeUnpair(String address);
     private static native String[] nativeInstalledServices(String address);
     private static native String[] nativeSdpServices(String address);
 }

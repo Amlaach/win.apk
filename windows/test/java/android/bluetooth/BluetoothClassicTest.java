@@ -3,7 +3,11 @@
 // (BluetoothClassicService.Host), on a plain JVM: the broadcasts in a device's order with their extras
 // (DISCOVERY_STARTED, FOUND, NAME_CHANGED, DISCOVERY_FINISHED; BOND_STATE_CHANGED BONDING -> BONDED or
 // NONE with the reason; UUID), cancel, the permission and location rules, what a found device reports,
-// a live bond state, cached and fresh service UUIDs. No radio is touched: nothing here pairs.
+// a live bond state, cached and fresh service UUIDs. removeBond is refused (BLUETOOTH_PRIVILEGED) and
+// unpairs nothing: the Host has no way to unpair at all. A pairing call that throws still ends in
+// BOND_NONE with a reason. The queries that answered before the service (getBondState, getType,
+// getUuids, isDiscovering, cancelDiscovery) answer as before without the permission. Windows' paired
+// list is read at most once per sBondedTtlMs. No radio is touched: nothing here pairs.
 package android.bluetooth;
 
 import android.content.Intent;
@@ -37,8 +41,9 @@ public class BluetoothClassicTest {
         CountDownLatch inquiryGate;                         // when set, an inquiry waits for it
         final List<String> bonded = Collections.synchronizedList(new ArrayList<>(List.of(PAIRED)));
         int pairResult;
+        boolean pairThrows;
         CountDownLatch pairGate;
-        final List<String> unpaired = new ArrayList<>();
+        int bondedCalls, installedCalls;
         String[] installed = {SPP};
         String[] sdp = {SPP, A2DP};
         long sdpDelayMs;
@@ -54,17 +59,18 @@ public class BluetoothClassicTest {
             int i = inquiryCalls++;
             return i < inquiries.size() ? inquiries.get(i) : new String[0];
         }
-        @Override public String[] bonded() { return bonded.toArray(new String[0]); }
+        @Override public String[] bonded() {
+            bondedCalls++;
+            return bonded.toArray(new String[0]);
+        }
         @Override public int pair(String address) {
             await(pairGate);
+            if (pairThrows) throw new IllegalStateException("the pairing call failed");
             if (pairResult == 0) bonded.add(address);
             return pairResult;
         }
-        @Override public boolean unpair(String address) {
-            unpaired.add(address);
-            return bonded.remove(address);
-        }
         @Override public String[] installedServices(String address) {
+            installedCalls++;
             return bonded.contains(address) ? installed : null;
         }
         @Override public String[] sdpServices(String address) {
@@ -155,6 +161,7 @@ public class BluetoothClassicTest {
         BluetoothClassicService.sInquiries = 3;
         BluetoothClassicService.sInquiryUnits = 2;
         BluetoothClassicService.sUuidWaitMs = 300;
+        BluetoothClassicService.sBondedTtlMs = 0;  // every check reads the stand-in's paired list
         BluetoothAdapter adapter = new BluetoothAdapter();
 
         System.out.println("discovery");
@@ -214,12 +221,25 @@ public class BluetoothClassicTest {
         check("no location: false, nothing sent", adapter.startDiscovery() + " " + h.sent.size(), "false 0");
         h.scan = false;
         check("no BLUETOOTH_SCAN", threw(adapter::startDiscovery), "SecurityException");
-        check("no BLUETOOTH_SCAN: cancel", threw(adapter::cancelDiscovery), "SecurityException");
+        check("no BLUETOOTH_SCAN: cancel answers false, as before", threw(adapter::cancelDiscovery), "false");
+        check("no BLUETOOTH_SCAN: isDiscovering false, as before", threw(adapter::isDiscovering), "false");
         h.connect = false;
         check("no BLUETOOTH_CONNECT: getName", threw(() -> adapter.getRemoteDevice(DONGLE).getName()),
                 "SecurityException");
         check("no BLUETOOTH_CONNECT: createBond", threw(() -> adapter.getRemoteDevice(DONGLE).createBond()),
                 "SecurityException");
+        check("no BLUETOOTH_CONNECT: fetchUuidsWithSdp",
+                threw(() -> adapter.getRemoteDevice(DONGLE).fetchUuidsWithSdp()), "SecurityException");
+        // What answered before the service answers as before, and nothing learned is passed on.
+        check("no BLUETOOTH_CONNECT: getBondState as before",
+                threw(() -> adapter.getRemoteDevice(PAIRED).getBondState()), "" + BluetoothDevice.BOND_NONE);
+        check("no BLUETOOTH_CONNECT: getType as before",
+                threw(() -> adapter.getRemoteDevice(DONGLE).getType()), "" + BluetoothDevice.DEVICE_TYPE_UNKNOWN);
+        check("no BLUETOOTH_CONNECT: getBluetoothClass as before",
+                threw(() -> adapter.getRemoteDevice(DONGLE).getBluetoothClass()), "null");
+        check("no BLUETOOTH_CONNECT: getUuids as before", threw(() -> adapter.getRemoteDevice(PAIRED).getUuids()),
+                "null");
+        check("  and Windows was not asked", h.bondedCalls + " " + h.installedCalls, "0 0");
         h.enabled = false;
         h.scan = h.connect = true;
         check("adapter off: startDiscovery", adapter.startDiscovery(), false);
@@ -265,17 +285,47 @@ public class BluetoothClassicTest {
         check("no UUID after a failed bond", h.count(BluetoothDevice.ACTION_UUID), 0);
         check("not bonded", speaker.getBondState(), BluetoothDevice.BOND_NONE);
 
-        System.out.println("removeBond");
+        System.out.println("a pairing call that throws");
+        h = fresh();
+        h.pairThrows = true;
+        BluetoothDevice flaky = adapter.getRemoteDevice("01:02:03:04:05:08");
+        check("createBond", flaky.createBond(), true);
+        check("BONDING then NONE sent", h.waitFor(BluetoothDevice.ACTION_BOND_STATE_CHANGED, 2), true);
+        Intent failed = h.of(BluetoothDevice.ACTION_BOND_STATE_CHANGED).get(1);
+        check("BONDING -> NONE, AUTH_FAILED", failed.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0) + " "
+                + failed.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0) + " "
+                + failed.getIntExtra(BluetoothDevice.EXTRA_UNBOND_REASON, 0), "11 10 1");
+        Thread.sleep(100);
+        check("not left BONDING", flaky.getBondState(), BluetoothDevice.BOND_NONE);
+        check("a new createBond is taken", flaky.createBond(), true);
+        check("  and ends too", h.waitFor(BluetoothDevice.ACTION_BOND_STATE_CHANGED, 4), true);
+
+        System.out.println("removeBond (BLUETOOTH_PRIVILEGED: never unpairs)");
         h = fresh();
         BluetoothDevice paired = adapter.getRemoteDevice(PAIRED);
         check("removeBond of a device not bonded", speaker.removeBond(), false);
-        check("removeBond", paired.removeBond(), true);
-        check("BOND_NONE sent", h.waitFor(BluetoothDevice.ACTION_BOND_STATE_CHANGED, 1), true);
-        Intent removed = h.of(BluetoothDevice.ACTION_BOND_STATE_CHANGED).get(0);
-        check("BONDED -> NONE, REMOVED", removed.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0) + " "
-                + removed.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0) + " "
-                + removed.getIntExtra(BluetoothDevice.EXTRA_UNBOND_REASON, 0), "12 10 9");
-        check("Windows' pairing removed", h.unpaired.toString(), "[" + PAIRED + "]");
+        check("removeBond of a device Windows has paired", paired.removeBond(), false);
+        check("removeBond of the device the app paired", dongle.removeBond(), false);
+        Thread.sleep(200);
+        check("no broadcast: nothing changed", h.sent.size(), 0);
+        check("still paired in Windows", h.bonded.contains(PAIRED) + " " + paired.getBondState(),
+                "true " + BluetoothDevice.BOND_BONDED);
+        h.enabled = false;
+        check("removeBond without the adapter on", paired.removeBond(), false);
+        h.enabled = true;
+
+        System.out.println("the paired list is read at most once per TTL");
+        h = fresh();
+        BluetoothClassicService.sBondedTtlMs = 60000;
+        paired.getBondState();  // may reuse what an earlier check read; read again below
+        int before = h.bondedCalls;
+        for (int i = 0; i < 100; i++) paired.getBondState();
+        check("100 getBondState calls, at most one read", h.bondedCalls - before <= 1, true);
+        h.installedCalls = 0;
+        BluetoothDevice stranger = adapter.getRemoteDevice("01:02:03:04:05:09");
+        for (int i = 0; i < 10; i++) stranger.getUuids();
+        check("getUuids of an unpaired device does not ask Windows", h.installedCalls, 0);
+        BluetoothClassicService.sBondedTtlMs = 0;
 
         System.out.println("service UUIDs");
         h = fresh();
@@ -311,8 +361,7 @@ public class BluetoothClassicTest {
 
     static String threw(Call c) {
         try {
-            c.run();
-            return "nothing";
+            return String.valueOf(c.run());  // what it answered
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }

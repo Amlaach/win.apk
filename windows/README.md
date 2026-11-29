@@ -2540,12 +2540,19 @@ every such change is listed here:
   `ACTION_FOUND` (device, class, name; no RSSI), `ACTION_NAME_CHANGED` and
   `DISCOVERY_FINISHED`; `createBond` asks Windows' own pairing UI and
   broadcasts `ACTION_BOND_STATE_CHANGED` (BONDING, then `ACTION_UUID` and
-  BONDED, or NONE with the hidden `EXTRA_UNBOND_REASON`); `removeBond`
-  unpairs; `getBondState` is live; `getUuids` and `fetchUuidsWithSdp` as
+  BONDED, or NONE with the hidden `EXTRA_UNBOND_REASON`, also when the
+  host's pairing call fails); `removeBond` answers false and unpairs nothing
+  (AOSP 14: a system API needing `BLUETOOTH_PRIVILEGED`; a Windows pairing is
+  the user's, for every program); `getBondState` is live (Windows' paired
+  list read at most once a second); `getUuids` and `fetchUuidsWithSdp` as
   AOSP's `RemoteDevices` (`ACTION_UUID` at the latest 6 s after the request).
   A device's name, class and type come from what the service learned, by
   address, as on AOSP. Permission and location checks as AOSP 14's
-  `AdapterService`. A host without the natives (the Mac): no inquiry, pairing
+  `AdapterService` for what is new (`startDiscovery`, `createBond`,
+  `fetchUuidsWithSdp`); the queries that answered before (`getBondState`,
+  `getType`, `getBluetoothClass`, `getUuids`, `isDiscovering`,
+  `cancelDiscovery`) answer as before without the permission instead of
+  throwing. A host without the natives (the Mac): no inquiry, pairing
   fails, no UUIDs.
 - `runtime/java/com/macapk/loader/ActivityHost.java` and
   `MacApkPackageManager.java`: a Custom Tab launch opens in

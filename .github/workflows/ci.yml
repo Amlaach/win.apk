@@ -1003,7 +1003,9 @@ jobs:
         run: |
           # Classic discovery, bonding and SDP (BluetoothClassicService) over a stand-in for Windows'
           # Bluetooth, on a plain JVM: the broadcasts in a device's order with their extras, cancel, the
-          # permission and location rules, a found device's name and class, a live bond state, the
+          # permission and location rules, a found device's name and class, a live bond state (Windows' paired
+          # list cached), a failed pairing call still ending in BOND_NONE, removeBond refused (it never
+          # unpairs a Windows device: BLUETOOTH_PRIVILEGED), the
           # UUIDs. Nothing pairs.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
