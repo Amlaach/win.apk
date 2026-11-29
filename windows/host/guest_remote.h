@@ -48,4 +48,8 @@ void guest_remote_publish_size(int w, int h);
 // (Surface.macapkNoteRemoteProducer), as ANativeWindow_fromSurface does for its own.
 bool guest_remote_take_first();
 
+// Another process of the app has drawn this window's native window: its surface is held there,
+// and the layer keeps its last frame (the render tick paints no black over it).
+bool guest_remote_receiving();
+
 }  // namespace winapk::host

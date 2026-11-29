@@ -1179,8 +1179,10 @@ void gl_tick(JNIEnv* env, jlong view, Renderer& r, jobject callbacks, jmethodID 
     env->CallVoidMethod(callbacks, draw);
     check_tick_exception(env);
     // A producer's window surface (guest_window_surface_held) shows its own last frame, as a
-    // compositor keeps a surface's last buffer, even while it draws nothing (guest_live).
-    if (t_tick_withheld || view != g_content_view.load() || guest_live() || guest_window_surface_held()) {
+    // compositor keeps a surface's last buffer, even while it draws nothing (guest_live); so does one
+    // another process of the app draws on (guest_remote_receiving).
+    if (t_tick_withheld || view != g_content_view.load() || guest_live() || guest_window_surface_held() ||
+        guest_remote_receiving()) {
         return;
     }
     static std::vector<uint32_t> black;

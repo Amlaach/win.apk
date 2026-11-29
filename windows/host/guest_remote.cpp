@@ -234,6 +234,8 @@ void guest_remote_publish_size(int w, int h) {
     s.control->want_h = h;
 }
 
+bool guest_remote_receiving() { return g_first.load() != 0; }
+
 bool guest_remote_take_first() {
     int shown = 1;
     return g_first.compare_exchange_strong(shown, 2);
