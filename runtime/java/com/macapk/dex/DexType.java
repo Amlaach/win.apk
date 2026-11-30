@@ -277,6 +277,14 @@ public final class DexType {
         String superclassOf(String internalName);
         /** True if the named type is an interface. Unknown types should answer false. */
         boolean isInterface(String internalName);
+        /**
+         * The class whose {@code <init>(desc)} ART runs for a call naming {@code internalName.<init>(desc)},
+         * when that class is a LIBRARY class (not one of the app's) that does not declare it: ART resolves
+         * a constructor like any method, up the superclass chain, so it is the nearest library ancestor that
+         * declares it. {@code internalName} itself when it declares it, is one of the app's classes
+         * (InitRepointPlan's job), or when anything on the way cannot be read.
+         */
+        default String constructorOwner(String internalName, String desc) { return internalName; }
     }
 
     public static final String OBJECT_NAME = "java/lang/Object";

@@ -637,7 +637,10 @@ public final class DexConverter {
         String superName = cls.superclassName();
         if (superName != null && !cls.isInterface()) {
             for (InitRepointPlan.Forward f : plan.syntheticConstructors(cls.name())) {
-                InitRepointPlan.emitForwardingConstructor(cw, superName, f);
+                // A library superclass without that constructor: the ancestor ART runs
+                // (DexType.ClassHierarchy.constructorOwner).
+                String target = hierarchy == null ? superName : hierarchy.constructorOwner(superName, f.superDescriptor);
+                InitRepointPlan.emitForwardingConstructor(cw, target, f);
             }
         }
 

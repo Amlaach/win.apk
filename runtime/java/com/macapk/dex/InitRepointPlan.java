@@ -737,8 +737,9 @@ final class InitRepointPlan {
         /**
          * The class ART resolves {@code cls.<init>(desc)} to when {@code cls}
          * itself does not declare it: the nearest superclass that does, or the
-         * first one outside the session (a platform class, which has it or ART
-         * would have failed too). Null when {@code cls} declares it, is not ours,
+         * first one outside the session (a platform class; when that class lacks
+         * it too, ART goes on up the platform's chain, and so does the emitted
+         * call: DexType.ClassHierarchy.constructorOwner). Null when {@code cls} declares it, is not ours,
          * or the chain cannot be followed (an interface, a missing-class stub).
          */
         String declaringAncestor(String cls, String desc) {
