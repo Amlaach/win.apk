@@ -517,6 +517,28 @@ void process_files() {
                 fail("r_map lists the program, then the linker", "");
             }
             reinterpret_cast<void (*)()>(static_cast<uintptr_t>(r->r_brk))();  // a debugger's hook: returns
+            // dladdr knows r_map's first two as bionic does: Appdome's libloader.so (Clalit) asks it for
+            // each entry's l_ld and reads the ELF header at dli_fbase without checking the result.
+            struct DlInfo {
+                const char* dli_fname;
+                void* dli_fbase;
+                const char* dli_sname;
+                void* dli_saddr;
+            };
+            using Dladdr = int(WINAPK_GUEST_ABI*)(const void*, DlInfo*);
+            const auto dladdr = reinterpret_cast<Dladdr>(winapk::guest_libdl_resolve("dladdr"));
+            const std::pair<uint64_t, const char*> asks[] = {{m ? m->l_ld : 0, winapk::kAppProcessPath},
+                                                             {r->r_brk, winapk::kRuntimeLinkerPath}};
+            for (const auto& [addr, path] : asks) {
+                DlInfo d{};
+                const int ok = dladdr ? dladdr(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), &d) : 0;
+                const uint64_t want_base = path == winapk::kAppProcessPath ? base : r->r_ldbase;
+                if (!ok || !d.dli_fname || std::strcmp(d.dli_fname, path) != 0 ||
+                    reinterpret_cast<uint64_t>(d.dli_fbase) != want_base ||
+                    std::memcmp(d.dli_fbase, "\x7f" "ELF", 4) != 0) {
+                    fail("dladdr names the program and the linker", path);
+                }
+            }
         }
         // readlink and lstat of /proc/self/exe answer the program's path.
         using Readlink = int64_t(WINAPK_GUEST_ABI*)(const char*, char*, size_t);
