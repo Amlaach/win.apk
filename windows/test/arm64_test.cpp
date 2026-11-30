@@ -977,6 +977,24 @@ int main(int argc, char** argv) {
         return 2;
     }
     g_lib_dir = argv[1];
+    // An arm64 library's `uname` import binds (abi_override) to a form that reports the machine arm64
+    // code runs on, "aarch64", not the shim's "x86_64" (Win.apk is an x86_64 device): a device tells
+    // an arm64 process aarch64, and it matches AT_PLATFORM. release and version stay the shim's.
+    {
+        struct Uts {
+            char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65];
+        } uts{};
+        using Uname = int(WINAPK_GUEST_ABI*)(Uts*);
+        auto uname = reinterpret_cast<Uname>(winapk::arm64::abi_override("uname"));
+        check("uname is overridden for arm64 code", uname != nullptr);
+        if (uname) {
+            const int r = uname(&uts);
+            check("uname: arm64 machine is aarch64, sysname Linux",
+                  r == 0 && std::strcmp(uts.machine, "aarch64") == 0 && std::strcmp(uts.sysname, "Linux") == 0,
+                  uts.machine);
+        }
+    }
+
     winapk::LinkerConfig config;
     config.search_paths.push_back(std::filesystem::u8path(argv[1]));
     config.host = winapk::mini_bionic_resolve;
