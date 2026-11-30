@@ -23,10 +23,10 @@
 #
 # Runs on pull requests and by hand. A push to main only builds, so the compile
 # cache (ccache) it leaves is there for the next pull request's first run; it
-# runs no tests and packages nothing. Every night main runs everything a pull
-# request can (the tests, the smoke set, the package), so two pull requests that
-# pass alone and break together are caught the next morning; on Sunday night the
-# whole corpus too. Releases come only from windows-release.yml, run by hand,
+# runs no tests and packages nothing. Every night but Shabbat's, main runs
+# everything a pull request can (the tests, the smoke set, the package), so two
+# pull requests that pass alone and break together are caught the next morning;
+# on Thursday night the whole corpus too. Releases come only from windows-release.yml, run by hand,
 # and only from a commit a nightly or hand-started run of this workflow passed.
 #
 # Every pull request gets the run, whatever it touches: a change to the docs alone
@@ -65,10 +65,11 @@ on:
         type: boolean
         default: true
   schedule:
-    # main, every night (01:17 UTC, off the hour when GitHub's schedules crowd): the tests, the
-    # smoke set and the package. Sunday's (02:17 UTC) adds the full compatibility sweep.
-    - cron: '17 1 * * *'
-    - cron: '17 2 * * 0'
+    # main, every night but Shabbat's (01:17 UTC Sunday to Friday, off the hour when GitHub's
+    # schedules crowd; 03:17-04:17 in Israel): the tests, the smoke set and the package. Thursday
+    # night's extra run (Friday 02:17 UTC, before Shabbat) is the full compatibility sweep.
+    - cron: '17 1 * * 0-5'
+    - cron: '17 2 * * 5'
 
 permissions:
   contents: read
@@ -142,10 +143,10 @@ jobs:
           esac
           package=$build
           [[ "${{ github.event_name }}" == push ]] && package=false
-          # By hand, or Sunday night's run: a pull request gets the smoke set instead.
+          # By hand, or Thursday night's run: a pull request gets the smoke set instead.
           full_sweep=false
           [[ "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.full_sweep }}" == true ]] && full_sweep=true
-          [[ "${{ github.event_name }}" == schedule && "${{ github.event.schedule }}" == '17 2 * * 0' ]] && full_sweep=true
+          [[ "${{ github.event_name }}" == schedule && "${{ github.event.schedule }}" == '17 2 * * 5' ]] && full_sweep=true
           printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\n' \
             "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" | tee -a "$GITHUB_OUTPUT"
 
