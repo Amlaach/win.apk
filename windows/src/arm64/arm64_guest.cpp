@@ -10,6 +10,7 @@
 #include "winapk/guest_abi.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/protector_compat.h"
 
 #include "arm64_jit.h"
 
@@ -387,6 +388,17 @@ void fault(Cpu& c, uint32_t insn, const char* what) {
 }
 
 void svc(Cpu& c, uint32_t) {
+    // An app self-protection SDK that terminates the process from its own code (a raw exit_group /
+    // exit SVC inside its library, bypassing libc) is defused here: the app is running normally and
+    // only the protector's enforcement thread wants it dead, so that thread is parked and the process
+    // lives. A normal exit goes through libc (a host call), not this path. See protector_compat.h.
+    if ((c.x[8] == 93 || c.x[8] == 94) && is_protector_self_terminate(c.pc)) {
+        std::fprintf(stderr, "[win.apk] app self-protection called exit(%lld) from its own code; "
+                             "parking that thread, the app keeps running (protector_compat)\n",
+                     static_cast<long long>(c.x[0]));
+        std::fflush(stderr);
+        for (;;) SleepEx(INFINITE, TRUE);  // never returns into the protector
+    }
     uint64_t result;
     if (linux_syscall(c.x[8], c.x, &result)) {  // arm64_abi.cpp
         c.x[0] = result;

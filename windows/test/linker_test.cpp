@@ -22,6 +22,7 @@
 #include "winapk/guest_abi.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/protector_compat.h"
 #include "winapk/process_image.h"
 
 #include <cstdio>
@@ -454,6 +455,21 @@ int main(int argc, char** argv) {
           base_image && base_image->soname() == "libwinapk_link_base.so");
     check("the registry ignores host addresses",
           linker.image_containing(reinterpret_cast<void*>(&winapk::mini_bionic_resolve)) == nullptr);
+
+    // protector_compat (include/winapk/protector_compat.h): a raw exit/exit_group SVC from inside a
+    // known app self-protection library is the protector's own kill, which the SVC handler defuses.
+    namespace pc = winapk::protector_compat_detail;
+    check("libloader.so is a protector library", pc::is_protector_library("libloader.so"));
+    check("an ordinary library is not", !pc::is_protector_library("libwinapk_link_base.so") &&
+                                            !pc::is_protector_library("libc.so") && !pc::is_protector_library(""));
+    check("base_name takes the file of a path",
+          std::strcmp(pc::base_name("/data/app/~~x/pkg-y/lib/arm64/libloader.so"), "libloader.so") == 0 &&
+              std::strcmp(pc::base_name("C:\\x\\libloader.so"), "libloader.so") == 0 &&
+              std::strcmp(pc::base_name("libloader.so"), "libloader.so") == 0);
+    check("a PC in an ordinary loaded library is not a protector's exit",
+          !winapk::is_protector_self_terminate(reinterpret_cast<uint64_t>(from_base)));
+    check("a PC in no library is not a protector's exit",
+          !winapk::is_protector_self_terminate(reinterpret_cast<uint64_t>(&winapk::mini_bionic_resolve)));
     check("dlsym on root reaches libc through its system dependency",
           linker.lookup(root, "malloc", nullptr, &error) == winapk::mini_bionic_resolve("malloc"));
 
