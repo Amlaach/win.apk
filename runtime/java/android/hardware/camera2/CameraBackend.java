@@ -429,7 +429,7 @@ final class CameraBackend {
                 return;
             }
             if (held != null) return;
-            long h = CameraBridge.open(deviceIndexForId(cameraId));
+            long h = CameraBridge.openDevice(deviceIndexForId(cameraId));
             if (h == CameraBridge.NO_SESSION || !CameraBridge.configure(h, 1, 1, 15)
                     || !CameraBridge.start(h) || !CameraBridge.setTorch(h, true)) {
                 if (h != CameraBridge.NO_SESSION) CameraBridge.close(h);

@@ -641,10 +641,18 @@ camera or one that faces you. Every webcam is offered to apps both as the
 phone's back camera and as its front one, so an app that wants the rear
 camera finds one. An app sees the webcam's autofocus and light only when the
 webcam's driver offers them; otherwise it is a fixed-focus camera without a
-flash. **Cheque scanning** in the banks' apps (Hapoalim, Leumi, Mercantile)
-needs a webcam that autofocuses at short range and does 1280×720: the
-scanner rejects blurry pictures, and most fixed-focus webcams cannot focus
-on a cheque held close. Location comes from
+flash. When an app starts the camera in its window, Win.apk asks which camera
+to give it: **PC camera**, or **Picture file…**, a picture that is then the
+camera for that app, at the size and in the form the app asks for (a photo you
+took with your phone, upright as the phone saved it). The answer holds while
+the app keeps using the camera and for five seconds after; the next time it
+starts the camera it asks again. An app that only checks the camera (some do
+when they start) is not asked about. **Cheque scanning** in the banks' apps
+(Hapoalim, Leumi, Mercantile) needs a sharp picture of the cheque: a webcam
+that autofocuses at short range and does 1280×720, or a photo of the cheque
+taken with a phone and given as **Picture file…** (most fixed-focus webcams
+cannot focus on a cheque held close, and the scanner rejects blurry pictures).
+Location comes from
 Windows' location service; when Windows denies it, Win.apk opens the Windows
 location settings page once per run.
 

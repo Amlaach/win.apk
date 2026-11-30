@@ -179,6 +179,8 @@ public final class AospWindows {
     static synchronized void ensureServices() {
         if (sRegistered) return;
         sRegistered = true;
+        // The camera's orientation follows the rotation this Display reports.
+        com.macapk.loader.CameraBridge.setDisplayRotationSource(() -> displayInfo().rotation);
         Services.register(Context.DISPLAY_SERVICE, IDisplayManager.class, new DisplayService());
         Services.register(Context.WINDOW_SERVICE, IWindowManager.class, new WindowManagerService());
         Services.register(Context.INPUT_METHOD_SERVICE, com.android.internal.view.IInputMethodManager.class,

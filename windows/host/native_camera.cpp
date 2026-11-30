@@ -1712,6 +1712,72 @@ std::vector<uint8_t> encode_jpeg(const Picture& pic) {
     return out;
 }
 
+// The EXIF orientation's turn as WIC's flip-rotator does it (DirectXTK's
+// table): 1 upright, 3 upside down, 6 needs a quarter turn clockwise, 8 one
+// anticlockwise, the even ones and 5/7 mirrored too.
+WICBitmapTransformOptions exif_transform(UINT orientation) {
+    switch (orientation) {
+        case 2: return WICBitmapTransformFlipHorizontal;
+        case 3: return WICBitmapTransformRotate180;
+        case 4: return WICBitmapTransformFlipVertical;
+        case 5: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+        case 6: return WICBitmapTransformRotate90;
+        case 7: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+        case 8: return WICBitmapTransformRotate270;
+        default: return WICBitmapTransformRotate0;
+    }
+}
+
+// A frame's EXIF orientation (1 when it has none): a phone's photo is stored
+// as the sensor saw it and says how to turn it upright.
+UINT exif_orientation(IWICBitmapFrameDecode* frame) {
+    Com<IWICMetadataQueryReader> q;
+    if (FAILED(frame->GetMetadataQueryReader(&q))) return 1;
+    for (const wchar_t* name : {L"System.Photo.Orientation", L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        UINT o = 0;
+        if (SUCCEEDED(q->GetMetadataByName(name, &v)) && v.vt == VT_UI2) o = v.uiVal;
+        PropVariantClear(&v);
+        if (o >= 1 && o <= 8) return o;
+    }
+    return 1;
+}
+
+// A picture file (any format WIC decodes), upright (its EXIF orientation
+// applied), as BGRA. COM must be initialized on the calling thread.
+bool load_picture(const wchar_t* path, Picture* out) {
+    Com<IWICImagingFactory> wic;
+    Com<IWICBitmapDecoder> decoder;
+    Com<IWICBitmapFrameDecode> frame;
+    Com<IWICBitmapFlipRotator> upright;
+    Com<IWICFormatConverter> bgra;
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                              &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) {
+        return false;
+    }
+    IWICBitmapSource* src = frame.p;
+    const WICBitmapTransformOptions turn = exif_transform(exif_orientation(frame.p));
+    if (turn != WICBitmapTransformRotate0 && SUCCEEDED(wic->CreateBitmapFlipRotator(&upright)) &&
+        SUCCEEDED(upright->Initialize(frame.p, turn))) {
+        src = upright.p;
+    }
+    const bool ok = SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
+                    SUCCEEDED(bgra->Initialize(src, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr,
+                                               0, WICBitmapPaletteTypeCustom)) &&
+                    SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384;
+    if (!ok) return false;
+    out->width = static_cast<int>(w);
+    out->height = static_cast<int>(h);
+    out->px.assign(static_cast<size_t>(w) * h, 0);
+    if (FAILED(bgra->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(out->px.data())))) return false;
+    for (uint32_t& p : out->px) p |= 0xFF000000u;  // a JPEG has no alpha: transparency becomes the colour as is
+    return true;
+}
+
 // A picture file the user chooses (any format WIC decodes), as BGRA.
 bool choose_picture(HWND owner, Picture* out) {
     Com<IFileOpenDialog> dialog;
@@ -1728,27 +1794,9 @@ bool choose_picture(HWND owner, Picture* out) {
     Com<IShellItem> item;
     wchar_t* path = nullptr;
     if (FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return false;
-    Com<IWICImagingFactory> wic;
-    Com<IWICBitmapDecoder> decoder;
-    Com<IWICBitmapFrameDecode> frame;
-    Com<IWICFormatConverter> bgra;
-    UINT w = 0, h = 0;
-    const bool ok =
-        SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
-        SUCCEEDED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                 &decoder)) &&
-        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
-        SUCCEEDED(bgra->Initialize(frame.p, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0,
-                                   WICBitmapPaletteTypeCustom)) &&
-        SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384;
+    const bool ok = load_picture(path, out);
     CoTaskMemFree(path);
-    if (!ok) return false;
-    out->width = static_cast<int>(w);
-    out->height = static_cast<int>(h);
-    out->px.assign(static_cast<size_t>(w) * h, 0);
-    if (FAILED(bgra->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(out->px.data())))) return false;
-    for (uint32_t& p : out->px) p |= 0xFF000000u;  // a JPEG has no alpha: transparency becomes the colour as is
-    return true;
+    return ok;
 }
 
 void capture_command(CaptureUi& ui, int id) {
@@ -1998,6 +2046,246 @@ jboolean JNICALL Capture_capture(JNIEnv* env, jclass cls, jlong id) {
     return JNI_TRUE;
 }
 
+
+// ---- the question when an app opens a camera (CameraBridge.Pictures) ---------
+//
+// Which camera to give an app that opens one: the PC's, or a picture file the
+// user chooses, which CameraBridge then serves as that camera (a photo of a
+// cheque taken with a phone, for a scanner a fixed-focus webcam cannot
+// satisfy; or any picture, on a PC with no camera). A small window owned by
+// the app's window, which is disabled while it is up as under a modal dialog;
+// Esc and the close box are the first answer that is not a file.
+
+enum SourceText { kSrcTitle, kSrcBody, kSrcBodyNone, kSrcCamera, kSrcFile, kSrcWithout, kSrcBadFile };
+
+const wchar_t* source_text(int key) {
+    static const bool he = ui_hebrew();
+    static const wchar_t* const kEn[] = {
+        L"Camera",
+        (L"The app is opening the camera. Give it this PC's camera, or a picture file: a photo you took with "
+         L"your phone, of a cheque for example."),
+        (L"The app is opening the camera, and this PC has none. You can give it a picture file instead: a photo "
+         L"you took with your phone, of a cheque for example."),
+        L"PC camera",
+        L"Picture file…",
+        L"Continue without",
+        L"The picture could not be opened. Choose another file.",
+    };
+    static const wchar_t* const kHe[] = {
+        L"מצלמה",
+        (L"האפליקציה פותחת את המצלמה. אפשר לתת לה את המצלמה של המחשב, או קובץ תמונה: למשל צילום של צ'ק "
+         L"שצילמת בטלפון."),
+        (L"האפליקציה פותחת את המצלמה, ולמחשב הזה אין מצלמה. אפשר לתת לה במקום קובץ תמונה: למשל צילום של "
+         L"צ'ק שצילמת בטלפון."),
+        L"מצלמת המחשב",
+        L"קובץ תמונה…",
+        L"המשך בלי",
+        L"לא ניתן לפתוח את התמונה. אפשר לבחור קובץ אחר.",
+    };
+    return (he ? kHe : kEn)[key];
+}
+
+constexpr int kSrcBtnCamera = 201, kSrcBtnFile = 202;
+
+struct SourceUi {
+    HWND hwnd = nullptr;
+    HFONT font = nullptr;
+    int answer = 0;  // kSrcBtnCamera, kSrcBtnFile; 0 dismissed
+};
+
+LRESULT CALLBACK source_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* ui = reinterpret_cast<SourceUi*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            break;
+        }
+        case WM_COMMAND:
+            if (ui && HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == kSrcBtnCamera || LOWORD(wp) == kSrcBtnFile)) {
+                ui->answer = LOWORD(wp);
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_CTLCOLORSTATIC:
+            SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
+            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        case WM_CLOSE: DestroyWindow(hwnd); return 0;
+        case WM_DESTROY: PostQuitMessage(0); return 0;
+        default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// Runs the question over `owner` on the calling thread: kSrcBtnCamera,
+// kSrcBtnFile, or 0 for Esc / the close box.
+int run_source_question(HWND owner, bool webcam) {
+    static std::once_flag registered;
+    std::call_once(registered, [] {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = source_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+        wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+        wc.lpszClassName = L"WinApkCameraSource";
+        RegisterClassExW(&wc);
+    });
+    const bool rtl = ui_hebrew();
+    const int dpi = static_cast<int>(dpi_of(owner));
+    auto px = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    SourceUi ui;
+    ui.font = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+
+    const int cw = px(400), pad = px(20), bh = px(kBtnHeightDip), gap = px(kBtnGapDip);
+    // The body's height for that width.
+    const wchar_t* body = source_text(webcam ? kSrcBody : kSrcBodyNone);
+    HDC dc = GetDC(owner);
+    HGDIOBJ old = SelectObject(dc, ui.font);
+    RECT tr{0, 0, cw - 2 * pad, 0};
+    DrawTextW(dc, body, -1, &tr, DT_CALCRECT | DT_WORDBREAK | (rtl ? DT_RTLREADING : 0));
+    // The buttons: the default first in reading order.
+    const int first = webcam ? kSrcBtnCamera : kSrcBtnFile;
+    const int second = webcam ? kSrcBtnFile : kSrcBtnCamera;
+    const wchar_t* label_first = source_text(webcam ? kSrcCamera : kSrcFile);
+    const wchar_t* label_second = source_text(webcam ? kSrcFile : kSrcWithout);
+    SIZE s1{}, s2{};
+    GetTextExtentPoint32W(dc, label_first, static_cast<int>(wcslen(label_first)), &s1);
+    GetTextExtentPoint32W(dc, label_second, static_cast<int>(wcslen(label_second)), &s2);
+    SelectObject(dc, old);
+    ReleaseDC(owner, dc);
+    const int w1 = std::max(static_cast<int>(s1.cx) + 2 * px(kBtnPadDip), px(96));
+    const int w2 = std::max(static_cast<int>(s2.cx) + 2 * px(kBtnPadDip), px(96));
+    const int body_h = static_cast<int>(tr.bottom - tr.top);
+    const int ch = pad + body_h + pad + bh + pad;
+
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    const DWORD ex = WS_EX_DLGMODALFRAME | (rtl ? WS_EX_LAYOUTRTL : 0);
+    RECT r{0, 0, cw, ch};
+    AdjustWindowRectEx(&r, style, FALSE, ex);
+    const int ww = r.right - r.left, wh = r.bottom - r.top;
+    RECT owner_rect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (owner) GetWindowRect(owner, &owner_rect);
+    int x = (owner_rect.left + owner_rect.right - ww) / 2, y = (owner_rect.top + owner_rect.bottom - wh) / 2;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromRect(&owner_rect, MONITOR_DEFAULTTONEAREST), &mi)) {
+        x = std::clamp(x, static_cast<int>(mi.rcWork.left),
+                       std::max(static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right) - ww));
+        y = std::clamp(y, static_cast<int>(mi.rcWork.top),
+                       std::max(static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom) - wh));
+    }
+    ui.hwnd = CreateWindowExW(ex, L"WinApkCameraSource", source_text(kSrcTitle), style, x, y, ww, wh, owner, nullptr,
+                              GetModuleHandleW(nullptr), &ui);
+    if (!ui.hwnd) {
+        DeleteObject(ui.font);
+        return 0;
+    }
+    // In a mirrored (RTL) window x runs from the right edge, so the same
+    // coordinates put the default button at the reading start either way.
+    HWND text = CreateWindowExW(rtl ? WS_EX_RTLREADING : 0, L"STATIC", body, WS_CHILD | WS_VISIBLE | SS_LEFT, pad, pad, cw - 2 * pad, body_h,
+                                ui.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(text, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
+    const int by = pad + body_h + pad;
+    const int bx2 = cw - pad - w2, bx1 = bx2 - gap - w1;
+    HWND b1 = CreateWindowExW(0, L"BUTTON", label_first, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, bx1,
+                              by, w1, bh, ui.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(first)),
+                              GetModuleHandleW(nullptr), nullptr);
+    HWND b2 = CreateWindowExW(0, L"BUTTON", label_second, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, bx2,
+                              by, w2, bh, ui.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(second)),
+                              GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(b1, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
+    SendMessageW(b2, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(ui.hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(ui.hwnd);
+    SetFocus(b1);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            DestroyWindow(ui.hwnd);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            ui.answer = GetFocus() == b2 ? second : first;
+            DestroyWindow(ui.hwnd);
+            continue;
+        }
+        if (IsDialogMessageW(ui.hwnd, &msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    DeleteObject(ui.font);
+    return ui.answer;
+}
+
+// The question, then the file, on a thread of its own (a single-threaded
+// apartment, the file dialog's): a picture, or none for the camera.
+bool ask_for_picture(HWND owner, bool webcam, Picture* out) {
+    bool chosen = false;
+    std::thread t([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        for (;;) {
+            const int answer = run_source_question(owner, webcam);
+            if (answer != kSrcBtnFile) break;
+            if (choose_picture(owner, out)) {
+                chosen = true;
+                break;
+            }
+            // Cancelled, or a file WIC cannot read: back to the question.
+            if (!out->empty()) *out = Picture{};
+        }
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    t.join();
+    return chosen;
+}
+
+jintArray picture_to_java(JNIEnv* env, const Picture& pic, jintArray dims) {
+    if (pic.empty() || !dims || env->GetArrayLength(dims) < 2) return nullptr;
+    const jsize n = static_cast<jsize>(pic.px.size());
+    jintArray out = env->NewIntArray(n);
+    if (!out) return nullptr;
+    // BGRA bytes are 0xAARRGGBB as a little-endian int: Java's ARGB.
+    env->SetIntArrayRegion(out, 0, n, reinterpret_cast<const jint*>(pic.px.data()));
+    const jint wh[2] = {pic.width, pic.height};
+    env->SetIntArrayRegion(dims, 0, 2, wh);
+    return out;
+}
+
+jintArray JNICALL Cam_askPicture(JNIEnv* env, jclass, jboolean webcam, jintArray dims) {
+    const auto owner = static_cast<HWND>(window_handle());
+    if (!owner) return nullptr;  // headless: the camera, unasked
+    Picture pic;
+    const bool chosen = ask_for_picture(owner, webcam == JNI_TRUE, &pic);
+    std::fprintf(stderr, "[camera] which camera: %s\n",
+                 chosen ? ("a picture, " + std::to_string(pic.width) + "x" + std::to_string(pic.height)).c_str()
+                        : "the camera");
+    return chosen ? picture_to_java(env, pic, dims) : nullptr;
+}
+
+jintArray JNICALL Cam_loadPicture(JNIEnv* env, jclass, jstring path, jintArray dims) {
+    if (!path) return nullptr;
+    const jchar* chars = env->GetStringChars(path, nullptr);
+    if (!chars) return nullptr;
+    std::wstring w(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(env->GetStringLength(path)));
+    env->ReleaseStringChars(path, chars);
+    Picture pic;
+    bool ok = false;
+    std::thread t([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ok = load_picture(w.c_str(), &pic);
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    t.join();
+    return ok ? picture_to_java(env, pic, dims) : nullptr;
+}
+
 constexpr const char* kCaptureCls = "com.macapk.loader.CameraCaptureHandler";
 
 constexpr const char* kCls = "com.macapk.loader.CameraBridge";
@@ -2039,6 +2327,8 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeLatestTimestamp", "(J)J", Cam_latestTimestamp),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestRgba", "(JLjava/nio/ByteBuffer;[I)J", Cam_copyLatestRgba),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestArgb", "(J[I[I)J", Cam_copyLatestArgb),
+    WINAPK_HOST_NATIVE(kCls, "nativeAskPicture", "(Z[I)[I", Cam_askPicture),
+    WINAPK_HOST_NATIVE(kCls, "nativeLoadPicture", "(Ljava/lang/String;[I)[I", Cam_loadPicture),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeAvailable", "()Z", Capture_available),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeCapture", "(J)Z", Capture_capture),
 };

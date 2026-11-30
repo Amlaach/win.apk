@@ -169,12 +169,38 @@ public final class CameraBridge {
         return facing == FACING_FRONT ? (360 - degrees) % 360 : degrees;
     }
 
-    /** The default display's rotation as Display.getRotation reports it (the
-     *  same committed size and the same rule: a landscape display is
-     *  ROTATION_90), ROTATION_0 when there is none yet (a plain JVM). Read
-     *  from DisplayConfig rather than a Display, so it holds whichever
-     *  android.view classes are loaded (-Dwinapk.aosp.views=1). */
+    /** Where the rotation an app's Display reports comes from when the
+     *  android.view classes are AOSP's (-Dwinapk.aosp.views=1): their
+     *  Display reads DisplayInfo.rotation, which AospWindows fills and
+     *  registers here. Null with Win.apk's own Display. */
+    private static volatile java.util.function.IntSupplier sDisplayRotation;
+
+    /** Called by the views layer whose Display apps see (AospWindows): the
+     *  camera's orientation is then computed from the rotation that Display
+     *  reports, never from a rule of its own. They disagreed: AOSP's Display
+     *  said ROTATION_0 in a landscape window while this said ROTATION_90, so
+     *  a landscape scan screen (Scanovate's cheque scanner: its
+     *  orientation - rotation) turned its preview a quarter, sized its
+     *  SurfaceView for a portrait picture and showed a sideways strip of it. */
+    public static void setDisplayRotationSource(java.util.function.IntSupplier source) {
+        sDisplayRotation = source;
+    }
+
+    /** The default display's rotation as Display.getRotation reports it to the
+     *  app: the views layer's own answer when it registered one (above), else
+     *  Win.apk's Display's rule (the same committed size: a landscape display
+     *  is ROTATION_90), ROTATION_0 when there is no display yet (a plain JVM).
+     *  Read from DisplayConfig rather than a Display, so it holds whichever
+     *  android.view classes are loaded. */
     static int displayRotation() {
+        java.util.function.IntSupplier source = sDisplayRotation;
+        if (source != null) {
+            try {
+                return source.getAsInt() & 3;
+            } catch (Throwable t) {
+                // fall through to Win.apk's own rule
+            }
+        }
         try {
             return DisplayConfig.realWidthPx() > DisplayConfig.realHeightPx() ? 1 : 0;
         } catch (Throwable t) {
@@ -285,6 +311,7 @@ public final class CameraBridge {
 
     /** CONTROL_* bits of camera `index`. */
     public static int getControls(int index) {
+        if (Pictures.active() != null) return 0;  // a picture neither focuses nor lights
         return nat() ? nativeDeviceControls(index) : 0;
     }
 
@@ -312,6 +339,7 @@ public final class CameraBridge {
 
     /** FOCUS_HOLD or FOCUS_CONTINUOUS; applied while the session captures. */
     public static void setFocusMode(long session, int mode) {
+        session = Pictures.route(session);
         if (session > 0) nativeSetFocusMode(session, mode);
     }
 
@@ -319,42 +347,53 @@ public final class CameraBridge {
      *  it off the app's threads). AF_FOCUSED (the lens is then held),
      *  AF_NOT_FOCUSED, or AF_FAILED (no autofocus, not capturing, cancelled). */
     public static int autoFocus(long session, int timeoutMs) {
+        session = Pictures.route(session);
+        if (Virtual.IsPicture(session)) return AF_FOCUSED;  // a picture is always in focus
         return session > 0 ? nativeAutoFocus(session, timeoutMs) : AF_FAILED;
     }
 
     public static void cancelAutoFocus(long session) {
+        session = Pictures.route(session);
         if (session > 0) nativeCancelAutoFocus(session);
     }
 
     /** FOCUS_STATE_*: the camera's own focusing while it focuses by itself. */
     public static int focusState(long session) {
+        session = Pictures.route(session);
+        if (Virtual.IsPicture(session)) return FOCUS_STATE_FOCUSED;
         return session > 0 ? nativeFocusState(session) : FOCUS_STATE_UNKNOWN;
     }
 
     /** Turns the torch of a capturing session on or off; false when the
      *  camera has none or the driver refused. */
     public static boolean setTorch(long session, boolean on) {
+        session = Pictures.route(session);
         return session > 0 && nativeSetTorch(session, on);
     }
 
     /** Number of (resolution, frame-rate range) entries the device advertises. */
     public static int getFormatCount(int index) {
+        if (Pictures.active() != null) return Pictures.FORMATS.length;
         return nat() ? nativeFormatCount(index) : Virtual.FormatCount(index);
     }
 
     public static int getFormatWidth(int device, int format) {
+        if (Pictures.active() != null) return Pictures.formatWidth(format);
         return nat() ? nativeFormatWidth(device, format) : Virtual.FormatWidth(device, format);
     }
 
     public static int getFormatHeight(int device, int format) {
+        if (Pictures.active() != null) return Pictures.formatHeight(format);
         return nat() ? nativeFormatHeight(device, format) : Virtual.FormatHeight(device, format);
     }
 
     public static double getFormatMinFps(int device, int format) {
+        if (Pictures.active() != null) return 15;
         return nat() ? nativeFormatMinFps(device, format) : Virtual.FormatMinFps(device, format);
     }
 
     public static double getFormatMaxFps(int device, int format) {
+        if (Pictures.active() != null) return 30;
         return nat() ? nativeFormatMaxFps(device, format) : Virtual.FormatMaxFps(device, format);
     }
 
@@ -389,7 +428,17 @@ public final class CameraBridge {
      *         exist or access is denied. Never blocks indefinitely.
      */
     public static long open(int index) {
-        return nat() ? nativeOpen(index) : Virtual.Open(index);
+        long session = nat() ? nativeOpen(index) : Virtual.Open(index);
+        Pictures.opened(session);
+        return session;
+    }
+
+    /** An open that is never given a picture instead (Pictures): the torch,
+     *  which needs the webcam's own device. */
+    public static long openDevice(int index) {
+        long session = open(index);
+        Pictures.never(session);
+        return session;
     }
 
     /**
@@ -400,29 +449,36 @@ public final class CameraBridge {
      * {@link #getHeight} -- those are what the app will actually receive.
      */
     public static boolean configure(long session, int width, int height, int fps) {
+        session = Pictures.route(session);
         return session != NO_SESSION && (session < 0 ? Virtual.Configure(session, width, height, fps) : nativeConfigure(session, width, height, fps));
     }
 
     /** Negotiated width. Valid after configure(); this is the truth, not the request. */
     public static int getWidth(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.Width(session) : nativeWidth(session);
     }
 
     /** Negotiated height. */
     public static int getHeight(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.Height(session) : nativeHeight(session);
     }
 
     public static boolean start(long session) {
+        session = Pictures.atStart(session);
         return session != NO_SESSION && (session < 0 ? Virtual.Start(session) : nativeStart(session));
     }
 
     public static void stop(long session) {
+        session = Pictures.route(session);
         if (session < 0) Virtual.Stop(session); else if (session != NO_SESSION) nativeStop(session);
     }
 
     /** Tear down. Releases any held frame first, so it is safe to call anytime. */
     public static void close(long session) {
+        long stand = Pictures.closed(session);
+        if (stand != session) Virtual.Close(stand);
         if (session < 0) Virtual.Close(session); else if (session != NO_SESSION) nativeClose(session);
     }
 
@@ -433,6 +489,7 @@ public final class CameraBridge {
      * assuming a started session is producing frames.
      */
     public static long framesDelivered(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.FramesDelivered(session) : nativeFramesDelivered(session);
     }
 
@@ -446,11 +503,13 @@ public final class CameraBridge {
      *         Must be paired with {@link #release} in a finally block.
      */
     public static boolean acquire(long session) {
+        session = Pictures.route(session);
         return session != NO_SESSION && (session < 0 ? Virtual.Acquire(session) : nativeAcquire(session));
     }
 
     /** Release the acquired frame. All its plane buffers die here. */
     public static void release(long session) {
+        session = Pictures.route(session);
         if (session < 0) Virtual.Release(session); else if (session != NO_SESSION) nativeRelease(session);
     }
 
@@ -468,11 +527,13 @@ public final class CameraBridge {
      * <p>Valid only until {@link #release}. Null when no frame is held.
      */
     public static ByteBuffer planeBuffer(long session, int plane) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? null : session < 0 ? Virtual.PlaneBuffer(session, plane) : nativePlaneBuffer(session, plane);
     }
 
     /** Bytes between the starts of consecutive rows -- Plane.getRowStride(). */
     public static int rowStride(long session, int plane) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.RowStride(session, plane) : nativeRowStride(session, plane);
     }
 
@@ -481,6 +542,7 @@ public final class CameraBridge {
      * 1 for the Y plane and 2 for both chroma planes on this backend.
      */
     public static int pixelStride(long session, int plane) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.PixelStride(session, plane) : nativePixelStride(session, plane);
     }
 
@@ -490,11 +552,13 @@ public final class CameraBridge {
      * TIMESTAMP_SOURCE_UNKNOWN contract, so that is what should be reported.
      */
     public static long frameTimestamp(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.FrameTimestamp(session) : nativeFrameTimestamp(session);
     }
 
     /** Monotonically increasing counter of ACQUIRED frames (not delivered ones). */
     public static long frameNumber(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.FrameNumber(session) : nativeFrameNumber(session);
     }
 
@@ -515,6 +579,7 @@ public final class CameraBridge {
     /** PTS (ns) of the newest delivered frame, 0 when none has arrived.
      *  Advances with every delivery; cheap enough to poll. */
     public static long latestFrameTimestamp(long session) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.LatestTimestamp(session) : nativeLatestTimestamp(session);
     }
 
@@ -531,6 +596,7 @@ public final class CameraBridge {
      *         arrived or the buffer is too small
      */
     public static long copyLatestRgba(long session, ByteBuffer dst, int[] dims) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.CopyLatestRgba(session, dst, dims) : nativeCopyLatestRgba(session, dst, dims);
     }
 
@@ -539,6 +605,7 @@ public final class CameraBridge {
      * alpha always 0xFF). dst length is in pixels.
      */
     public static long copyLatestArgb(long session, int[] dst, int[] dims) {
+        session = Pictures.route(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.CopyLatestArgb(session, dst, dims) : nativeCopyLatestArgb(session, dst, dims);
     }
 
@@ -582,6 +649,8 @@ public final class CameraBridge {
 
         private static final class S {
             int w = 1280, h = 720;
+            Picture picture;                 // a picture session: its frames are this picture
+            int[] argb;                      // the picture fitted into w x h
             volatile long startNs;           // 0 = stopped
             boolean held;
             long lastIndex = -1, acquired, heldIndex;
@@ -609,15 +678,59 @@ public final class CameraBridge {
             SESSIONS.put(id, new S());
             return id;
         }
+        /** A session whose frames are `picture` (Pictures). */
+        static long OpenPicture(Picture picture) {
+            long id = NEXT.getAndDecrement();
+            S s = new S();
+            s.picture = picture;
+            s.w = Pictures.FORMATS[0][0];
+            s.h = Pictures.FORMATS[0][1];
+            SESSIONS.put(id, s);
+            return id;
+        }
+        /** A picture session at exactly w x h (it stands in for a session the
+         *  app set to that size). */
+        static void ConfigureExact(long session, int w, int h) {
+            S s = SESSIONS.get(session);
+            if (s == null || w <= 0 || h <= 0) return;
+            synchronized (s) { s.w = w; s.h = h; s.y = null; s.uv = null; s.argb = null; }
+        }
+        static boolean IsPicture(long session) {
+            if (session >= 0) return false;
+            S s = SESSIONS.get(session);
+            return s != null && s.picture != null;
+        }
         static boolean Configure(long session, int w, int h, int fps) {
             S s = SESSIONS.get(session);
             if (s == null) return false;
+            if (s.picture != null) {
+                // A picture is fitted to any size: exactly the one asked for (even, as NV12 needs).
+                ConfigureExact(session, Math.max(2, w & ~1), Math.max(2, h & ~1));
+                return true;
+            }
             long want = (long) Math.max(w, 1) * Math.max(h, 1);
             int[] best = FORMATS[0];
             for (int[] f : FORMATS)
                 if (Math.abs((long) f[0] * f[1] - want) < Math.abs((long) best[0] * best[1] - want)) best = f;
             synchronized (s) { s.w = best[0]; s.h = best[1]; s.y = null; s.uv = null; }
             return true;
+        }
+
+        /** The frame's pixels, made once per size: the grey of the camera
+         *  without a webcam, or the picture fitted. Under s's lock. */
+        private static void frame(S s) {
+            if (s.y != null) return;
+            s.y = java.nio.ByteBuffer.allocateDirect(s.w * s.h);
+            s.uv = java.nio.ByteBuffer.allocateDirect(s.w * (s.h / 2));
+            if (s.picture != null) {
+                s.argb = Pictures.fit(s.picture, s.w, s.h);
+                Pictures.toNv12(s.argb, s.w, s.h, s.y, s.uv);
+                return;
+            }
+            while (s.y.hasRemaining()) s.y.put(LUMA);
+            s.y.clear();
+            while (s.uv.hasRemaining()) s.uv.put((byte) 0x80);
+            s.uv.clear();
         }
         static int Width(long session) { S s = SESSIONS.get(session); return s == null ? 0 : s.w; }
         static int Height(long session) { S s = SESSIONS.get(session); return s == null ? 0 : s.h; }
@@ -644,14 +757,7 @@ public final class CameraBridge {
             synchronized (s) {
                 long i = index(s);
                 if (s.held || i < 0 || i <= s.lastIndex) return false;
-                if (s.y == null) {
-                    s.y = java.nio.ByteBuffer.allocateDirect(s.w * s.h);
-                    while (s.y.hasRemaining()) s.y.put(LUMA);
-                    s.y.clear();
-                    s.uv = java.nio.ByteBuffer.allocateDirect(s.w * (s.h / 2));
-                    while (s.uv.hasRemaining()) s.uv.put((byte) 0x80);
-                    s.uv.clear();
-                }
+                frame(s);
                 s.lastIndex = i; s.heldIndex = i; s.held = true; s.acquired++;
                 return true;
             }
@@ -689,10 +795,22 @@ public final class CameraBridge {
             if (s == null || dims == null || dims.length < 2) return 0;
             long ts = LatestTimestamp(session);
             if (ts == 0) return 0;
-            dims[0] = s.w; dims[1] = s.h;
-            int n = s.w * s.h;
+            int[] px;
+            synchronized (s) {
+                dims[0] = s.w; dims[1] = s.h;
+                frame(s);
+                px = s.argb;
+            }
+            int n = dims[0] * dims[1];
             if (dst == null || dst.capacity() < n * 4) return 0;
             java.nio.ByteBuffer d = dst.duplicate(); d.clear();
+            if (px != null) {
+                for (int i = 0; i < n; i++) {
+                    int c = px[i];
+                    d.put((byte) (c >> 16)); d.put((byte) (c >> 8)); d.put((byte) c); d.put((byte) 0xFF);
+                }
+                return ts;
+            }
             for (int i = 0; i < n; i++) { d.put(LUMA); d.put(LUMA); d.put(LUMA); d.put((byte) 0xFF); }
             return ts;
         }
@@ -701,11 +819,292 @@ public final class CameraBridge {
             if (s == null || dims == null || dims.length < 2) return 0;
             long ts = LatestTimestamp(session);
             if (ts == 0) return 0;
-            dims[0] = s.w; dims[1] = s.h;
-            int n = s.w * s.h;
+            int[] px;
+            synchronized (s) {
+                dims[0] = s.w; dims[1] = s.h;
+                frame(s);
+                px = s.argb;
+            }
+            int n = dims[0] * dims[1];
             if (dst == null || dst.length < n) return 0;
-            java.util.Arrays.fill(dst, 0, n, 0xFF000000 | (LUMA << 16) | (LUMA << 8) | LUMA);
+            if (px != null) System.arraycopy(px, 0, dst, 0, n);
+            else java.util.Arrays.fill(dst, 0, n, 0xFF000000 | (LUMA << 16) | (LUMA << 8) | LUMA);
             return ts;
+        }
+    }
+
+    // ---- A picture as the camera (Win.apk) ---------------------------------
+    //
+    // A PC's webcam is often a poor stand-in for a phone's back camera: a
+    // fixed-focus 640x480 webcam never gives a cheque scanner a picture sharp
+    // enough to read, and many PCs have no camera at all. So when an app opens a
+    // camera in a window, Win.apk asks which to give it: the PC's camera or a
+    // picture file (say, a photo of the cheque taken with a phone). A picture is
+    // then served as that camera: the sizes a phone's camera offers, and 30
+    // frames a second of the picture fitted into the size the app chose, down
+    // every path a webcam frame takes (YUV for an ImageReader or a preview
+    // callback, RGBA for a preview, a still).
+    //
+    // It is asked when a camera starts capturing, the moment an app shows it:
+    // an open alone is often a probe (an anti-fraud SDK opens every camera at
+    // the app's start to read its sizes). An app restarts its camera several
+    // times in a row (a screen that turns, a scanner that reopens it), so an
+    // answer holds while any camera of the app is open and for GRACE after the
+    // last one closes, and while it holds a picture answer the cameras offer a
+    // picture's sizes (an app that reopens then gets 1920x1080 even from a
+    // 640x480 webcam). A session already set to the webcam's size gets the
+    // picture at that size.
+    //
+    // WINAPK_CAMERA_PICTURE (or -Dwinapk.camera.picture): a picture file to use
+    // without asking (tests; a PC with no camera), or "off" never to ask.
+    // Nothing is asked without a window (a headless run gets the camera).
+
+    /** A picture as 0xAARRGGBB pixels, rows top first. */
+    public static final class Picture {
+        final int[] argb;
+        final int width, height;
+
+        public Picture(int[] argb, int width, int height) {
+            if (argb == null || width <= 0 || height <= 0 || argb.length < width * height) {
+                throw new IllegalArgumentException("bad picture " + width + "x" + height);
+            }
+            this.argb = argb;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    static final class Pictures {
+        private Pictures() {}
+
+        /** The sizes a picture is offered at: a phone back camera's usual
+         *  4:3 and 16:9 ones, largest first. */
+        static final int[][] FORMATS = {
+            {1920, 1080}, {1600, 1200}, {1280, 960}, {1280, 720}, {1024, 768}, {640, 480},
+        };
+        static final long GRACE_NS = 5_000_000_000L;
+
+        private static final Object LOCK = new Object();
+        private static volatile boolean sDecided;    // an answer holds (asked at a start)
+        private static volatile Picture sAnswer;     // its picture; null: the camera itself
+        private static volatile int sOpen;           // sessions open now
+        private static volatile long sUntilNs;       // once none is open, the answer holds until then
+        private static final java.util.Set<Long> SESSIONS =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private static final java.util.Set<Long> NEVER =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        /** A session started under a picture answer -> the picture session standing in for it. */
+        private static final java.util.Map<Long, Long> STAND_IN =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** Whether the answer still holds: a session is open, or the last closed less than GRACE ago. */
+        private static boolean holds() {
+            return sDecided && (sOpen > 0 || System.nanoTime() - sUntilNs < 0);
+        }
+
+        /** The picture the cameras are now (their sizes are a picture's), or null. */
+        static Picture active() {
+            Picture p = sAnswer;
+            return p != null && holds() ? p : null;
+        }
+
+        static int formatWidth(int f) { return f >= 0 && f < FORMATS.length ? FORMATS[f][0] : 0; }
+        static int formatHeight(int f) { return f >= 0 && f < FORMATS.length ? FORMATS[f][1] : 0; }
+
+        /** The session that answers for `session`: its picture stand-in, or itself. */
+        static long route(long session) {
+            Long stand = STAND_IN.get(session);
+            return stand != null ? stand : session;
+        }
+
+        static void opened(long session) {
+            if (session == NO_SESSION) return;
+            synchronized (LOCK) {
+                if (SESSIONS.add(session)) sOpen++;
+            }
+        }
+
+        static void never(long session) {
+            if (session != NO_SESSION) NEVER.add(session);
+        }
+
+        /** A session closes: returns its stand-in (to close too), or itself. */
+        static long closed(long session) {
+            Long stand = STAND_IN.remove(session);
+            NEVER.remove(session);
+            synchronized (LOCK) {
+                if (SESSIONS.remove(session) && --sOpen <= 0) {
+                    sOpen = 0;
+                    sUntilNs = System.nanoTime() + GRACE_NS;
+                }
+            }
+            return stand != null ? stand : session;
+        }
+
+        /**
+         * A session starts capturing: the moment an app shows the camera (an open
+         * alone is often a probe: Trusteer's opens every camera at the app's start to
+         * read its megapixels; Scanovate opens it to see that one opens). Asks when
+         * no answer holds; under a picture answer a picture session of the size this
+         * one was configured to stands in for it from here on (the webcam itself is
+         * never started). Returns the session to start.
+         */
+        static long atStart(long session) {
+            if (session == NO_SESSION || NEVER.contains(session)) return route(session);
+            Long stand = STAND_IN.get(session);
+            if (stand != null) return stand;
+            if (Virtual.IsPicture(session)) return session;
+            Picture p;
+            synchronized (LOCK) {
+                if (!holds()) {
+                    sAnswer = ask(session);
+                    sDecided = true;
+                    sUntilNs = System.nanoTime() + GRACE_NS;
+                }
+                p = sAnswer;
+            }
+            if (p == null) return session;
+            int w = session < 0 ? Virtual.Width(session) : nativeWidth(session);
+            int h = session < 0 ? Virtual.Height(session) : nativeHeight(session);
+            long pic = Virtual.OpenPicture(p);
+            Virtual.ConfigureExact(pic, w, h);
+            STAND_IN.put(session, pic);
+            System.err.println("[camera] a picture stands in for the camera, at the " + w + "x" + h + " it was set to");
+            return pic;
+        }
+
+        private static Picture ask(long session) {
+            String fixed = System.getenv("WINAPK_CAMERA_PICTURE");
+            if (fixed == null || fixed.isEmpty()) fixed = System.getProperty("winapk.camera.picture");
+            if (fixed != null && !fixed.isEmpty()) {
+                if (fixed.equalsIgnoreCase("off") || fixed.equals("0")) return null;
+                Picture p = load(fixed);
+                System.err.println("[camera] " + (p != null
+                        ? "picture " + p.width + "x" + p.height + " as the camera (WINAPK_CAMERA_PICTURE)"
+                        : "WINAPK_CAMERA_PICTURE: the picture could not be read, the camera is used"));
+                return p;
+            }
+            if (!isAvailable()) return null;
+            try {
+                int[] dims = new int[2];
+                int[] px = nativeAskPicture(nat(), dims);
+                if (px == null) return null;
+                Picture p = new Picture(px, dims[0], dims[1]);
+                System.err.println("[camera] picture " + p.width + "x" + p.height + " as the camera");
+                return p;
+            } catch (UnsatisfiedLinkError | IllegalArgumentException e) {
+                return null;
+            }
+        }
+
+        /** A picture file: Windows' decoders (WIC, EXIF orientation applied)
+         *  where the natives are bound, else the JDK's (a plain JVM's tests). */
+        static Picture load(String path) {
+            if (isAvailable()) {
+                try {
+                    int[] dims = new int[2];
+                    int[] px = nativeLoadPicture(path, dims);
+                    if (px != null) return new Picture(px, dims[0], dims[1]);
+                } catch (UnsatisfiedLinkError | IllegalArgumentException e) {
+                    // the JDK's decoders below
+                }
+            }
+            try {
+                Class<?> io = Class.forName("javax.imageio.ImageIO");
+                Object img = io.getMethod("read", java.io.File.class).invoke(null, new java.io.File(path));
+                if (img == null) return null;
+                int w = (Integer) img.getClass().getMethod("getWidth").invoke(img);
+                int h = (Integer) img.getClass().getMethod("getHeight").invoke(img);
+                int[] px = (int[]) img.getClass()
+                        .getMethod("getRGB", int.class, int.class, int.class, int.class, int[].class, int.class, int.class)
+                        .invoke(img, 0, 0, w, h, null, 0, w);
+                for (int i = 0; i < px.length; i++) px[i] |= 0xFF000000;
+                return new Picture(px, w, h);
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        /** The picture fitted whole into w x h, centred, black around it: area
+         *  averaging when it shrinks (a 12-megapixel photo into 1280x720 keeps
+         *  its fine print), bilinear when it grows. */
+        static int[] fit(Picture p, int w, int h) {
+            int[] out = new int[w * h];
+            java.util.Arrays.fill(out, 0xFF000000);
+            double scale = Math.min((double) w / p.width, (double) h / p.height);
+            int dw = Math.max(1, Math.min(w, (int) Math.round(p.width * scale)));
+            int dh = Math.max(1, Math.min(h, (int) Math.round(p.height * scale)));
+            int ox = (w - dw) / 2, oy = (h - dh) / 2;
+            double sx = (double) p.width / dw, sy = (double) p.height / dh;
+            for (int y = 0; y < dh; y++) {
+                for (int x = 0; x < dw; x++) {
+                    out[(oy + y) * w + ox + x] = sx > 1 || sy > 1
+                            ? box(p, x * sx, (x + 1) * sx, y * sy, (y + 1) * sy)
+                            : bilinear(p, (x + 0.5) * sx - 0.5, (y + 0.5) * sy - 0.5);
+                }
+            }
+            return out;
+        }
+
+        private static int box(Picture p, double x0, double x1, double y0, double y1) {
+            int ix0 = (int) x0, iy0 = (int) y0;
+            int ix1 = Math.min(p.width, Math.max(ix0 + 1, (int) Math.ceil(x1)));
+            int iy1 = Math.min(p.height, Math.max(iy0 + 1, (int) Math.ceil(y1)));
+            long r = 0, g = 0, b = 0;
+            int n = 0;
+            for (int y = iy0; y < iy1; y++) {
+                int row = y * p.width;
+                for (int x = ix0; x < ix1; x++) {
+                    int c = p.argb[row + x];
+                    r += (c >> 16) & 0xFF;
+                    g += (c >> 8) & 0xFF;
+                    b += c & 0xFF;
+                    n++;
+                }
+            }
+            return 0xFF000000 | (int) (r / n) << 16 | (int) (g / n) << 8 | (int) (b / n);
+        }
+
+        private static int bilinear(Picture p, double fx, double fy) {
+            fx = Math.max(0, Math.min(p.width - 1, fx));
+            fy = Math.max(0, Math.min(p.height - 1, fy));
+            int x0 = (int) fx, y0 = (int) fy;
+            int x1 = Math.min(p.width - 1, x0 + 1), y1 = Math.min(p.height - 1, y0 + 1);
+            double ax = fx - x0, ay = fy - y0;
+            int c00 = p.argb[y0 * p.width + x0], c10 = p.argb[y0 * p.width + x1];
+            int c01 = p.argb[y1 * p.width + x0], c11 = p.argb[y1 * p.width + x1];
+            int out = 0xFF000000;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                double top = ((c00 >> shift) & 0xFF) * (1 - ax) + ((c10 >> shift) & 0xFF) * ax;
+                double bot = ((c01 >> shift) & 0xFF) * (1 - ax) + ((c11 >> shift) & 0xFF) * ax;
+                out |= ((int) Math.round(top * (1 - ay) + bot * ay) & 0xFF) << shift;
+            }
+            return out;
+        }
+
+        /** ARGB to NV12 (BT.601, studio range, as a webcam's frames are): the
+         *  Y plane, then U and V interleaved, each the mean of a 2x2 block. */
+        static void toNv12(int[] argb, int w, int h, java.nio.ByteBuffer y, java.nio.ByteBuffer uv) {
+            for (int i = 0; i < w * h; i++) {
+                int c = argb[i];
+                int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+                y.put(i, (byte) (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16));
+            }
+            for (int cy = 0; cy < h / 2; cy++) {
+                for (int cx = 0; cx < w / 2; cx++) {
+                    int r = 0, g = 0, b = 0;
+                    for (int k = 0; k < 4; k++) {
+                        int c = argb[(cy * 2 + (k >> 1)) * w + cx * 2 + (k & 1)];
+                        r += (c >> 16) & 0xFF;
+                        g += (c >> 8) & 0xFF;
+                        b += c & 0xFF;
+                    }
+                    r >>= 2; g >>= 2; b >>= 2;
+                    int at = cy * w + cx * 2;
+                    uv.put(at, (byte) (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128));
+                    uv.put(at + 1, (byte) (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128));
+                }
+            }
         }
     }
 
@@ -752,4 +1151,11 @@ public final class CameraBridge {
     private static native long nativeLatestTimestamp(long session);
     private static native long nativeCopyLatestRgba(long session, ByteBuffer dst, int[] dims);
     private static native long nativeCopyLatestArgb(long session, int[] dst, int[] dims);
+
+    /** Asks, over the app's window, whether to give the app the PC's camera
+     *  (null) or a picture file (its pixels, dims set to its size). Null at
+     *  once without a window. `webcam`: whether the PC has a camera. */
+    private static native int[] nativeAskPicture(boolean webcam, int[] dims);
+    /** A picture file decoded (EXIF orientation applied), or null. */
+    private static native int[] nativeLoadPicture(String path, int[] dims);
 }

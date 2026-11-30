@@ -11,7 +11,7 @@
 - **A built-in Store.** Search Google Play's catalogue and install free apps from inside Win.apk.
 - **Install any app file.** `.apk`, `.apkm`, `.xapk` and `.apks`, by double-click or drag and drop. A copy from another developer warns before it replaces an installed app.
 - **ARM apps too.** Apps that ship only 64-bit ARM code are translated for your PC.
-- **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders.
+- **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders. A picture file can stand in for the camera: a phone's photo of a cheque, for a bank's scanner.
 - **Google services (experimental).** Google Play services and the Play Store, with a guided setup.
 - **App links open in the app.** A sign-in link from an e-mail that opened in the browser opens in its app from Settings > Links > Open a link.
 - English and Hebrew, light and dark.
