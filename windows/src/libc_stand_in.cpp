@@ -291,6 +291,24 @@ static void write_image(const char* android, const std::vector<uint8_t>& image) 
     std::filesystem::rename(tmp, file, ec);
 }
 
+void libc_stand_in_remove_files() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const std::vector<uint8_t> image = libc_stand_in_image();
+        for (const char* android : {kLibcLibraryPath, kLibcSystemPath}) {
+            const std::filesystem::path file(long_path(android_host_path(android)));
+            std::vector<uint8_t> have;
+            {
+                std::ifstream in(file, std::ios::binary);
+                if (!in) continue;
+                have.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            std::error_code ec;
+            if (have == image) std::filesystem::remove(file, ec);  // in use by a running app: stays, no harm
+        }
+    });
+}
+
 void libc_stand_in_load(GuestLinker* linker) {
     std::lock_guard<std::mutex> hold(g_load_lock);
     if (g_load_tried || !linker) return;

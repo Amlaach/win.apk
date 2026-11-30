@@ -191,6 +191,13 @@ int open_temp_with(const std::string& content, const std::string& proc_name = st
         const std::wstring file = final_path_of_handle(reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
         if (!file.empty()) {
             std::lock_guard<std::mutex> hold(g_proc_links_lock);
+            // A protector that polls /proc/self/maps for hours would grow this map by an entry per open: the
+            // files are delete-on-close, so an entry whose file is gone is dropped once there are many.
+            if (g_proc_links.size() >= 64) {
+                for (auto it = g_proc_links.begin(); it != g_proc_links.end();)
+                    it = GetFileAttributesW(it->first.c_str()) == INVALID_FILE_ATTRIBUTES ? g_proc_links.erase(it)
+                                                                                         : std::next(it);
+            }
             g_proc_links[file] = proc_name;
         }
     }
@@ -281,7 +288,11 @@ std::string proc_maps_text() {
     if (linker && art_stand_in_wanted(*linker)) art_stand_in_load(linker);
     // libc.so is in every app process's maps too, and Appdome looks for it there to hook its
     // network functions (libc_stand_in.h).
-    if (linker && libc_stand_in_wanted(*linker)) libc_stand_in_load(linker);
+    if (linker && libc_stand_in_wanted(*linker)) {
+        libc_stand_in_load(linker);
+    } else {
+        libc_stand_in_remove_files();
+    }
     std::string libs = linker ? linker->proc_maps() : std::string();
     std::vector<std::pair<uint64_t, std::string>> lines;
     for (size_t at = 0; at < libs.size();) {

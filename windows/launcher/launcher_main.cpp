@@ -265,6 +265,8 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Looking for the app that opens this link…", L"מחפש את האפליקציה שפותחת את הקישור…"},
         {L"Opening the link in {0}", L"פותח את הקישור ב-{0}"},
         {L"No app you installed opens this link.", L"אף אפליקציה שהתקנת לא פותחת את הקישור הזה."},
+        {L"The link's site could not be reached to check it (no connection, or it is blocked). Try again later.",
+         L"לא ניתן היה להגיע לאתר של הקישור כדי לבדוק אותו (אין חיבור, או שהוא חסום). כדאי לנסות שוב מאוחר יותר."},
         {L"Update apps in the background", L"עדכון אפליקציות ברקע"},
         {L"While Win.apk is open, even with only an app showing, Google services start for a few minutes every few "
          L"hours so the Play Store can update your apps, as a phone does. Only on mains power. Closing Win.apk stops "
@@ -1517,8 +1519,11 @@ std::vector<al::Link> declared_links(const App& app) {
     if (!fs::exists(applinks_file(app.name), ec)) {
         if (HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" hosts \"" +
                                          app_dir(app.name).wstring() + L"\"",
-                                     logs_dir() / L"applinks-hosts.log"))
-            wait_exit(p);
+                                     logs_dir() / L"applinks-hosts.log")) {
+            // Bounded as the check is: a runtime that hangs leaves this app without links, not the search stuck.
+            if (WaitForSingleObject(p, 30000) != WAIT_OBJECT_0) TerminateProcess(p, 1);
+            CloseHandle(p);
+        }
     }
     return al::parse_hosts_file(read_text(applinks_file(app.name)));
 }
@@ -1527,7 +1532,9 @@ fs::path outside_verdicts() { return data_dir() / L"cache" / L"applinks-outside"
 
 // Whether the app takes `url` (its filters, and its site vouches for it: AppLinks.outsideCheck). The
 // verdict is kept a week per domain, so after the first link of a site this is the runtime's start alone.
-bool app_takes_link(const App& app, const std::wstring& url) {
+// `unreachable`, when given, is set when the site could not be asked (no connection, a filter blocking it:
+// AppLinkCheck's 6), which is not a "no".
+bool app_takes_link(const App& app, const std::wstring& url, bool* unreachable = nullptr) {
     HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" check \"" + url + L"\" \"" +
                                  outside_verdicts().wstring() + L"\"",
                              logs_dir() / L"applinks-check.log");
@@ -1540,6 +1547,7 @@ bool app_takes_link(const App& app, const std::wstring& url) {
     DWORD code = 1;
     GetExitCodeProcess(p, &code);
     CloseHandle(p);
+    if (unreachable && code == 6) *unreachable = true;
     return code == 0;
 }
 
@@ -4884,7 +4892,8 @@ void bring_forward(const std::wstring& name) {
 
 struct LinkCheck {
     std::wstring url;
-    std::wstring app;  // the library name of the app that takes it; empty when none does
+    std::wstring app;          // the library name of the app that takes it; empty when none does
+    bool unreachable = false;  // an app's site could not be asked: "try again", not "no app"
 };
 
 // The clipboard's text, trimmed; empty when it holds none.
@@ -4903,12 +4912,13 @@ std::wstring clipboard_text() {
     return a == std::wstring::npos ? std::wstring() : out.substr(a, b - a + 1);
 }
 
-// A web link Win.apk can hand over: http or https with a host, no space, quote or control character (what a
-// browser copies is percent-encoded), not absurdly long.
+// A web link Win.apk can hand over: http or https with a host, no space, quote, backslash or control character
+// (what a browser copies is percent-encoded; a backslash before the closing quote of a command line's argument
+// would escape it), not absurdly long.
 bool handable_link(const std::wstring& url) {
     if (url.empty() || url.size() > 8192) return false;
     for (const wchar_t c : url)
-        if (c <= L' ' || c == L'"' || c == 0x7f) return false;
+        if (c <= L' ' || c == L'"' || c == L'\\' || c == 0x7f) return false;
     return !winapk::launcher::app_links::host_of(wide_to_utf8(url)).empty();
 }
 
@@ -4917,7 +4927,7 @@ DWORD WINAPI open_link_thread(void* param) {
     const std::string host = winapk::launcher::app_links::host_of(wide_to_utf8(c->url));
     for (const App& app : library()) {
         if (system_app(app.name) || !winapk::launcher::app_links::any_covers(host, declared_links(app))) continue;
-        if (app_takes_link(app, c->url)) {
+        if (app_takes_link(app, c->url, &c->unreachable)) {
             c->app = app.name;
             break;
         }
@@ -11464,6 +11474,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (app) {
                 info(fmt(L"Opening the link in {0}", {app->label}), kSuccess);
                 launch(*app, c->url);
+            } else if (c->unreachable) {
+                info(tr(L"The link's site could not be reached to check it (no connection, or it is blocked). Try "
+                        L"again later."),
+                     kError);
             } else {
                 // Why (the app declares the link and its site vouches for it) is the user guide's, "Links to apps".
                 info(tr(L"No app you installed opens this link."),
@@ -13910,7 +13924,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"wifi-connect") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
-        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0) run_url = argv[4];
+        // Only a link Settings' "Open a link" would hand over too (handable_link); anything else opens the app alone.
+        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0 && handable_link(argv[4])) run_url = argv[4];
         // The library's process, when there is one, opens it (forward_to_running says why).
         if (forward_to_running(run_url.empty() ? L'R' : L'V', {run_apk}, run_url)) {
             LocalFree(argv);

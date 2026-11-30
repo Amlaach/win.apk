@@ -55,4 +55,9 @@ bool libc_stand_in_wanted(const GuestLinker& linker);
 // read, which is where the protector looks for libc.
 void libc_stand_in_load(GuestLinker* linker);
 
+// For an app that does not want the stand-in: removes the files an earlier app's stand-in left at the Android
+// paths (they are shared by every app), so its readers of /system/lib64/libc.so find no file, as before. Only
+// a file that holds the stand-in's image is removed; one mapped by a running app stays. Once per process.
+void libc_stand_in_remove_files();
+
 }  // namespace winapk
