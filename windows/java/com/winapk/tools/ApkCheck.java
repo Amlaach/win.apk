@@ -34,9 +34,10 @@
 //   BINDS     the permissions the base manifest's <service android:permission> guard its services with,
 //             comma-separated: a BIND_ACCESSIBILITY_SERVICE, BIND_VPN_SERVICE... service is declared there,
 //             not in <uses-permission>
-// The launcher's install helper reads SIGNER and PAST to refuse an update signed by another key (as
-// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and PERMISSIONS and BINDS to decide whether a
-// third-party store's install asks first (launcher/third_party_stores.h).
+// The launcher reads SIGNER and PAST to refuse an app's install of an update signed by another key (as
+// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and to ask before a file the user opened
+// replaces an app (launcher/update_signer.h).
+// PERMISSIONS and BINDS decide whether a third-party store's install asks first (launcher/third_party_stores.h).
 // The launcher refuses a file whose native code has no x86_64 build, or whose
 // minSdkVersion is above SDK: neither would run. CI's "Google's pinned apps"
 // step reads the same lines for the versions launcher/google_apps.h pins.

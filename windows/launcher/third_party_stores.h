@@ -13,8 +13,8 @@
 //     what the user tapped, with the install window's progress and its end (Open, Done). It still asks
 //     (quiet_install below) for an app that asks for a permission a phone guards behind its own Settings switch
 //     or that reads messages and calls, and when installs follow each other faster than a person taps.
-//   - An update signed by another key than the installed app's is refused for every installer
-//     (signer_continues), as PackageManagerService refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+//   - An update signed by another key than the installed app's warns as for every installer (update_signer.h),
+//     and is never installed without that question.
 //   - The apps it installs report it as their installer (getInstallSourceInfo), as on a phone, even while
 //     Settings > Apps > "Report Google Play as the installer" is on: WINAPK_SELF_REPORTING_INSTALLERS.
 //
@@ -26,6 +26,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "update_signer.h"  // split_list
 
 namespace winapk::launcher {
 
@@ -59,42 +61,10 @@ inline std::string self_reporting_installers() {
     return out;
 }
 
-// The comma-separated list `csv` (ApkCheck's SIGNER, PAST and PERMISSIONS lines), without empty items.
-inline std::vector<std::string> split_list(const std::string& csv) {
-    std::vector<std::string> out;
-    size_t at = 0;
-    while (at <= csv.size()) {
-        size_t end = csv.find(',', at);
-        if (end == std::string::npos) end = csv.size();
-        if (end > at) out.push_back(csv.substr(at, end - at));
-        at = end + 1;
-    }
-    return out;
-}
-
 // Whether `signers` (ApkCheck's SIGNER) holds `want`.
 inline bool signed_by(const std::string& signers, const std::string& want) {
     const std::vector<std::string> s = split_list(signers);
     return !want.empty() && std::find(s.begin(), s.end(), want) != s.end();
-}
-
-// Whether an update keeps its signer (PackageManagerService, ReconcilePackageUtils): the new APK is signed by a
-// signer of the installed one or by one it rotated away from, or the new APK's lineage names the installed
-// signer (a key rotation the update ships). Unknown on either side (no signer read) is not a refusal: only what
-// is proven is refused, as PackageInstallerBackend.checkUpdate does.
-inline bool signer_continues(const std::string& installed, const std::string& installed_past,
-                             const std::string& incoming, const std::string& incoming_past) {
-    const std::vector<std::string> have = split_list(installed), have_past = split_list(installed_past),
-                                   now = split_list(incoming), now_past = split_list(incoming_past);
-    if (have.empty() || now.empty()) return true;
-    auto in = [](const std::vector<std::string>& v, const std::string& x) {
-        return std::find(v.begin(), v.end(), x) != v.end();
-    };
-    for (const std::string& s : now)
-        if (in(have, s) || in(have_past, s)) return true;
-    for (const std::string& s : have)
-        if (in(now_past, s)) return true;
-    return false;
 }
 
 // The permissions a phone does not grant at install with the app's other ones: those behind a Settings switch

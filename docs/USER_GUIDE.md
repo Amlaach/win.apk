@@ -119,7 +119,13 @@ To update an app, open or drop a newer file of it: there is no separate
 update button. A file older than the installed version asks first (**Replace
 ... with an older version?**; Enter is **Cancel**), since what the app saved
 with the newer version may not work with the older one; **Cancel** keeps the
-installed version. An app open in a window has to be closed first; what runs of
+installed version. A file signed by another developer than the installed
+app asks too (**Replace ... with a copy from another developer?**; Enter is
+**Cancel**): it would get the app's data, sign-ins included, and a phone does
+not install it over the app. So does a file whose signature does not verify.
+An app that asks to install such an update (a store, an app's own updater)
+gets the same warning, naming the app that asks; an older version it asks
+for is refused. An app open in a window has to be closed first; what runs of
 it with no window (started in the background for another app, with Google
 services on, and Google's own apps) is stopped for the update, as Android
 stops an app it updates.

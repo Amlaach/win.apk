@@ -124,6 +124,7 @@
 #include "settings.h"
 #include "store_app.h"
 #include "third_party_stores.h"
+#include "update_signer.h"
 #include "updates.h"
 #include "../host/window_fit.h"
 #include "../host/wifi_guard.h"
@@ -388,6 +389,17 @@ const wchar_t* tr(const wchar_t* en) {
          L"הישנה."},
         {L"Replace", L"החלפה"},
         {L"{0} was not replaced: the installed version is newer.", L"{0} לא הוחלפה: הגרסה המותקנת חדשה יותר."},
+        {L"Replace {0} with a copy from another developer?", L"להחליף את {0} בעותק של מפתח אחר?"},
+        {L"This file is signed by another developer than the installed {0}. It would get the app's data, sign-ins "
+         L"included. A phone does not install it over the app. Replace only if you trust where the file came from.",
+         L"הקובץ הזה חתום על ידי מפתח אחר מזה של {0} המותקנת. הוא יקבל את הנתונים של האפליקציה, כולל ההתחברויות. "
+         L"טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
+        {L"This file's signature does not verify, so who made it is not known. It would get the data of the "
+         L"installed {0}, sign-ins included. A phone does not install it. Replace only if you trust where the file "
+         L"came from.",
+         L"החתימה של הקובץ הזה לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים של {0} המותקנת, כולל "
+         L"ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
+        {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
         {L"The library was cleared, except {0} apps: {1}. Close them, then try again.",
@@ -467,14 +479,23 @@ const wchar_t* tr(const wchar_t* en) {
         {L"{0} asks to install it. It asks for: {1}.", L"{0} מבקשת להתקין אותה. היא מבקשת: {1}."},
         {L"{0} asks to install another app right after the last one.",
          L"{0} מבקשת להתקין אפליקציה נוספת מיד אחרי הקודמת."},
-        {L"Not installed: it is signed by another developer than the installed {0}.",
-         L"לא הותקנה: היא חתומה על ידי מפתח אחר מזה של {0} המותקנת."},
-        {L"Not installed: it is an older version than the installed {0}.",
-         L"לא הותקנה: זו גרסה ישנה יותר מ-{0} המותקנת."},
-        {L"Not installed: its signature does not verify, so it cannot replace the installed {0}.",
-         L"לא הותקנה: החתימה שלה לא מאומתת, ולכן היא לא יכולה להחליף את {0} המותקנת."},
         {L"{0} asks to install it. Who signed it could not be checked.",
          L"{0} מבקשת להתקין אותה. לא ניתן לבדוק מי חתם עליה."},
+        // The install helper (helper_main): an app asks to replace another with another developer's copy
+        {L"{0} asks to replace it with a copy signed by another developer than the installed {1}. It would get the "
+         L"app's data, sign-ins included. A phone does not install it over the app. Replace only if you trust where "
+         L"the copy came from.",
+         L"{0} מבקשת להחליף אותה בעותק שחתום על ידי מפתח אחר מזה של {1} המותקנת. הוא יקבל את הנתונים של "
+         L"האפליקציה, כולל ההתחברויות. טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם העותק הגיע ממקור "
+         L"שסומכים עליו."},
+        {L"{0} asks to replace it with a file whose signature does not verify, so who made it is not known. It would "
+         L"get the data of the installed {1}, sign-ins included. A phone does not install it. Replace only if you "
+         L"trust where the file came from.",
+         L"{0} מבקשת להחליף אותה בקובץ שהחתימה שלו לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים "
+         L"של {1} המותקנת, כולל ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים "
+         L"עליו."},
+        {L"Not installed: it is an older version than the installed {0}.",
+         L"לא הותקנה: זו גרסה ישנה יותר מ-{0} המותקנת."},
         {L"Getting the Store…", L"מוריד את החנות…"},
         {L"Downloading the Store… {0}%", L"מוריד את החנות… {0}%"},
         {L"Installing the Store…", L"מתקין את החנות…"},
@@ -6020,12 +6041,10 @@ std::wstring gms_arg(const std::wstring& a) {
 }
 
 // What winapk-runtime --verify-apk says about an APK or a bundle (ApkCheck: PACKAGE, VERIFIED, SIGNER, PAST,
-// PERMISSIONS, VERSIONCODE...), by key; empty when the runtime could not be run. Starts a JVM: off the window's
+// VERSIONCODE...), by key; empty when the runtime could not be run. Starts a JVM: off the window's
 // thread where it can be, and never per paint.
-std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path& log) {
+std::map<std::string, std::string> facts_of(const std::wstring& text) {
     std::map<std::string, std::string> out;
-    std::wstring text;
-    run_runtime_captured(L"--verify-apk " + gms_arg(apk.wstring()), &text, log);
     for (size_t at = 0; at < text.size();) {
         size_t end = text.find(L'\n', at);
         if (end == std::wstring::npos) end = text.size();
@@ -6036,6 +6055,12 @@ std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path
         if (tab != std::wstring::npos) out[wide_to_utf8(line.substr(0, tab))] = wide_to_utf8(line.substr(tab + 1));
     }
     return out;
+}
+
+std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path& log) {
+    std::wstring text;
+    run_runtime_captured(L"--verify-apk " + gms_arg(apk.wstring()), &text, log);
+    return facts_of(text);
 }
 
 // Whether `apk` is the third-party store `s` as its developer signed it: its package, a signature that verifies,
@@ -6060,6 +6085,11 @@ struct InstallProbe {
     fs::path file;
     std::vector<SplitFile> splits;  // a batch's other APKs of the same app (install_sets_thread)
     winapk::launcher::FileIdentity id;
+    // The installed APK of each package when the read starts (the thread does not touch g_apps), and the signers
+    // --verify-apk names: the file's, and the installed app's of its package (empty when not installed or unread).
+    std::vector<std::pair<std::wstring, fs::path>> installed;
+    std::string signer, past, installed_signer, installed_past;
+    bool verified = false;  // the file's signature verifies (ApkCheck's VERIFIED)
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -6077,6 +6107,21 @@ DWORD WINAPI install_probe_thread(void* param) {
     // answer with no package installs the file as before (its install then says what is wrong with it).
     run_runtime_captured(L"--verify-apk " + gms_arg(p->file.wstring()), &out, logs_dir() / L"install-check.log");
     p->id = winapk::launcher::parse_file_identity(out);
+    const std::map<std::string, std::string> facts = facts_of(out);
+    auto get = [](const std::map<std::string, std::string>& f, const char* k) {
+        const auto it = f.find(k);
+        return it == f.end() ? std::string() : it->second;
+    };
+    p->signer = get(facts, "SIGNER");
+    p->past = get(facts, "PAST");
+    p->verified = get(facts, "VERIFIED") == "1";
+    for (const auto& [pkg, apk] : p->installed) {
+        if (p->id.package.empty() || pkg != p->id.package) continue;
+        const auto have = apk_facts(apk, logs_dir() / L"install-check.log");
+        p->installed_signer = get(have, "SIGNER");
+        p->installed_past = get(have, "PAST");
+        break;
+    }
     if (!PostMessageW(g_main, kInstallProbed, 0, reinterpret_cast<LPARAM>(p))) delete p;
     return 0;
 }
@@ -6085,6 +6130,10 @@ void probe_next() {
     if (g_probe_running || g_probe_queue.empty()) return;
     InstallProbe* p = g_probe_queue.front().release();
     g_probe_queue.pop_front();
+    for (const App& a : g_apps) {
+        const std::vector<std::string> lines = package_of(a.name);
+        if (!lines.empty() && !lines[0].empty()) p->installed.emplace_back(utf8_to_wide(lines[0]), a.apk);
+    }
     if (HANDLE t = CreateThread(nullptr, 0, install_probe_thread, p, 0, nullptr)) {
         CloseHandle(t);
         g_probe_running = true;
@@ -6125,6 +6174,25 @@ bool confirm_downgrade(const App& app, const winapk::launcher::FileIdentity& fil
     return run_dialog(p, owner()) == IDOK;
 }
 
+// The user chooses; Cancel is the answer on Enter.
+bool confirm_other_signer(const App& app, bool unsigned_file) {
+    Prompt p;
+    p.caption = L"Win.apk";
+    p.question = fmt(L"Replace {0} with a copy from another developer?", {app.label});
+    p.note = unsigned_file
+                 ? fmt(L"This file's signature does not verify, so who made it is not known. It would get the data of "
+                       L"the installed {0}, sign-ins included. A phone does not install it. Replace only if you trust "
+                       L"where the file came from.",
+                       {app.label})
+                 : fmt(L"This file is signed by another developer than the installed {0}. It would get the app's data, "
+                       L"sign-ins included. A phone does not install it over the app. Replace only if you trust where "
+                       L"the file came from.",
+                       {app.label});
+    p.buttons = {{IDOK, tr(L"Replace")}, {IDCANCEL, tr(L"Cancel")}};
+    p.default_id = IDCANCEL;
+    return run_dialog(p, owner()) == IDOK;
+}
+
 void install_probed(InstallProbe& p) {
     using winapk::launcher::Placement;
     std::vector<winapk::launcher::LibraryApp> library;
@@ -6141,6 +6209,19 @@ void install_probed(InstallProbe& p) {
     }
     const winapk::launcher::PlaceResult r = winapk::launcher::place_install(install_name(p.file), p.id, library,
                                                                             pending_names());
+    // A file from another developer over an installed app: a phone refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+    // The user opened this file, so here the user decides, warned that it gets the app's data; an app asking to
+    // install it never gets that choice (helper_main). A file whose signature does not verify is asked about too:
+    // with no signer read it would pass as any app's. An installed copy that cannot be read is not asked about.
+    if (r.how == Placement::kUpdate || r.how == Placement::kDowngrade) {
+        const App* app = find_app(r.name);
+        const bool other = !p.verified ||
+                           !winapk::launcher::signer_continues(p.installed_signer, p.installed_past, p.signer, p.past);
+        if (app && other && !confirm_other_signer(*app, !p.verified)) {
+            info(fmt(L"{0} was not replaced: the file is from another developer.", {app->label}), kInfo);
+            return;
+        }
+    }
     if (r.how == Placement::kDowngrade) {
         const App* app = find_app(r.name);
         if (app && !confirm_downgrade(*app, p.id)) {
@@ -12089,7 +12170,7 @@ struct StagedApk {
 
 bool stage_apk(const fs::path& source, StagedApk* out) {
     std::error_code ec;
-    const fs::path dir = data_dir() / L"stores" / L"staging";
+    const fs::path dir = data_dir() / L"staging";
     fs::create_directories(dir, ec);
     GUID g{};
     if (FAILED(CoCreateGuid(&g))) return false;
@@ -12205,33 +12286,20 @@ int helper_main(int argc, wchar_t** argv) {
     const App* existing = find_package(apps, pkg);
     const bool update = existing != nullptr;
     const std::wstring wpkg = utf8_to_wide(pkg);
-    // An update keeps its signer and does not go back a version, whoever installs it, as PackageManagerService
-    // refuses (INSTALL_FAILED_UPDATE_INCOMPATIBLE, INSTALL_FAILED_VERSION_DOWNGRADE). Decided here, where the asking
-    // app cannot reach, not only in its own process (PackageInstallerBackend.checkUpdate). An update whose own
-    // signature does not verify is refused (PackageManagerService: INSTALL_PARSE_FAILED_NO_CERTIFICATES): with
-    // no signer read it could otherwise claim any installed app. An installed copy that cannot be read is not
-    // refused, but nothing is installed over it without the user's answer (`known`).
+    // An update signed by another developer than the installed app, or whose signature does not verify (so it could
+    // claim any app): a phone refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE, INSTALL_PARSE_FAILED_NO_CERTIFICATES).
+    // Here the user is warned and decides, every installer included, Enter cancelling; decided here, where the
+    // asking app cannot reach, not only in its own process (PackageInstallerBackend.checkUpdate). An installed
+    // copy whose signer cannot be read is not warned about. An update older than the installed version is refused,
+    // as PackageManagerService refuses it (INSTALL_FAILED_VERSION_DOWNGRADE).
     const bool verified = fact(facts, "VERIFIED") == "1";
-    bool known = verified;
+    bool other_signer = false;
+    bool known = verified;  // who signed it and the installed copy are both known (a store's quiet install)
     if (update) {
-        if (!verified) {
-            helper_notice(existing, tr(L"App not installed."),
-                          fmt(L"Not installed: its signature does not verify, so it cannot replace the installed {0}.",
-                              {existing->label}));
-            return helper_fail(5, "update-incompatible",
-                               "INSTALL_PARSE_FAILED_NO_CERTIFICATES: the update of " + pkg + " is not signed");
-        }
         const std::map<std::string, std::string> have = apk_facts(existing->apk, helper_log);
-        known = !fact(have, "SIGNER").empty();
-        if (!winapk::launcher::signer_continues(fact(have, "SIGNER"), fact(have, "PAST"), fact(facts, "SIGNER"),
-                                                fact(facts, "PAST"))) {
-            helper_notice(existing, tr(L"App not installed."),
-                          fmt(L"Not installed: it is signed by another developer than the installed {0}.",
-                              {existing->label}));
-            return helper_fail(5, "update-incompatible",
-                               "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package " + pkg +
-                                   " signatures do not match the installed version");
-        }
+        known = verified && !fact(have, "SIGNER").empty();
+        other_signer = !verified || !winapk::launcher::signer_continues(fact(have, "SIGNER"), fact(have, "PAST"),
+                                                                         fact(facts, "SIGNER"), fact(facts, "PAST"));
         const long long now_code = std::atoll(fact(facts, "VERSIONCODE").c_str());
         const long long have_code = std::atoll(fact(have, "VERSIONCODE").c_str());
         if (now_code > 0 && have_code > 0 && now_code < have_code) {
@@ -12254,8 +12322,10 @@ int helper_main(int argc, wchar_t** argv) {
         HANDLE gate = CreateMutexW(nullptr, FALSE, (L"Local\\WinApk.StoreQuietInstall." + std::wstring(store->id)).c_str());
         if (gate) WaitForSingleObject(gate, 60'000);
         quiet = winapk::launcher::quiet_install(last_quiet_install(*store), now_ms(), asks);
-        // A file whose signer is not known (its own, or the installed copy's) is never installed unasked.
-        if (!known && quiet == winapk::launcher::QuietInstall::kYes) quiet = winapk::launcher::QuietInstall::kAskUnsigned;
+        // A file whose signer is not known (its own, or the installed copy's) is never installed unasked, nor
+        // another developer's copy (the warning below asks).
+        if ((!known || other_signer) && quiet == winapk::launcher::QuietInstall::kYes)
+            quiet = winapk::launcher::QuietInstall::kAskUnsigned;
         if (quiet == winapk::launcher::QuietInstall::kYes) note_quiet_install(*store);
         if (gate) {
             ReleaseMutex(gate);
@@ -12294,8 +12364,27 @@ int helper_main(int argc, wchar_t** argv) {
         why = fmt(L"{0} asks to install it. Who signed it could not be checked.", {asker});
     }
     const bool quietly = store && quiet == winapk::launcher::QuietInstall::kYes;
+    if (other_signer) {
+        const std::wstring note =
+            verified ? fmt(L"{0} asks to replace it with a copy signed by another developer than the installed {1}. "
+                           L"It would get the app's data, sign-ins included. A phone does not install it over the "
+                           L"app. Replace only if you trust where the copy came from.",
+                           {asker, existing->label})
+                     : fmt(L"{0} asks to replace it with a file whose signature does not verify, so who made it is "
+                           L"not known. It would get the data of the installed {1}, sign-ins included. A phone does "
+                           L"not install it. Replace only if you trust where the file came from.",
+                           {asker, existing->label});
+        if (!helper_consent(existing, fmt(L"Replace {0} with a copy from another developer?", {existing->label}),
+                            note, tr(L"Replace")))
+            return helper_fail(5, "update-incompatible",
+                               verified ? "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package " + pkg +
+                                              " signatures do not match the installed version; the user declined"
+                                        : "INSTALL_PARSE_FAILED_NO_CERTIFICATES: the update of " + pkg +
+                                              " is not signed; the user declined");
+    }
+    // The warning above was the question: it is not asked twice.
     const bool agreed =
-        system_store || quietly ||
+        system_store || quietly || other_signer ||
         (update ? helper_consent(existing, tr(L"Do you want to update this app?"), why, tr(L"Update"))
                 : helper_consent(nullptr, tr(L"Do you want to install this app?"), why, tr(L"Install"), wpkg));
     if (!agreed) return helper_fail(3, "consent", "declined");

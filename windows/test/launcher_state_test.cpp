@@ -51,6 +51,7 @@
 #include "../launcher/settings.h"
 #include "../launcher/store_app.h"
 #include "../launcher/third_party_stores.h"
+#include "../launcher/update_signer.h"
 #include "../launcher/updates.h"
 
 namespace {
@@ -1055,6 +1056,20 @@ void test_library_files() {
 
 }  // namespace
 
+// update_signer.h: whether an update keeps its signer (PackageManagerService's rule).
+void test_update_signer() {
+    std::printf("an update's signer\n");
+    using namespace winapk::launcher;
+    check("split_list drops empty items", split_list(",aa,,bb,") == std::vector<std::string>{"aa", "bb"});
+    check("same signer: an update", signer_continues("aa", "", "aa", ""));
+    check("another signer: refused", !signer_continues("aa", "", "bb", ""));
+    check("one of several signers: an update", signer_continues("aa,bb", "", "bb", ""));
+    check("a key the new APK rotated from the installed one: an update", signer_continues("aa", "", "bb", "aa,bb"));
+    check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
+    check("unknown on either side is left to the caller",
+          signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+}
+
 // third_party_stores.h: which store an app is, an update's signer, and when a store's install asks first.
 void test_third_party_stores() {
     std::printf("third-party stores\n");
@@ -1074,13 +1089,6 @@ void test_third_party_stores() {
     check("the self-reporting list names every store", self_reporting_installers() == "com.ayala.ogenplay");
     check("signed_by: one of several signers", signed_by("aa,bb", "bb") && !signed_by("aa,bb", "cc"));
     check("signed_by: none read is not signed", !signed_by("", "aa") && !signed_by("aa", ""));
-
-    // An update's signer (PackageManagerService's rule).
-    check("same signer: an update", signer_continues("aa", "", "aa", ""));
-    check("another signer: refused", !signer_continues("aa", "", "bb", ""));
-    check("a key the new APK rotated from the installed one: an update", signer_continues("aa", "", "bb", "aa,bb"));
-    check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
-    check("unknown on either side is not refused", signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
 
     // When a store's install asks.
     const std::string plain = "android.permission.INTERNET,android.permission.CAMERA";
@@ -1295,6 +1303,7 @@ int main() {
     test_debug_threads();
     test_library_files();
     test_maintenance();
+    test_update_signer();
     test_third_party_stores();
     std::printf("%d failed\n", g_failures);
     return g_failures ? 1 : 0;
