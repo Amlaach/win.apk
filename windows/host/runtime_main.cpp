@@ -1755,6 +1755,42 @@ int display_density_dpi() {
 
 fs::path host_url_inbox(const fs::path& app_dir);
 
+// Two ASCII letters, lowercased (an ISO 3166-1 code, as TelephonyManager answers); anything else,
+// such as Windows' UN M.49 region "001" (World), is no country: "".
+std::string iso_country(const std::wstring& name) {
+    if (name.size() != 2) return "";
+    std::string out;
+    for (const wchar_t c : name) {
+        if (!((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'))) return "";
+        out.push_back(static_cast<char>(c | 0x20));
+    }
+    return out;
+}
+
+// Where the user is, as Windows has it: Settings > Time & language > Region > "Country or region"
+// (the user's home location, a GeoID). On a phone the country an app asks for
+// (TelephonyManager.getSimCountryIso/getNetworkCountryIso) comes from the SIM and the cell network,
+// never from the device's language; this is the PC's nearest answer. The language is not: Windows
+// shown in English (United States) in Israel is common, and taking the country from it told every
+// app the user was in the US, which apps that check the country refused at sign-in.
+// GetUserDefaultGeoName is Windows 10 1709 and later (looked up, for older Windows and Wine), else
+// the GeoID's ISO code.
+std::string windows_country_iso() {
+    using GeoNameFn = int(WINAPI*)(LPWSTR, int);
+    if (HMODULE k = GetModuleHandleW(L"kernel32.dll")) {
+        if (auto fn = reinterpret_cast<GeoNameFn>(reinterpret_cast<void*>(GetProcAddress(k, "GetUserDefaultGeoName")))) {
+            wchar_t name[16] = {};
+            const int n = fn(name, 16);
+            if (n > 1) return iso_country(std::wstring(name, n - 1));
+        }
+    }
+    const GEOID geo = GetUserGeoID(GEOCLASS_NATION);
+    if (geo == GEOID_NOT_AVAILABLE) return "";
+    wchar_t iso[16] = {};
+    const int n = GetGeoInfoW(geo, GEO_ISO2, iso, 16, 0);
+    return n > 1 ? iso_country(std::wstring(iso, n - 1)) : "";
+}
+
 std::vector<std::string> jvm_options(const BootArgs& b) {
     const Options& o = b.options;
     std::error_code ec;
@@ -1883,6 +1919,13 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
     // Win.apk's own language, for the screens it draws itself (the Google
     // account chooser): its setting can differ from the Windows locale the app sees.
     v.push_back(std::string("-Dwinapk.ui.lang=") + (winapk::host::ui_hebrew() ? "he" : "en"));
+    // The device's country (com.macapk.loader.HostRegion): Windows' "Country or region", not the
+    // language's region. WINAPK_COUNTRY=il is the test hook (headless runs, the sweep).
+    {
+        std::string country = iso_country(env_var(L"WINAPK_COUNTRY"));
+        if (country.empty()) country = windows_country_iso();
+        if (!country.empty()) v.push_back("-Dwinapk.country=" + country);
+    }
     // WINAPK_LOCALES=he-IL[,en-US]: the device's system languages, ranked, as a phone's Settings >
     // System > Languages sets them, instead of Windows' locale (headless runs and tests). The first is
     // the process's default locale (user.language/script/country: Locale.getDefault), as a device

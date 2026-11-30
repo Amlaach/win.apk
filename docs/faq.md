@@ -66,6 +66,13 @@ Yes: apps use the proxy set in Windows Settings > Network & internet > Proxy,
 as a phone's apps use the one in its network settings. Win.apk has no proxy
 setting of its own. [User guide](USER_GUIDE.md#wi-fi-and-bluetooth).
 
+**An app thinks I am in another country (the US, say). Where does it get it?**
+From Windows' Settings > Time & language > Region > **Country or region**, as
+a phone takes it from its SIM card, not from its language. The display
+language does not change it: Windows in English (United States) with Country
+or region set to Israel tells apps Israel. Open the app again after changing
+it. [User guide](USER_GUIDE.md#language-and-country).
+
 **How do I report a problem?**
 Use **Report a problem** in Win.apk, or open an issue with the app's log.
 [Troubleshooting](troubleshooting.md#reporting-a-problem). Hebrew is welcome.

@@ -279,17 +279,12 @@ public class TelephonyManager {
     public String  getSimOperator()     { return ""; }
     public String  getSimOperatorName() { return ""; }
     public String  getSimCountryIso()   { return macapkHostCountryIso(); }
-    /** The host's region (the JVM default locale's country, which the JDK
-     *  takes from the system's region setting) as a lowercase ISO 3166 code,
-     *  so an app that pre-selects the user's country from the telephony layer
-     *  (a phone-number sign-up's country picker) sees where the user is, not a
-     *  fixed "us". "us" stays the answer when the locale names no country. */
+    /** Where the user is (Windows' "Country or region", com.macapk.loader.HostRegion) as a
+     *  lowercase ISO 3166 code, so an app that pre-selects or checks the user's country from the
+     *  telephony layer (a phone-number sign-up's country picker, a region lock at sign-in) sees
+     *  where the user is, as a phone's SIM and network tell it, not the Windows language's region. */
     private static String macapkHostCountryIso() {
-        try {
-            String c = java.util.Locale.getDefault().getCountry();
-            if (c != null && c.length() == 2) return c.toLowerCase(java.util.Locale.ROOT);
-        } catch (Throwable ignored) {}
-        return "us";
+        return com.macapk.loader.HostRegion.countryIso();
     }
     public int     getNetworkType()     { return NETWORK_TYPE_UNKNOWN; }
     public int     getDataNetworkType() { return NETWORK_TYPE_UNKNOWN; }
