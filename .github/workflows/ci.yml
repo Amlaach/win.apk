@@ -181,6 +181,8 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/launcher_state_test.cpp -o "$RUNNER_TEMP/launcher-state-test"
           "$RUNNER_TEMP/launcher-state-test"
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/log_excerpt_test.cpp -o "$RUNNER_TEMP/log-excerpt-test"
+          "$RUNNER_TEMP/log-excerpt-test"
 
   codecs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
@@ -540,6 +542,8 @@ jobs:
         run: ./build/winapk-tsf-test.exe
       - name: Run the launcher's state test
         run: ./build/winapk-launcher-state-test.exe
+      - name: Run the log excerpt test (the lines a problem report carries)
+        run: ./build/winapk-log-excerpt-test.exe
       - name: Run the app file icon test (Explorer's thumbnails, windows/shell)
         run: ./build/winapk-apk-icon-test.exe
       - name: Run the Bluetooth host test

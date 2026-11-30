@@ -10,3 +10,15 @@ body:
       description: Which app, and what goes wrong. Drag the log file (run-<app>.log) in here, don't paste its text; GitHub cuts text past 65,536 characters and the failure is at the log's end. A screenshot can be dragged in too. It is fine to write in Hebrew (אפשר לכתוב בעברית).
     validations:
       required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Error lines from the log
+      description: >-
+        "Report a problem" in Win.apk fills this in with the lines of the log that say what failed, with the Windows
+        user name, e-mail addresses and phone numbers taken out. Look them over before you post. Opening the form by
+        hand, leave this empty and drag the whole log into the field above.
+        (Win.apk ממלא כאן את שורות השגיאה מהיומן, בלי שם המשתמש. כדאי לעבור עליהן לפני הפרסום.)
+      render: text
+    validations:
+      required: false

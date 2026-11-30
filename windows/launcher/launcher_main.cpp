@@ -118,6 +118,7 @@
 #include "google_apps.h"
 #include "installs.h"
 #include "library_files.h"
+#include "log_excerpt.h"
 #include "maintenance.h"
 #include "settings.h"
 #include "store_app.h"
@@ -563,9 +564,11 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Open report", L"פתיחת דיווח"},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
         {L"Opens a GitHub issue with the app's details and log", L"פותח דיווח ב-GitHub עם פרטי האפליקציה והיומן"},
-        {L"A GitHub form opens with the version and system details filled in. The log is selected in its folder "
-         L"for you to attach; nothing is sent automatically.",
-         L"ייפתח טופס ב-GitHub עם פרטי הגרסה והמערכת. היומן יסומן בתיקייה לצירוף; שום דבר לא נשלח אוטומטית."},
+        {L"A GitHub form opens with the version and system details and the log's error lines filled in, with your "
+         L"user name taken out; look them over before you post. The whole log is selected in its folder for you to "
+         L"attach; nothing is sent automatically.",
+         L"ייפתח טופס ב-GitHub עם פרטי הגרסה והמערכת ושורות השגיאה מהיומן, בלי שם המשתמש שלך; כדאי לעבור עליהן לפני "
+         L"הפרסום. היומן המלא יסומן בתיקייה לצירוף; שום דבר לא נשלח אוטומטית."},
         {L"Couldn't install", L"ההתקנה נכשלה"},
         {L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
          L"האפליקציה הזו בנויה רק לארם 32 ביט, ו-Win.apk לא יכול להריץ אותה. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
@@ -4470,6 +4473,36 @@ void select_in_explorer(const std::vector<fs::path>& files) {
     if (folder) ILFree(folder);
 }
 
+namespace log_excerpt = winapk::launcher::log_excerpt;
+
+// The last 2 MB of a log, where a failure is: a run's log ends with how it ended.
+std::string read_log_tail(const fs::path& log) {
+    constexpr std::streamoff kTail = 2 << 20;
+    std::error_code ec;
+    if (log.empty() || !fs::exists(log, ec)) return {};
+    std::ifstream in(log, std::ios::binary);
+    if (!in) return {};
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    const std::streamoff start = size > kTail ? size - kTail : 0;
+    in.seekg(start);
+    std::string text(static_cast<size_t>(size - start), '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(in.gcount()));
+    if (start > 0) {  // from the first whole line
+        const size_t nl = text.find('\n');
+        text.erase(0, nl == std::string::npos ? text.size() : nl + 1);
+    }
+    return text;
+}
+
+// The Windows account's name, to take out of what goes into a report.
+std::wstring user_name() {
+    wchar_t name[256] = {};
+    const DWORD n = GetEnvironmentVariableW(L"USERNAME", name, 256);
+    return n > 0 && n < 256 ? std::wstring(name, n) : std::wstring();
+}
+
 // Asks first, with a link to the open reports on the same app so a second one is not opened, then opens the form and
 // the logs. `name` is the library name, `log` the log that tells what happened, `what` the sentence the user saw.
 void report_problem(HWND parent, const std::wstring& name, const std::wstring& label, const fs::path& log,
@@ -4482,8 +4515,9 @@ void report_problem(HWND parent, const std::wstring& name, const std::wstring& l
                                 url_escape(L"is:issue is:open \"" + (package.empty() ? label : package) + L"\"");
     Prompt p;
     p.question = fmt(L"Report a problem with {0}", {label});
-    p.note = tr(L"A GitHub form opens with the version and system details filled in. The log is selected in its "
-                L"folder for you to attach; nothing is sent automatically.");
+    p.note = tr(L"A GitHub form opens with the version and system details and the log's error lines filled in, with "
+                L"your user name taken out; look them over before you post. The whole log is selected in its folder "
+                L"for you to attach; nothing is sent automatically.");
     p.link = tr(L"Check whether it was already reported");
     p.on_link = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
     p.buttons = {{IDOK, tr(L"Open report")}, {IDCANCEL, tr(L"Cancel")}};
@@ -4500,6 +4534,11 @@ void report_problem(HWND parent, const std::wstring& name, const std::wstring& l
                         L"\nWindows: " + windows_version();
     if (const std::wstring gpu = gpu_name(); !gpu.empty()) body += L"\nGraphics: " + gpu;
     url += L"&what-happens=" + url_escape(body);
+    // The log's lines that say what failed (launcher/log_excerpt.h), without the user's name, in the form's "log"
+    // field; the whole file is still selected below for dragging in.
+    if (const std::string lines = log_excerpt::excerpt(read_log_tail(log), wide_to_utf8(user_name())); !lines.empty()) {
+        url += L"&log=" + url_escape(utf8_to_wide(lines));
+    }
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
     std::vector<fs::path> files;

@@ -1,20 +1,78 @@
 # Contributing to Win.apk
 
+[עברית](CONTRIBUTING.he.md)
+
 Thanks for helping. The three ways in: report how an app runs, add what you
 learned to [`docs/APPS.md`](docs/APPS.md), or send code. If Win.apk is useful
 to you, a star on the repository helps other people find it.
 
+- [What Win.apk takes, and what it does not](#what-winapk-takes-and-what-it-does-not)
 - [Report a problem](#report-a-problem)
 - [Add an app to the list](#add-an-app-to-the-list)
 - [Send code](#send-code)
 - [Security problems](#security-problems)
 
+## What Win.apk takes, and what it does not
+
+Win.apk has one job: **an Android app installed on Windows runs as it does
+on an Android phone, and feels like a Windows program.** A contribution is
+judged by one question: does it bring that closer? A good idea that does not
+is still closed, with the reason, so the project stays small enough to
+maintain. Read this before you start; it saves your time more than ours.
+
+**Welcome:**
+
+- **A fix for an app that misbehaves**, in the framework, the shim, the
+  translator or the host, so that every app gets Android's behaviour. With
+  the app and version you ran it on and the log lines that show the fix.
+- **An Android API that is missing or answers differently from AOSP**, made
+  to behave like AOSP's.
+- **Windows integration of something Android already has:** windows, input,
+  notifications, files and sharing, the clipboard, Bluetooth, Wi-Fi, the
+  camera, sound, printing. The app asks through the Android API; Win.apk
+  answers with Windows.
+- **Speed, memory and stability**, with a measurement before and after.
+- **Tests**, compatibility reports and rows in [`docs/APPS.md`](docs/APPS.md),
+  documentation, and the Hebrew side of a text.
+
+**Ask first, in an issue:** a new feature in the library or the installer, a
+new setting, a new dependency or tool, a change to the build or CI, and any
+change of more than a few hundred lines. Say what you plan and wait for a
+yes; a pull request that arrives first may be closed and the issue opened
+for it.
+
+**Not taken** (closed with a short note, whatever its quality):
+
+- **Anything that is not running Android apps.** Win.apk is not a general
+  Windows utility, a browser, a store of its own, an assistant or a chat
+  bot, a game launcher, a phone link, or a place for a side project, however
+  useful. Build it as a separate project; an Android app that does it is
+  welcome to run on Win.apk.
+- **App-specific code:** a branch on a package name, an offset that fits one
+  build of one app, a patch to an app's own code.
+- **Emulation or virtualization** of Android or Linux (see
+  [How the code is meant to work](#how-the-code-is-meant-to-work)).
+- **Defeating protection:** licence checks, copy protection, Play Integrity
+  or other attestation, account or payment security, or getting apps you do
+  not have the right to use. See [Out of scope](#out-of-scope).
+- **Telemetry, analytics, ads**, or a call to a third-party service that the
+  user did not ask for.
+- **Changes nobody ran.** A pull request whose author did not build it and
+  run what it touches. Tools, AI ones included, are fine to use; the person
+  who opens the pull request has built it, run it, can explain every line,
+  and answers the review.
+- **Churn:** reformatting, renaming, moving files or rewriting working code
+  in another style, a translation of the code into another language or
+  framework, or a large refactor with no bug or feature behind it.
+
 ## Report a problem
 
 When an app fails to install or start, **Report a problem** in the window
 that says so (or on the app's details page, for a problem inside the app)
-opens the "An app does not work" form with the versions filled in and the
-logs folder with the app's log selected; nothing is sent until you post it.
+opens the "An app does not work" form with the versions filled in, the lines
+of the log that say what failed (with the Windows user name, e-mail addresses
+and phone numbers taken out), and the logs folder with the app's log
+selected; nothing is sent until you post it, so look the lines over first.
 Otherwise, [open an issue](../../issues/new/choose): the form asks only what
 goes wrong, and a blank issue is fine too. Hebrew is fine. What helps most,
 when you have it:
@@ -25,8 +83,8 @@ when you have it:
    builds.
 2. **Steps to reproduce.** Numbered, from a fresh start: how you installed
    the app, what you clicked, what you typed, whether it happens every time.
-   Try once more after installing the app again (its details page, **Update
-   from a file**), to rule out a broken install.
+   Try once more after installing the app again (open its file or drag it
+   onto the library), to rule out a broken install.
 3. **A screenshot** of the app at the point it goes wrong (Win+Shift+S), or
    a short recording for anything that moves or flickers. For a layout or
    text problem the screenshot is the report.
