@@ -255,6 +255,22 @@ public class ApkVerificationTest {
         changing.setLastModified(changing.lastModified() + 5000);
         check("the same path changed on disk is verified again (and fails)",
                 !ApkVerification.of(changing.getPath()).verified);
+        // A failure of the verifier itself (here a class the runtime lacks) is not the APK's: it is not kept, on
+        // disk or in memory, and the next call verifies.
+        File later = copy(signed, "later.apk");
+        ApkVerification.failNextForTest = new NoClassDefFoundError("com/android/apksig/ApkVerifier");
+        check("a verifier that cannot run answers not verified", !ApkVerification.of(later.getPath()).verified);
+        check("  and the next call verifies", ApkVerification.of(later.getPath()).verified);
+        File laterToo = copy(signed, "later-too.apk");
+        ApkVerification.failNextForTest = new NoClassDefFoundError("com/android/apksig/ApkVerifier");
+        ApkVerification.of(laterToo.getPath());
+        ApkVerification.setCacheDir(new File(scratch, "cache"));  // memory cleared: only the disk answers
+        check("  nor is it kept on disk", ApkVerification.of(laterToo.getPath()).verified);
+        File notZip = new File(scratch, "not-a-zip.apk");
+        java.nio.file.Files.write(notZip.toPath(), new byte[] {1, 2, 3, 4});
+        check("a file that is not a zip does not verify", !ApkVerification.of(notZip.getPath()).verified);
+        ApkVerification.setCacheDir(new File(scratch, "cache"));
+        check("  and still does with the memory cleared", !ApkVerification.of(notZip.getPath()).verified);
 
         // ---- a split bundle's resources (the broker's manifest parse) --------------
         int stringId = firstStringId(input);

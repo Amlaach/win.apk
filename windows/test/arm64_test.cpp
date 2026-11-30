@@ -238,6 +238,13 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         check("fts_read fills arm64's struct stat", static_cast<int>(winapk::arm64::call(fn("arm64_fts"), a, 2)) == 1,
               dir);
     }
+    {
+        const std::string lib = g_lib_dir + "/libwinapk_arm64_bridge.so";
+        const uint64_t a[1] = {reinterpret_cast<uint64_t>(lib.c_str())};
+        const int r = static_cast<int>(winapk::arm64::call(fn("arm64_dlsym_stat"), a, 1));
+        check("dlsym(\"stat\") from arm64 gives arm64's struct stat (RTLD_DEFAULT and libc.so)", r == 2,
+              std::to_string(r));
+    }
     check("cleanup handlers: pop(1) and pthread_exit run guest routines", call0("arm64_cleanup") == 213,
           std::to_string(call0("arm64_cleanup")));
     // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
@@ -970,6 +977,24 @@ int main(int argc, char** argv) {
         return 2;
     }
     g_lib_dir = argv[1];
+    // An arm64 library's `uname` import binds (abi_override) to a form that reports the machine arm64
+    // code runs on, "aarch64", not the shim's "x86_64" (Win.apk is an x86_64 device): a device tells
+    // an arm64 process aarch64, and it matches AT_PLATFORM. release and version stay the shim's.
+    {
+        struct Uts {
+            char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65];
+        } uts{};
+        using Uname = int(WINAPK_GUEST_ABI*)(Uts*);
+        auto uname = reinterpret_cast<Uname>(winapk::arm64::abi_override("uname"));
+        check("uname is overridden for arm64 code", uname != nullptr);
+        if (uname) {
+            const int r = uname(&uts);
+            check("uname: arm64 machine is aarch64, sysname Linux",
+                  r == 0 && std::strcmp(uts.machine, "aarch64") == 0 && std::strcmp(uts.sysname, "Linux") == 0,
+                  uts.machine);
+        }
+    }
+
     winapk::LinkerConfig config;
     config.search_paths.push_back(std::filesystem::u8path(argv[1]));
     config.host = winapk::mini_bionic_resolve;

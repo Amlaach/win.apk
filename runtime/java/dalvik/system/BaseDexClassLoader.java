@@ -285,7 +285,7 @@ public class BaseDexClassLoader extends URLClassLoader {
     public void addDexPath(String dexPath, boolean isTrusted) {
         if (dexPath == null || dexPath.isEmpty()) return;
         boolean added = false;
-        for (String p : dexPath.split(":")) {
+        for (String p : NativeLibraryPath.splitPathList(dexPath)) {
             if (p.isEmpty()) continue;
             File f = new File(p);
             if (!f.isFile()) continue;
@@ -464,7 +464,7 @@ public class BaseDexClassLoader extends URLClassLoader {
 
     protected static URL[] buildUrls(String dexPath) {
         if (dexPath == null || dexPath.isEmpty()) return new URL[0];
-        String[] parts = dexPath.split(":");
+        String[] parts = NativeLibraryPath.splitPathList(dexPath).toArray(new String[0]);
         URL[] urls = new URL[parts.length];
         int n = 0;
         for (String p : parts) {

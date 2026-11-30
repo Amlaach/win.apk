@@ -1359,8 +1359,9 @@ with its protection).
    the app's first frame (`win32_window.cpp`, `signal_launcher_ready`), and
    the starting window goes. If the process ends first, that window says the app did
    not start, with Show log and Report a problem (`report_problem`: GitHub's
-   issue form prefilled through its fields' ids in the URL, and Explorer on
-   the run log and the newest crash dump; nothing is uploaded). A run that
+   issue form prefilled through its fields' ids in the URL, its `log` field
+   with the log's failure lines made anonymous, `launcher/log_excerpt.h`, and
+   Explorer on the run log and the newest crash dump; nothing is uploaded). A run that
    ends as a crash (`include/winapk/app_exit.h`: the framework's crash exit,
    a native fault, `abort()`) gets Android's crash dialog instead, before or
    after the window came up (`show_crash_dialog`: "has stopped", or "keeps

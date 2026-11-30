@@ -84,6 +84,13 @@ final class NativeLibraryPath {
         if (!entries.isEmpty()) System.err.println("[macapk] native libs: a dex loader searches " + path);
     }
 
+    /** A dex or library path list split as split() does on this host, for the dex loaders: a dex
+     *  path list an app builds from a host path (nativeLibraryDir + "/libsgmain.so", Alibaba's
+     *  SecurityGuard) keeps its drive colon. */
+    static List<String> splitPathList(String path) {
+        return split(path, WINDOWS_HOST);
+    }
+
     /** The entries of an Android library search path. Android separates them
      *  with ':'. On a Windows host an entry may be a host path (the app's
      *  nativeLibraryDir), whose drive colon is not a separator, and code that

@@ -78,19 +78,39 @@ public class PathClassLoader extends BaseDexClassLoader {
      *  plain URL, so we skip converting those to avoid a wasted conversion.) */
     private void addConvertedDexPaths(String dexPath) {
         if (dexPath == null || dexPath.isEmpty()) return;
-        for (String p : dexPath.split(":")) {
+        for (String p : NativeLibraryPath.splitPathList(dexPath)) {
             if (p.isEmpty()) continue;
             java.io.File f = new java.io.File(p);
             if (!f.isFile()) continue;
             String lower = p.toLowerCase();
             if (lower.endsWith(".dex") || lower.endsWith(".apk")
-                    || lower.endsWith(".zip")) {
+                    || lower.endsWith(".zip") || holdsDex(f)) {
                 try {
                     addURL(MacApkDexConverter.convertFileToJarUrl(f));
                 } catch (RuntimeException skip) {
                     // unusable; surfaces lazily at findClass (AOSP-equivalent)
                 }
             }
+        }
+    }
+
+    /** ART opens a dex path's element by what it holds, not by its name (a dex file by its magic,
+     *  else a zip with classes.dex): a code file of any name -- Alibaba's SecurityGuard ships its
+     *  plugin as lib/<isa>/libsgmain.so, a zip of classes.dex -- is code. A zip of class files (a
+     *  plain jar) is not dex and stays as buildUrls added it. */
+    private static boolean holdsDex(java.io.File f) {
+        byte[] magic = new byte[4];
+        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+            if (in.read(magic) != 4) return false;
+        } catch (java.io.IOException e) {
+            return false;
+        }
+        if (magic[0] == 'd' && magic[1] == 'e' && magic[2] == 'x' && magic[3] == '\n') return true;
+        if (magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 || magic[3] != 4) return false;
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(f)) {
+            return zf.getEntry("classes.dex") != null;
+        } catch (java.io.IOException e) {
+            return false;
         }
     }
 }

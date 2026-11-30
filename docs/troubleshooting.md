@@ -182,11 +182,16 @@ Then:
 - your browser opens GitHub's **An app does not work** form with Win.apk's
   version, the Windows version, the graphics adapter and the app's name,
   version and package already filled in (you need a GitHub account to post);
+- the form's **Error lines from the log** holds the lines of the log that say
+  what failed: the Java exception and its causes, a native crash and its
+  stack, how the run ended, and the log's last lines. Your Windows user name
+  (in `C:\Users\<name>\` and on its own), e-mail addresses and phone numbers
+  are replaced first;
 - Explorer opens the logs folder with the app's log selected, and its newest
   crash dump when there is one, ready to drag into the form.
 
-Nothing is uploaded by itself. A log can contain your Windows user name and
-file names: look it over first.
+Nothing is uploaded by itself. Look the lines over before you post; the whole
+log, if you attach it, still has your user name and file names in it.
 
 What makes a report useful:
 

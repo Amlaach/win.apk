@@ -31,6 +31,10 @@ Hebrew versions under `docs/he/` and `README.he.md`.
   plumbing, a test hook or a log (`windows/README.md`, "Environment
   variables").
 - No app-specific hacks: fix the framework, the shim or the host.
+- Improve and complete the design; don't rebuild it. Fix where the problem is, in the style of the file around it,
+  with no refactoring, renaming or reformatting the fix does not need; a new feature or a change to the structure
+  starts as an issue. Run what a change touches before saying it works. `CONTRIBUTING.md` ("What Win.apk takes",
+  "Using AI tools", "If you are an AI agent") has the rest; `AGENTS.md` points other AI tools here.
 
 ## Layout
 

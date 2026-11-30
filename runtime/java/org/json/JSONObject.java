@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 public class JSONObject {
     public static final Object NULL = new Object() {
@@ -90,6 +91,10 @@ public class JSONObject {
 
     public int    length() { return map.size(); }
     public Iterator<String> keys() { return map.keySet().iterator(); }
+    /** AOSP's keySet(): the names, a live view of this object's (hidden in the SDK, but public in every
+     *  device's framework, so reflection and JNI find it: AliExpress's native code asks GetMethodID for
+     *  it and calls it with whatever it got). */
+    public Set<String> keySet() { return map.keySet(); }
     /** AOSP: throws whenever the stored value is null. put(String,Object)
      *  never stores a raw null (a null value REMOVES the key, matching
      *  AOSP), so in practice this fires exactly when the key is absent. */

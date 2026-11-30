@@ -306,6 +306,25 @@ EXPORT int arm64_fts(const char* dir, const char* name) {
     return found && g_fts_compares > 0;
 }
 
+// stat looked up with dlsym, as libraries that avoid import hooks do (Alibaba's SecurityGuard): it must
+// be the same arm64 wrapper the import binds to, which writes 128 bytes, not the shim's x86_64 one (144).
+void* dlsym(void*, const char*);
+void* dlopen(const char*, int);
+EXPORT int arm64_dlsym_stat(const char* path) {
+    void* handles[2] = {0, dlopen("libc.so", 0)};
+    int ok = 0;
+    for (int i = 0; i < 2; ++i) {
+        int (*fn)(const char*, struct a64_stat*) = (int (*)(const char*, struct a64_stat*))dlsym(handles[i], "stat");
+        struct { struct a64_stat st; unsigned long canary[4]; } buf;
+        memset(&buf, 0x5a, sizeof buf);
+        if (!fn || fn(path, &buf.st) != 0) return -1 - i;
+        int intact = 1;
+        for (int k = 0; k < 4; ++k) intact &= buf.canary[k] == 0x5a5a5a5a5a5a5a5aul;
+        ok += intact && buf.st.size > 0 && (buf.st.mode & 0170000) == 0100000;
+    }
+    return ok;
+}
+
 struct cleanup_t { struct cleanup_t* prev; void (*routine)(void*); void* arg; };
 void __pthread_cleanup_push(struct cleanup_t*, void (*)(void*), void*);
 void __pthread_cleanup_pop(struct cleanup_t*, int);
