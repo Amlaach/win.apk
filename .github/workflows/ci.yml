@@ -894,6 +894,16 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/alias-test windows/test/java/com/macapk/loader/ActivityAliasTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/alias-test)" com.macapk.loader.ActivityAliasTest
+      - name: Run the call screening test
+        run: |
+          # android.telecom's CallScreeningService, InCallService and Call link, and answer as
+          # "no Telecom here": Me - Caller ID died in Application.onCreate without the base class.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-views.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/call-screening-test windows/test/java/android/telecom/CallScreeningTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/call-screening-test)" android.telecom.CallScreeningTest \
+            | tee call-screening-test.log
+          grep -q "ALL PASSED" call-screening-test.log
       - name: Run the text services' edits test
         run: |
           # The text services' edits (compositions, commits, reconversion, their look) as
