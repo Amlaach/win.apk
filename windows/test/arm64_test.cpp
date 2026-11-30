@@ -245,6 +245,17 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         check("dlsym(\"stat\") from arm64 gives arm64's struct stat (RTLD_DEFAULT and libc.so)", r == 2,
               std::to_string(r));
     }
+    check("fdsan's error level from dlsym(dlopen(\"libc.so\")): set returns the previous one (#360)",
+          call0("arm64_fdsan") == 3, std::to_string(call0("arm64_fdsan")));
+    {
+        // WebRTC's rtc::getifaddrs on Android: an RTM_GETADDR dump over NETLINK_ROUTE, then SIOCGIFFLAGS (#360).
+        int unsupported = 0;
+        const uint64_t a[1] = {reinterpret_cast<uint64_t>(&unsupported)};
+        const int r = static_cast<int>(winapk::arm64::call(fn("arm64_netlink_ifaddrs"), a, 1));
+        check("NETLINK_ROUTE RTM_GETADDR dump + SIOCGIFFLAGS list getifaddrs' addresses (WebRTC, #360)", r > 0,
+              std::to_string(r));
+        check("NETLINK_ROUTE: another request gets NLMSG_ERROR EOPNOTSUPP", unsupported == 1);
+    }
     check("cleanup handlers: pop(1) and pthread_exit run guest routines", call0("arm64_cleanup") == 213,
           std::to_string(call0("arm64_cleanup")));
     // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
