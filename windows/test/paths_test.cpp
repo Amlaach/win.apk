@@ -372,6 +372,57 @@ void app_code_maps() {
     RemoveDirectoryW((scratch + L"\\data").c_str());
     RemoveDirectoryW(scratch.c_str());
 }
+// readlink of /proc/self/fd/<n> for a synthesized /proc file (stdio.cpp, open_temp_with) answers the
+// name the kernel gives it, not the Windows temporary file behind it. Appdome's libloader.so (Clalit)
+// opens /proc/<pid>/maps, checks the descriptor's link and, given "C:\...\prc1A2B.tmp", read no
+// line and went on to patch a page it never made writable.
+void proc_fd_links() {
+    using Readlinkat = int64_t(WINAPK_GUEST_ABI*)(int, const char*, char*, size_t);
+    const auto g_open = shim<int (WINAPK_GUEST_ABI*)(const char*, int, unsigned)>("open");
+    const auto g_close = shim<int (WINAPK_GUEST_ABI*)(int)>("close");
+    const auto g_readlinkat = shim<Readlinkat>("readlinkat");
+    const auto link_of = [&](int fd) {
+        char target[512] = {};
+        const std::string link = "/proc/self/fd/" + std::to_string(fd);
+        const int64_t n = g_readlinkat(-100, link.c_str(), target, sizeof target);  // AT_FDCWD
+        return n < 0 ? std::string("(error)") : std::string(target, static_cast<size_t>(n));
+    };
+    const std::string pid = std::to_string(GetCurrentProcessId());
+    const std::string tid = std::to_string(GetCurrentThreadId());
+    const std::pair<std::string, std::string> cases[] = {
+        {"/proc/self/maps", "/proc/" + pid + "/maps"},
+        {"/proc/" + pid + "/maps", "/proc/" + pid + "/maps"},
+        {"/proc/thread-self/maps", "/proc/" + pid + "/task/" + tid + "/maps"},
+        {"/proc/self/auxv", "/proc/" + pid + "/auxv"},
+    };
+    for (const auto& [path, want] : cases) {
+        const int fd = g_open(path.c_str(), 0, 0);
+        const std::string got = fd >= 0 ? link_of(fd) : std::string("(not opened)");
+        if (fd >= 0) g_close(fd);
+        if (got != want) {
+            ++g_failed;
+            std::fprintf(stderr, "FAIL readlink(/proc/self/fd/<n>) of %s: got %s, want %s\n", path.c_str(), got.c_str(),
+                         want.c_str());
+        }
+    }
+    // Any other file's descriptor still names the file itself.
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring file = std::wstring(temp) + L"winapk-fd-link-" + std::to_wstring(GetCurrentProcessId()) + L".txt";
+    if (FILE* f = _wfopen(file.c_str(), L"wb")) std::fclose(f);
+    char utf8[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, file.c_str(), -1, utf8, sizeof utf8, nullptr, nullptr);
+    const int fd = g_open(utf8, 0, 0);
+    const std::string got = fd >= 0 ? link_of(fd) : std::string("(not opened)");
+    if (fd >= 0) g_close(fd);
+    const std::string name = "winapk-fd-link-" + pid + ".txt";
+    if (got.size() < name.size() || got.compare(got.size() - name.size(), name.size(), name) != 0) {
+        ++g_failed;
+        std::fprintf(stderr, "FAIL readlink(/proc/self/fd/<n>) of a plain file: got %s\n", got.c_str());
+    }
+    DeleteFileW(file.c_str());
+}
+
 
 // The process's program and linker (process_image.h): /proc/self/maps names them for Java code
 // too, at memory that holds their ELF header, and their files are there with the same bytes,
@@ -612,6 +663,7 @@ int main() {
     own_status();
     cpu_files();
     app_code_maps();
+    proc_fd_links();
     process_files();
 
     if (g_failed == 0) std::fprintf(stderr, "paths_test: all checks passed\n");
