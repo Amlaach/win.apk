@@ -18,5 +18,6 @@
 ## Limitations
 - Apps with only 32-bit ARM (`armeabi-v7a`) code do not run.
 - No in-app purchases, Play Integrity or Vulkan; no sensors.
+- No phone calls: caller-ID and dialer apps open, but no call reaches them.
 
 [Getting started](https://github.com/israel2176/win.apk/blob/main/docs/getting-started.md) · [What works](https://github.com/israel2176/win.apk/blob/main/docs/APPS.md) · [User guide](https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md) · [עברית](https://github.com/israel2176/win.apk/blob/main/README.he.md). Found a problem? Use **Report a problem** in Win.apk, or [open an issue](https://github.com/israel2176/win.apk/issues/new/choose).
