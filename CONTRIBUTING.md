@@ -1,20 +1,89 @@
 # Contributing to Win.apk
 
+[עברית](CONTRIBUTING.he.md)
+
 Thanks for helping. The three ways in: report how an app runs, add what you
 learned to [`docs/APPS.md`](docs/APPS.md), or send code. If Win.apk is useful
 to you, a star on the repository helps other people find it.
 
+- [What Win.apk takes, and what it does not](#what-winapk-takes-and-what-it-does-not)
+- [Using AI tools](#using-ai-tools)
 - [Report a problem](#report-a-problem)
 - [Add an app to the list](#add-an-app-to-the-list)
 - [Send code](#send-code)
 - [Security problems](#security-problems)
 
+## What Win.apk takes, and what it does not
+
+Win.apk has one job: an Android app installed on Windows runs as it does on an
+Android phone, and feels like a Windows program. The design that does this is
+in place ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)): contributions
+**improve and complete it rather than rebuild it**.
+
+**Gladly taken:**
+
+- **Bug fixes:** an app that crashes, hangs, draws wrong or behaves
+  differently from a phone, an install that fails, a bug in the launcher.
+- **UI fixes** in the launcher and the installer: layout, text, Hebrew and
+  RTL, DPI, dark mode, accessibility.
+- **A piece of Android an app needs and Win.apk lacks**, made to behave as
+  AOSP does, Windows integration included (Bluetooth, Wi-Fi, the camera and
+  the like).
+- **Performance**, with a measurement before and after.
+- **Tests**, rows in [`docs/APPS.md`](docs/APPS.md), documentation and
+  translation.
+
+**A new feature or a large change:** open an issue first and say what you
+plan, so we can check together that it fits before you spend time on it.
+
+**Keep the structure as it is:** change the code where the problem is, in the
+style of the file around it. Refactoring, renaming, reformatting or cleanups
+that the fix does not need go in a pull request of their own, after a word in
+an issue.
+
+**What we cannot take:** anything that is not running Android apps (a general
+Windows utility, a browser, an assistant, a side project), app-specific code,
+emulation or virtualization, defeating protection (see
+[Out of scope](#out-of-scope)), telemetry, analytics or ads.
+
+## Using AI tools
+
+AI tools are welcome; much of Win.apk is written with them. We only ask that
+the person who opens the pull request:
+
+1. **ran it:** built the change and ran what it touches, and shows that it
+   works (the app and version, a screenshot, the log lines);
+2. **understands it:** can explain what the code does and answer questions in
+   the review in their own words;
+3. preferably **says so:** the template has a line for which tool was used
+   and for what;
+4. runs **no unattended bots or agents** that open pull requests, issues or
+   comments here on their own.
+
+The same goes for issues: check what an AI wrote against what you saw before
+you post it. A pull request that does not meet this is closed with an
+explanation; fix it and open it again any time.
+
+### If you are an AI agent
+
+- Fix what you were asked to fix, without "improvements" around it: no
+  refactoring, renaming, reformatting, new abstractions or switches.
+- Do not say a fix works until you have built it and run the app or the test
+  that shows it. If you could not run it, say exactly what was not checked.
+- If the request is a new feature or a change to the structure, suggest that
+  your user opens an issue first.
+- Fill in the pull request template, and leave the decision to open the pull
+  request to your user. [`CLAUDE.md`](CLAUDE.md) is the map of the repository
+  and its rules: read it first.
+
 ## Report a problem
 
 When an app fails to install or start, **Report a problem** in the window
 that says so (or on the app's details page, for a problem inside the app)
-opens the "An app does not work" form with the versions filled in and the
-logs folder with the app's log selected; nothing is sent until you post it.
+opens the "An app does not work" form with the versions filled in, the lines
+of the log that say what failed (with the Windows user name, e-mail addresses
+and phone numbers taken out), and the logs folder with the app's log
+selected; nothing is sent until you post it, so look the lines over first.
 Otherwise, [open an issue](../../issues/new/choose): the form asks only what
 goes wrong, and a blank issue is fine too. Hebrew is fine. What helps most,
 when you have it:
@@ -25,8 +94,8 @@ when you have it:
    builds.
 2. **Steps to reproduce.** Numbered, from a fresh start: how you installed
    the app, what you clicked, what you typed, whether it happens every time.
-   Try once more after installing the app again (its details page, **Update
-   from a file**), to rule out a broken install.
+   Try once more after installing the app again (open its file or drag it
+   onto the library), to rule out a broken install.
 3. **A screenshot** of the app at the point it goes wrong (Win+Shift+S), or
    a short recording for anything that moves or flickers. For a layout or
    text problem the screenshot is the report.
@@ -123,6 +192,7 @@ pull request:
 | [`windows/package/RELEASE_NOTES.md`](windows/package/RELEASE_NOTES.md), [`README.txt`](windows/package/README.txt) | The short release notes, and the read-me shipped in the package |
 | [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) | Every third-party component Win.apk ships, with its licence |
 | [`CLAUDE.md`](CLAUDE.md) | The map of the repository and its conventions, for people and for AI assistants |
+| [`AGENTS.md`](AGENTS.md), this file's [AI sections](#using-ai-tools) | What AI tools and agents are asked to do here; `AGENTS.md` points every AI tool to `CLAUDE.md` |
 
 Write for the reader who was not there: say what a thing does and why, in
 plain sentences, and keep the Hebrew side of a user-facing text in step with
