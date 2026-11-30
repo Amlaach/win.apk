@@ -66,8 +66,8 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -84,7 +84,7 @@ jobs:
             boost:p
             python:p
       # The graphics DLL from AOSP 14's sources (as in ci.yml).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-hwui/src
           key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh') }}
@@ -99,17 +99,17 @@ jobs:
             -DWINAPK_JNI_INCLUDE="$(cygpath -u "$JAVA_HOME")/include" -DWINAPK_ARM64_JIT=ON \
             -DWINAPK_VERSION="${{ inputs.tag }}"
           cmake --build build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/angle-win
           key: angle-${{ hashFiles('windows/scripts/fetch_angle.sh') }}
       # android-all 14 and Robolectric's distribution (its fonts and hyphenation data), for AOSP's graphics' files.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-gfx
           key: aosp-gfx-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
       # apkeep is built from source (fetch_apkeep.sh): only when its commit or a patch changes.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/apkeep
           key: apkeep-${{ hashFiles('windows/scripts/fetch_apkeep.sh', 'windows/scripts/apkeep-patches/**') }}

@@ -58,7 +58,7 @@ jobs:
     name: The APK and its manifest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
       - name: Fetch the APK
@@ -79,7 +79,7 @@ jobs:
           aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
           python3 windows/test/screens/manifest_info.py "$aapt2" app/app.apk app/AndroidManifest.xml > app/manifest.env
           cat app/manifest.env
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ui-sweep-app
           path: app/
@@ -92,25 +92,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
           cache-disabled: true
       # The same as the CI's UI gate (ci.yml, ui-oracle): its cache, when main has one.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches/modules-2
             ~/.m2/repository/org/robolectric
           key: ui-oracle-deps-v1-${{ hashFiles('windows/test/uiprobe/*.gradle', 'windows/test/screens/*.gradle') }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ui-sweep-app
           path: work
@@ -127,7 +127,7 @@ jobs:
           [[ -z "$THEME" ]] || args+=(--theme "$THEME")
           [[ -z "$FILTER" ]] || args+=(--filter "$FILTER")
           SCREENS_LIB="$RUNNER_TEMP/java/lib" windows/test/screens/screens.sh work/app.apk work - "${args[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-sweep-oracle
@@ -149,10 +149,10 @@ jobs:
     env:
       PYTHON: python
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -160,7 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/probe/stage.sh "$REF" stage
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ui-sweep-app
           path: work
@@ -179,7 +179,7 @@ jobs:
               rm -rf work/data work/ours-pictures
             fi
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-sweep-winapk
@@ -195,10 +195,10 @@ jobs:
     needs: [apk, oracle, winapk]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: ui-sweep-*
           path: sweep
@@ -218,7 +218,7 @@ jobs:
             head -n 120 sweep/summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ui-sweep
           path: sweep/
