@@ -64,13 +64,13 @@
       s2: 'מריצים אותו. אם SmartScreen מזהיר: "מידע נוסף", ואז "הפעל בכל זאת".',
       s3: 'פותחים קובץ APK, או בוחרים אפליקציה בחנות.',
       l_releases: 'גרסאות', l_docs: 'מדריך התחלה', l_faq: 'שאלות נפוצות', l_compat: 'רשימת התאימות',
-      l_report: 'דיווח על בעיה', l_license: 'רישיון (AGPL-3.0)', l_signing: 'מדיניות חתימת קוד (Code signing policy)'
+      l_report: 'דיווח על בעיה', l_license: 'רישיון (AGPL-3.0)', l_signing: 'Code signing policy'
     }
   };
   // A link to a document goes to its Hebrew page where one exists.
   var DOCS = {
     en: { start: 'docs/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/faq.md', signing: 'README.md#code-signing-policy' },
-    he: { start: 'docs/he/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/he/faq.md', signing: 'README.he.md#מדיניות-חתימת-קוד' }
+    he: { start: 'docs/he/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/he/faq.md', signing: 'README.md#code-signing-policy' }
   };
 
   // Storage can throw (private windows, blocked site data); the page works without it.
