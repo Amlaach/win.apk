@@ -222,9 +222,18 @@ std::string android_path_of(const std::wstring& host_file) {
         std::lock_guard<std::mutex> hold(g_lock);
         root = g_android_root;
     }
-    if (root.empty() || host_file.size() <= root.size() + 1 || !is_separator(host_file[root.size()]) ||
-        CompareStringOrdinal(host_file.c_str(), static_cast<int>(root.size()), root.c_str(),
-                             static_cast<int>(root.size()), TRUE) != CSTR_EQUAL) {
+    // The root prefix, matched case-insensitively and treating '/' and '\' as the same separator:
+    // a host path mixes them (a search-path directory in one form, a name joined in the other), as a
+    // device's does not.
+    if (root.empty() || host_file.size() <= root.size() + 1 || !is_separator(host_file[root.size()])) {
+        return {};
+    }
+    constexpr wchar_t kSep = 0x5c;  // backslash
+    std::wstring head = host_file.substr(0, root.size()), want = root;
+    for (wchar_t& c : head) if (c == L'/') c = kSep;
+    for (wchar_t& c : want) if (c == L'/') c = kSep;
+    if (CompareStringOrdinal(head.c_str(), static_cast<int>(head.size()), want.c_str(),
+                             static_cast<int>(want.size()), TRUE) != CSTR_EQUAL) {
         return {};
     }
     // Each name turned back on its own (android_name), '/' between them.
