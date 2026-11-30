@@ -258,7 +258,6 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | `MACAPK_APPDATA_ROOT` | Plumbing | Upstream's folder of the Play Store's install ledger (`InstallerOfRecord.playLedger`; the macOS layout when unset) |
 | `WINAPK_PROXY=socks5://host:port` | Plumbing | The SOCKS proxy the Google services layer's push connection (`McsClient`) goes through, for a network that has one; set by the user, nothing sets it |
 | `WINAPK_LOCALES=he-IL[,en-US]` | Plumbing and test hook | The device's system languages for this run, ranked, BCP-47 tags separated by commas, instead of Windows' locale: what a phone's Settings > System > Languages sets. The first becomes the process's default locale (`-Duser.language`, `-Duser.script`, `-Duser.country`: `Locale.getDefault()`) and ICU's starting one (`-Dicu.locale.default`); the whole list is `LocaleList.getDefault()` and the system `Configuration`'s locales (`-Dwinapk.locales`). The sweep's `--locales`; unset, Windows' locale stands |
-| `WINAPK_COUNTRY=il` | Test hook | The device's country for this run (two letters), instead of Windows' "Country or region": what `TelephonyManager.getSimCountryIso()`/`getNetworkCountryIso()` and the Google sign-in's `device_country` answer (`-Dwinapk.country`, `com.macapk.loader.HostRegion`). Unset, Windows' setting stands |
 | `WINAPK_DEBUG=1` or `0` | Plumbing and diagnostic | Debug mode for this run, over the launcher's Settings > Troubleshooting > Debug mode (`HKCU\Software\Win.apk\DebugMode`): the runtime starts its thread agent (`host/debug_agent.cpp`), which answers the launcher's Threads window on `\\.\pipe\winapk-debug-<pid>` (`include/winapk/debug_protocol.h`): `threads` lists every Windows thread of the process with its kind (java, guest, jvm, runtime, system), Java name and state and where it started; `stack <tid> <jid>` gives one thread's Java frames, contended monitor and native stack. Only for a run of an app and the system broker, not an install |
 | `WINAPK_SHORT_DATA_DIR=0` | Test hook | The app's data directory by its long name, not the 8.3 one (`-Dwinapk.data.dir`). For Wine, which makes short names up and does not find a new file by one: without it every save through a temporary file fails there. `run_app_wine.sh` and the sweep under `--launcher wine` set it |
 | `WINAPK_HEADLESS=1` | Test hook | No window; `WINAPK_HEADLESS_FRAME=<file.bmp>` saves the last frame and `WINAPK_HEADLESS_EXIT_AFTER_FRAMES=<n>` exits after that many presented frames (an idle app counts too). stderr is unbuffered, and a log line of the framework's or of a guest library's goes out in one write (`include/winapk/log_line.h`), so the probe's and the layout sweep's `PROBE` lines on stdout never land inside one |
@@ -3990,13 +3989,11 @@ every such change is listed here:
   deleted. The Mac's engine does not call it; upstream's `macapkMaterializeAssetPage` is as upstream had it.
 - `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`
   (`WINAPK_LOCALES`) first, when the host passes it; otherwise as before.
-- `runtime/java/android/telephony/TelephonyManager.java`, `runtime/java/com/macapk/gms/GoogleAuthClient.java`
-  and the new `runtime/java/com/macapk/loader/HostRegion.java`: `getSimCountryIso()`, `getNetworkCountryIso()`
-  and the Google sign-in's `device_country` are Windows' "Country or region" (`-Dwinapk.country`, the host's
-  `windows_country_iso`: `GetUserDefaultGeoName`, else the GeoID's ISO code), not the default locale's
-  region, which the JDK takes from the display language: Windows in English (United States) told apps a user
-  in Israel was in the US. The locale's region stays the fallback, then "us". Test:
-  `windows/test/java/android/telephony/HostCountryTest.java` (CI).
+- `runtime/java/android/telephony/TelephonyManager.java`: `getSimCountryIso()` and `getNetworkCountryIso()`
+  are Windows' "Country or region" (`-Dwinapk.country`, the host's `windows_country`:
+  `GetUserDefaultGeoName`), not the default locale's region, which the JDK takes from the display
+  language: Windows in English (United States) told apps a user in Israel was in the US. The locale's
+  region stays the fallback, then "us". Test: `windows/test/java/android/telephony/HostCountryTest.java` (CI).
 - `runtime/java/android/os/Handler.java`: the callback field is AOSP's `mCallback` (upstream named it
   `callback`). Apps and SDKs replace `ActivityThread.mH`'s by reflection to see each message first; AliExpress
   starts its SDKs from it on API 35 and up, and its first activity crashed with `TshellInitializedError` when

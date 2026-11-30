@@ -630,10 +630,12 @@ public final class GoogleAuthClient {
         try { return android.os.Build.VERSION.SDK_INT; } catch (Throwable t) { return 30; }
     }
 
-    /** device_country/operatorCountry: the SIM's and network's country on a phone, here Windows'
-     *  "Country or region" (HostRegion), as TelephonyManager answers apps. */
     private static String countryCode() {
-        return com.macapk.loader.HostRegion.countryIso();
+        try {
+            String c = java.util.Locale.getDefault().getCountry();
+            if (c != null && !c.isEmpty()) return c.toLowerCase(java.util.Locale.ROOT);
+        } catch (Throwable ignored) {}
+        return "us";
     }
 
     private static String env(String name, String def) {
