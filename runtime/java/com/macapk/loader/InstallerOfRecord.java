@@ -90,12 +90,25 @@ public final class InstallerOfRecord {
      * may see.
      */
     public static String reported(String pkg, boolean installed) {
+        // A third-party store the launcher knows (launcher/third_party_stores.h) installed it: that store is
+        // named, as on a phone, whatever the switch says. Its record is the launcher's (the install helper
+        // writes it), never the asking app's.
+        String own = pkg == null ? null : load().getProperty(pkg);
+        if (installed && own != null && selfReporting(own)) return own;
         if (installed && pkg != null && !pkg.isEmpty()
                 && !MacApkPackageManager.InstalledRegistry.denied(pkg)  // Play, Play services, GSF
                 && playDefaultOn() && playPresent.getAsBoolean()) {
             return PLAY;
         }
         return get(pkg);
+    }
+
+    /** Whether `installer` is one of WINAPK_SELF_REPORTING_INSTALLERS (comma-separated packages). */
+    static boolean selfReporting(String installer) {
+        String list = env.apply("WINAPK_SELF_REPORTING_INSTALLERS");
+        if (list == null || list.isEmpty() || installer == null) return false;
+        for (String s : list.split(",")) if (s.trim().equals(installer)) return true;
+        return false;
     }
 
     public static final String PLAY = "com.android.vending";

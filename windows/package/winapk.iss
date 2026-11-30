@@ -71,9 +71,16 @@ english.OpenWinApk=Open Win.apk
 hebrew.OpenWinApk=פתיחת Win.apk
 english.Optimizing=Preparing the Android framework for faster app starts...
 hebrew.Optimizing=מכין את מסגרת Android להפעלה מהירה של אפליקציות...
+english.StoresGroup=Other parties' stores (anyone can publish apps in them, and Win.apk does not check them):
+hebrew.StoresGroup=חנויות של צד שלישי (כל אחד יכול להעלות אליהן אפליקציות, ו-Win.apk לא בודק אותן):
+english.StoreOgenPlay=OgenPlay (ogenplay.com)
+hebrew.StoreOgenPlay=עוגן פליי (ogenplay.com)
 
 [Tasks]
 Name: desktopicon; Description: "{cm:DesktopIcon}"
+; Third-party stores (launcher/third_party_stores.h): off unless ticked, the same switch as Settings > Stores. Not
+; ticked leaves the switch as it is, so an update never turns off a store the user turned on.
+Name: storeogenplay; Description: "{cm:StoreOgenPlay}"; GroupDescription: "{cm:StoresGroup}"; Flags: unchecked
 
 [InstallDelete]
 ; The Java runtime is replaced whole: files an older one had and this one has
@@ -108,6 +115,8 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{{B5A3C1E2-7D4F-4C8B-9E61-2F0A8D3C5B
 ; The apps' shortcuts go with the uninstall (remove-shortcuts below) while the library stays: a reinstall's launcher
 ; then writes them all again (refresh_app_shortcuts), which it does once per ShortcutVersion.
 Root: HKCU; Subkey: "Software\Win.apk"; ValueType: none; ValueName: "ShortcutVersion"; Flags: uninsdeletevalue
+; A store ticked on the Tasks page: its switch in Settings > Stores (the launcher's extra_store_setting).
+Root: HKCU; Subkey: "Software\Win.apk"; ValueType: dword; ValueName: "StoreOgenPlay"; ValueData: 1; Tasks: storeogenplay
 
 [UninstallDelete]
 ; The apps' shortcuts the library made (Start > Win.apk Apps).

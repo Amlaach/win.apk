@@ -47,6 +47,7 @@
 #include "../launcher/maintenance.h"
 #include "../launcher/settings.h"
 #include "../launcher/store_app.h"
+#include "../launcher/third_party_stores.h"
 #include "../launcher/updates.h"
 
 namespace {
@@ -1051,6 +1052,48 @@ void test_library_files() {
 
 }  // namespace
 
+// third_party_stores.h: which store an app is, an update's signer, and when a store's install asks first.
+void test_third_party_stores() {
+    std::printf("third-party stores\n");
+    using namespace winapk::launcher;
+    const ThirdPartyStore* og = third_party_store_of("com.ayala.ogenplay");
+    check("OgenPlay is a store, by package", og != nullptr && std::string(og->package) == "com.ayala.ogenplay");
+    check("another package is not", third_party_store_of("com.ayala.ogenplay.fake") == nullptr);
+    check("each pinned signer is a SHA-256 in lowercase hex", [] {
+        for (const ThirdPartyStore& s : kThirdPartyStores) {
+            const std::string h = s.signer;
+            if (h.size() != 64) return false;
+            for (char c : h)
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }());
+    check("the self-reporting list names every store", self_reporting_installers() == "com.ayala.ogenplay");
+    check("signed_by: one of several signers", signed_by("aa,bb", "bb") && !signed_by("aa,bb", "cc"));
+    check("signed_by: none read is not signed", !signed_by("", "aa") && !signed_by("aa", ""));
+
+    // An update's signer (PackageManagerService's rule).
+    check("same signer: an update", signer_continues("aa", "", "aa", ""));
+    check("another signer: refused", !signer_continues("aa", "", "bb", ""));
+    check("a key the new APK rotated from the installed one: an update", signer_continues("aa", "", "bb", "aa,bb"));
+    check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
+    check("unknown on either side is not refused", signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+
+    // When a store's install asks.
+    const std::string plain = "android.permission.INTERNET,android.permission.CAMERA";
+    check("an ordinary app: no question", quiet_install(0, 1'000'000, plain) == QuietInstall::kYes);
+    check("a minute after the last: no question", quiet_install(1'000'000, 1'060'000, plain) == QuietInstall::kYes);
+    check("seconds after the last: asks", quiet_install(1'000'000, 1'010'000, plain) == QuietInstall::kAskTooSoon);
+    check("all files access: asks",
+          quiet_install(0, 1'000'000, plain + ",android.permission.MANAGE_EXTERNAL_STORAGE") ==
+              QuietInstall::kAskPermissions);
+    check("reading SMS: asks", quiet_install(0, 1, "android.permission.READ_SMS") == QuietInstall::kAskPermissions);
+    check("the guarded ones are listed",
+          sensitive_permissions("a.B,android.permission.SYSTEM_ALERT_WINDOW,android.permission.INTERNET") ==
+              std::vector<std::string>{"android.permission.SYSTEM_ALERT_WINDOW"});
+    check("a clock gone back is not too soon", quiet_install(2'000'000, 1'000'000, plain) == QuietInstall::kYes);
+}
+
 void test_maintenance() {
     std::printf("background updates' maintenance window\n");
     namespace mw = winapk::launcher::maintenance;
@@ -1208,6 +1251,7 @@ int main() {
     test_debug_threads();
     test_library_files();
     test_maintenance();
+    test_third_party_stores();
     std::printf("%d failed\n", g_failures);
     return g_failures ? 1 : 0;
 }

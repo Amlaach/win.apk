@@ -73,6 +73,7 @@
 #include "unix_socket_dir.h"
 #include "user_folders.h"
 #include "win32_window.h"
+#include "../launcher/third_party_stores.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2604,6 +2605,12 @@ int wmain(int argc, wchar_t** argv) {
         // so the Java side reads one variable; WINAPK_PLAY_INSTALLER, when set, wins.
         if (env_var(L"WINAPK_PLAY_INSTALLER").empty())
             SetEnvironmentVariableW(L"WINAPK_PLAY_INSTALLER", play_installer_setting() ? L"1" : L"0");
+        // The third-party stores (launcher/third_party_stores.h) are the installer an app they installed names,
+        // as on a phone, even while that switch is on.
+        if (env_var(L"WINAPK_SELF_REPORTING_INSTALLERS").empty()) {
+            const std::string stores = winapk::launcher::self_reporting_installers();
+            SetEnvironmentVariableW(L"WINAPK_SELF_REPORTING_INSTALLERS", std::wstring(stores.begin(), stores.end()).c_str());
+        }
     }
 
     // --system: the broker. One per user session: a second one exits at once.

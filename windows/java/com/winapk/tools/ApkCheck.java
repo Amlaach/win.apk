@@ -26,6 +26,14 @@
 //             gives none; 0 when unknown)
 //   VERSIONCODE, VERSIONNAME  the base manifest's versionCode and versionName
 //   SDK       the newest API level Win.apk presents (PresentedSdk's ceiling)
+//   SIGNER    the SHA-256 of each current signer's certificate, lowercase hex, comma-separated (empty when
+//             the signature does not verify)
+//   PAST      the SHA-256 of each certificate of the rotation lineage, oldest first (empty without one)
+//   SUBJECT   the first signer's subject (RFC 2253), as its owner wrote it: nobody vouches for it
+//   PERMISSIONS  the base manifest's <uses-permission> and <uses-permission-sdk-23> names, comma-separated
+// The launcher's install helper reads SIGNER and PAST to refuse an update signed by another key (as
+// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and PERMISSIONS to decide whether a
+// third-party store's install asks first (launcher/third_party_stores.h).
 // The launcher refuses a file whose native code has no x86_64 build, or whose
 // minSdkVersion is above SDK: neither would run. CI's "Google's pinned apps"
 // step reads the same lines for the versions launcher/google_apps.h pins.
@@ -123,9 +131,41 @@ public final class ApkCheck {
         out.println("VERSIONCODE\t" + manifest.versionCode);
         out.println("VERSIONNAME\t" + oneLine(manifest.versionName));
         out.println("SDK\t" + presentedCeiling());
+        out.println("SIGNER\t" + digests(r.verified ? r.signers : null));
+        out.println("PAST\t" + digests(r.verified ? r.past : null));
+        out.println("SUBJECT\t" + oneLine(r.verified && !r.signers.isEmpty() ? subject(r.signers.get(0)) : ""));
+        out.println("PERMISSIONS\t" + String.join(",", manifest.permissions));
         System.err.println("[verify] " + file + ": " + pkg + (r.verified ? " verified" : " NOT verified ("
                 + r.reason + ")") + (google ? ", signed by Google" : ""));
         return !r.verified ? 3 : google ? 0 : 4;
+    }
+
+    /** The SHA-256 of each DER certificate, lowercase hex, comma-separated; empty for none. */
+    static String digests(List<byte[]> certs) {
+        if (certs == null) return "";
+        StringBuilder out = new StringBuilder();
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (byte[] der : certs) {
+                if (out.length() > 0) out.append(',');
+                for (byte b : md.digest(der)) out.append(String.format("%02x", b & 0xff));
+            }
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);  // every JDK has SHA-256
+        }
+        return out.toString();
+    }
+
+    /** A DER certificate's subject, RFC 2253; empty when it does not parse. */
+    static String subject(byte[] der) {
+        try {
+            java.security.cert.X509Certificate c = (java.security.cert.X509Certificate)
+                    java.security.cert.CertificateFactory.getInstance("X.509")
+                            .generateCertificate(new java.io.ByteArrayInputStream(der));
+            return c.getSubjectX500Principal().getName();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** The ABIs of the lib/<abi>/*.so entries of an APK, or of every APK inside a bundle. */
@@ -158,6 +198,7 @@ public final class ApkCheck {
         int minSdk, targetSdk;
         long versionCode;
         String versionName = "";
+        Set<String> permissions = new TreeSet<>();
     }
 
     /** The base manifest's <uses-sdk> and version, each attribute by name or by its resource id. A
@@ -177,6 +218,7 @@ public final class ApkCheck {
         }
         // android.R.attr's minSdkVersion, targetSdkVersion, versionCode, versionName
         final int minSdkAttr = 0x0101020c, targetSdkAttr = 0x01010270, codeAttr = 0x0101021b, nameAttr = 0x0101021c;
+        final int androidName = 0x01010003;  // android:name
         ByteBuffer b = ByteBuffer.wrap(axml).order(ByteOrder.LITTLE_ENDIAN);
         List<String> strings = null;
         int[] ids = new int[0];
@@ -196,7 +238,8 @@ public final class ApkCheck {
                 int element = b.getInt(pos + headerSize + 4);
                 String tag = element >= 0 && element < strings.size() ? strings.get(element) : "";
                 boolean usesSdk = "uses-sdk".equals(tag) && !sdk, root = "manifest".equals(tag);
-                if (usesSdk || root) {
+                boolean perm = "uses-permission".equals(tag) || "uses-permission-sdk-23".equals(tag);
+                if (usesSdk || root || perm) {
                     int attrStart = b.getShort(pos + headerSize + 8) & 0xffff;
                     int attrSize = b.getShort(pos + headerSize + 10) & 0xffff;
                     int count = b.getShort(pos + headerSize + 12) & 0xffff;
@@ -209,7 +252,9 @@ public final class ApkCheck {
                         boolean integer = dataType == 0x10 || dataType == 0x11;
                         int raw = b.getInt(a + 8);
                         String v = raw >= 0 && raw < strings.size() ? strings.get(raw) : null;
-                        if (usesSdk && (id == minSdkAttr || "minSdkVersion".equals(n))) {
+                        if (perm && (id == androidName || "name".equals(n))) {
+                            if (v != null && !v.isEmpty() && v.indexOf(',') < 0) out.permissions.add(v);
+                        } else if (usesSdk && (id == minSdkAttr || "minSdkVersion".equals(n))) {
                             out.minSdk = integer ? data : level(v);
                         } else if (usesSdk && (id == targetSdkAttr || "targetSdkVersion".equals(n))) {
                             out.targetSdk = integer ? data : level(v);
