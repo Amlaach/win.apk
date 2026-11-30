@@ -692,6 +692,13 @@ public final class HostUrlIntake {
         sOwnPkg = ownPkg;
         sPm = pm;
         sHandoffDir = handoffDirFor(SharedStorage.androidRoot());
+        if (sHandoffDir == null) {
+            // Windows: the app's host-urls folder, where a second start of the app with
+            // WINAPK_VIEW_URL leaves an App Link opened outside it (runtime_main.cpp
+            // hand_url_to_running) before it rings ring_host_url_intake.
+            String inbox = System.getProperty("winapk.url.inbox");
+            if (inbox != null && !inbox.isEmpty()) sHandoffDir = new File(inbox);
+        }
         sBooted = true;
         List<Intent> arrivals = takeResolved();
         if (arrivals.isEmpty()) return null;

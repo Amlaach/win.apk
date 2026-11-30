@@ -29,6 +29,8 @@
 // the library, and the hidden launcher waits for a window it opened only when the user did not close the library.
 // Which app a file is (launcher/installs.h, place_install): the app of its package, whatever the file's name; a
 // downgrade asked first; another package's file never over an app of the same name.
+// App Links opened outside the app (launcher/app_links.h): the host of a link, which declared hosts cover it (a
+// wildcard its domain and the names under it, never a name that only ends the same), and applinks.txt read.
 // The choice settings (launcher/settings.h): a value the Settings page never writes is the default, 0, both for what
 // is drawn and for what the page shows chosen.
 
@@ -40,6 +42,7 @@
 #include <string>
 #include <vector>
 
+#include "../launcher/app_links.h"
 #include "../launcher/app_runs.h"
 #include "../launcher/debug_threads.h"
 #include "../launcher/installs.h"
@@ -1196,9 +1199,44 @@ void test_settings() {
     check("a phone size past the list is the first", st::choice(9, 6) == 0 && st::choice(5, 6) == 5);
 }
 
+void test_app_links() {
+    std::printf("app links\n");
+    namespace al = winapk::launcher::app_links;
+    check("an https link's host, lower-cased", al::host_of("https://DeepLinks.Example.com/patient/?oobCode=x") ==
+                                                   "deeplinks.example.com");
+    check("user info and port dropped", al::host_of("http://u:p@a.example.com:8443/x") == "a.example.com");
+    check("a trailing dot dropped", al::host_of("https://a.example.com./") == "a.example.com");
+    check("a host with nothing after it", al::host_of("https://a.example.com") == "a.example.com" &&
+                                              al::host_of("https://a.example.com?q#f") == "a.example.com");
+    check("not a web link: no host", al::host_of("intent://x#Intent;end").empty() && al::host_of("mailto:a@b").empty() &&
+                                         al::host_of("javascript:alert(1)").empty());
+    check("an IP literal or a bad name: no host",
+          al::host_of("https://[::1]/").empty() && al::host_of("https://a b.com/").empty());
+    check("an exact host covers itself only", al::host_covered("a.example.com", "a.example.com") &&
+                                                  !al::host_covered("b.a.example.com", "a.example.com") &&
+                                                  !al::host_covered("example.com", "a.example.com"));
+    check("a wildcard covers its domain and the names under it",
+          al::host_covered("example.com", "*.example.com") && al::host_covered("x.example.com", "*.example.com") &&
+              al::host_covered("y.x.example.com", "*.example.com"));
+    check("a wildcard never covers a name that only ends the same", !al::host_covered("badexample.com", "*.example.com") &&
+                                                                        !al::host_covered("example.com.evil", "*.example.com"));
+    check("case does not matter", al::host_covered("A.EXAMPLE.com", "a.example.COM"));
+    check("no host is covered by nothing", !al::host_covered("", "*.example.com") && !al::any_covers("a.com", std::vector<al::Link>{}));
+    using L = al::Link;
+    const std::vector<L> links = al::parse_hosts_file(
+        "# Win.apk: the App Links\r\nDeepLinks.Example.com\t/patient\r\n\n  *.example.org \nbad host\n"
+        "a.example.com\t/maps\na.example.com\t/x y\nb.example.com\tno-slash\nc.example.com\t/a*b\n"
+        "x*.example.net\ndeeplinks.example.com\t/patient\n");
+    check("applinks.txt: host and prefix; comments, blanks, bad names, bad prefixes and repeats skipped",
+          links == std::vector<L>{{"deeplinks.example.com", "/patient"}, {"*.example.org", ""}, {"a.example.com", "/maps"}});
+    check("applinks.txt with no links", al::parse_hosts_file("# none\n").empty() && al::parse_hosts_file("").empty());
+    check("a link's host covers", al::any_covers("x.example.org", links) && !al::any_covers("example.net", links));
+}
+
 int main() {
     test_runs();
     test_settings();
+    test_app_links();
     test_install_sets();
     test_place_install();
     test_installs();

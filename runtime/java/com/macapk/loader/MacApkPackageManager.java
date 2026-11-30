@@ -3083,7 +3083,7 @@ public final class MacApkPackageManager extends PackageManager {
      *  "which apps are browsers?" probe) matches no such filter, so an app's
      *  own https deep links no longer make it look like a browser. "0"
      *  restores the scheme-only filter (any authority of a declared scheme). */
-    private static android.content.IntentFilter macapkFrameworkFilter(Manifest.IntentFilterEntry f,
+    static android.content.IntentFilter macapkFrameworkFilter(Manifest.IntentFilterEntry f,
                                                                       java.util.List<String> schemes,
                                                                       java.util.List<String> types) {
         android.content.IntentFilter real = new android.content.IntentFilter();
@@ -3114,6 +3114,38 @@ public final class MacApkPackageManager extends PackageManager {
         }
         real.setPriority(f.priority);
         return real;
+    }
+
+    /** Would a browser's VIEW of `url` (CATEGORY_BROWSABLE, as Chromium adds it)
+     *  reach an enabled, exported activity of `m` through a filter that also
+     *  takes CATEGORY_DEFAULT (startActivity's MATCH_DEFAULT_ONLY)? The same
+     *  IntentFilter as resolution builds (macapkFrameworkFilter: scheme, host,
+     *  port and path), with no PackageManager: Win.apk.exe asks it of an APK
+     *  for a link opened outside the app (AppLinks.outsideCheck), so a link
+     *  whose path the app does not take stays in the browser, as on a device. */
+    static boolean macapkWebLinkMatches(Manifest m, String url) {
+        if (m == null || m.activities == null || url == null) return false;
+        android.net.Uri u = android.net.Uri.parse(url);
+        if (u.getScheme() == null) return false;
+        java.util.Set<String> cats = new java.util.HashSet<>(java.util.Arrays.asList(
+                android.content.Intent.CATEGORY_BROWSABLE, android.content.Intent.CATEGORY_DEFAULT));
+        for (Manifest.ActivityEntry a : m.activities.values()) {
+            if (a == null || !a.enabled || !a.exported) continue;
+            for (Manifest.IntentFilterEntry f : a.filters) {
+                if (!f.actions.contains(android.content.Intent.ACTION_VIEW)
+                        || !f.categories.contains(android.content.Intent.CATEGORY_BROWSABLE)
+                        || !f.categories.contains(android.content.Intent.CATEGORY_DEFAULT)) {
+                    continue;
+                }
+                android.content.IntentFilter real = macapkFrameworkFilter(f, macapkResolvedDataValues(f.schemes),
+                        macapkResolvedDataValues(f.mimeTypes));
+                if (real != null && real.match(android.content.Intent.ACTION_VIEW, null, u.getScheme(), u, cats,
+                        "Win.apk.applinks") >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** MACAPK_INTENT_DATA_MATCH (default ON): manifest filters carry their

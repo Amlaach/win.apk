@@ -95,6 +95,10 @@ void set_app_user_model_id(const std::wstring& app_name);
 // it once on a Java thread first. native_cocoa.cpp.
 void prepare_host_url_queue(JNIEnv* env);
 void queue_host_url(JNIEnv* env, const std::wstring& url);
+// A URL was left in the app's host-urls folder (HostUrlIntake's inbox, -Dwinapk.url.inbox) by a second
+// start of the app (WINAPK_VIEW_URL): HostUrlIntake.macapkOnHostUrl drains it. Any thread; nothing before
+// the JVM exists (Boot reads the folder then). native_cocoa.cpp.
+void ring_host_url_intake();
 
 // The App Link sign-in window (native_browser_tab.cpp): `url` in a WebView2
 // window whose navigation to `return_prefix` (AppLinks' redirect_uri without

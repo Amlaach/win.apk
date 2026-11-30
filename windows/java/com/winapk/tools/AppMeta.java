@@ -25,6 +25,10 @@
 // manifest order: exported and enabled, as ActivityStarter requires of a
 // start from another uid. The library offers them when the app is opened.
 //
+// <app dir>/applinks.txt lists the links of its android:autoVerify hosts, each
+// host with the path prefixes its filters take (AppLinks.HOSTS_FILE), which Win.apk's browser extension watches for: an App
+// Link opened outside the app goes to it (launcher/app_links.h).
+//
 // It also verifies the installed APKs' signature (ApkVerification: apksig over
 // base.apk and every split), so the verdict is in the install log and in the
 // verification cache before the app's first start.
@@ -72,6 +76,13 @@ public final class AppMeta {
                 }
             }
             save(new File(appDir, "package.txt"), text.toString());
+            // The App Link hosts, for Win.apk's browser extension (AppLinks.HOSTS_FILE).
+            try {
+                com.macapk.loader.AppLinks.writeHostsFile(new File(appDir),
+                        com.macapk.loader.AppLinks.declaredLinks(apkPath));
+            } catch (Throwable t) {
+                System.err.println("[win.apk] writing the app's App Link hosts failed: " + t);
+            }
             label = resolve(mf.applicationLabel, apkPath, pkg);
         } catch (Throwable t) {
             System.err.println("[win.apk] reading the app's name failed: " + t);
