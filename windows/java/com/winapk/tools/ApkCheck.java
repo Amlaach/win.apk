@@ -31,8 +31,11 @@
 //   PAST      the SHA-256 of each certificate of the rotation lineage, oldest first (empty without one)
 //   SUBJECT   the first signer's subject (RFC 2253), as its owner wrote it: nobody vouches for it
 //   PERMISSIONS  the base manifest's <uses-permission> and <uses-permission-sdk-23> names, comma-separated
+//   BINDS     the permissions the base manifest's <service android:permission> guard its services with,
+//             comma-separated: a BIND_ACCESSIBILITY_SERVICE, BIND_VPN_SERVICE... service is declared there,
+//             not in <uses-permission>
 // The launcher's install helper reads SIGNER and PAST to refuse an update signed by another key (as
-// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and PERMISSIONS to decide whether a
+// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and PERMISSIONS and BINDS to decide whether a
 // third-party store's install asks first (launcher/third_party_stores.h).
 // The launcher refuses a file whose native code has no x86_64 build, or whose
 // minSdkVersion is above SDK: neither would run. CI's "Google's pinned apps"
@@ -135,6 +138,7 @@ public final class ApkCheck {
         out.println("PAST\t" + digests(r.verified ? r.past : null));
         out.println("SUBJECT\t" + oneLine(r.verified && !r.signers.isEmpty() ? subject(r.signers.get(0)) : ""));
         out.println("PERMISSIONS\t" + String.join(",", manifest.permissions));
+        out.println("BINDS\t" + String.join(",", manifest.binds));
         System.err.println("[verify] " + file + ": " + pkg + (r.verified ? " verified" : " NOT verified ("
                 + r.reason + ")") + (google ? ", signed by Google" : ""));
         return !r.verified ? 3 : google ? 0 : 4;
@@ -199,6 +203,7 @@ public final class ApkCheck {
         long versionCode;
         String versionName = "";
         Set<String> permissions = new TreeSet<>();
+        Set<String> binds = new TreeSet<>();
     }
 
     /** The base manifest's <uses-sdk> and version, each attribute by name or by its resource id. A
@@ -219,6 +224,7 @@ public final class ApkCheck {
         // android.R.attr's minSdkVersion, targetSdkVersion, versionCode, versionName
         final int minSdkAttr = 0x0101020c, targetSdkAttr = 0x01010270, codeAttr = 0x0101021b, nameAttr = 0x0101021c;
         final int androidName = 0x01010003;  // android:name
+        final int androidPermission = 0x01010006;  // android:permission
         ByteBuffer b = ByteBuffer.wrap(axml).order(ByteOrder.LITTLE_ENDIAN);
         List<String> strings = null;
         int[] ids = new int[0];
@@ -239,7 +245,8 @@ public final class ApkCheck {
                 String tag = element >= 0 && element < strings.size() ? strings.get(element) : "";
                 boolean usesSdk = "uses-sdk".equals(tag) && !sdk, root = "manifest".equals(tag);
                 boolean perm = "uses-permission".equals(tag) || "uses-permission-sdk-23".equals(tag);
-                if (usesSdk || root || perm) {
+                boolean service = "service".equals(tag);
+                if (usesSdk || root || perm || service) {
                     int attrStart = b.getShort(pos + headerSize + 8) & 0xffff;
                     int attrSize = b.getShort(pos + headerSize + 10) & 0xffff;
                     int count = b.getShort(pos + headerSize + 12) & 0xffff;
@@ -254,6 +261,8 @@ public final class ApkCheck {
                         String v = raw >= 0 && raw < strings.size() ? strings.get(raw) : null;
                         if (perm && (id == androidName || "name".equals(n))) {
                             if (v != null && !v.isEmpty() && v.indexOf(',') < 0) out.permissions.add(v);
+                        } else if (service && (id == androidPermission || "permission".equals(n))) {
+                            if (v != null && !v.isEmpty() && v.indexOf(',') < 0) out.binds.add(v);
                         } else if (usesSdk && (id == minSdkAttr || "minSdkVersion".equals(n))) {
                             out.minSdk = integer ? data : level(v);
                         } else if (usesSdk && (id == targetSdkAttr || "targetSdkVersion".equals(n))) {

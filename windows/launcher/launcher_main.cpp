@@ -457,6 +457,10 @@ const wchar_t* tr(const wchar_t* en) {
          L"לא הותקנה: היא חתומה על ידי מפתח אחר מזה של {0} המותקנת."},
         {L"Not installed: it is an older version than the installed {0}.",
          L"לא הותקנה: זו גרסה ישנה יותר מ-{0} המותקנת."},
+        {L"Not installed: its signature does not verify, so it cannot replace the installed {0}.",
+         L"לא הותקנה: החתימה שלה לא מאומתת, ולכן היא לא יכולה להחליף את {0} המותקנת."},
+        {L"{0} asks to install it. Who signed it could not be checked.",
+         L"{0} מבקשת להתקין אותה. לא ניתן לבדוק מי חתם עליה."},
         {L"Getting the Store…", L"מוריד את החנות…"},
         {L"Downloading the Store… {0}%", L"מוריד את החנות… {0}%"},
         {L"Installing the Store…", L"מתקין את החנות…"},
@@ -11822,6 +11826,75 @@ int helper_install_ui(const fs::path& apk, const std::wstring& name, const std::
     return g_helper_code < 0 ? helper_report(helper_fail(5, "install", "the install window closed")) : g_helper_code;
 }
 
+// The file an app hands the helper, copied to where the asking app cannot change it between the checks and
+// the install: what is verified (signer, version, permissions) is then what is installed. The copy is
+// written through a handle no one else may open, then held open read-only with read sharing only, so no
+// process can write, rename or delete it until the helper ends; its SHA-256, taken while it was written, is
+// checked again once it is held, which closes the moment between the two handles.
+struct StagedApk {
+    fs::path path;
+    HANDLE hold = INVALID_HANDLE_VALUE;
+    StagedApk() = default;
+    StagedApk(const StagedApk&) = delete;
+    StagedApk& operator=(const StagedApk&) = delete;
+    ~StagedApk() {
+        if (hold != INVALID_HANDLE_VALUE) CloseHandle(hold);
+        std::error_code ec;
+        if (!path.empty()) fs::remove(path, ec);
+    }
+};
+
+bool stage_apk(const fs::path& source, StagedApk* out) {
+    std::error_code ec;
+    const fs::path dir = data_dir() / L"stores" / L"staging";
+    fs::create_directories(dir, ec);
+    GUID g{};
+    if (FAILED(CoCreateGuid(&g))) return false;
+    wchar_t id[64];
+    StringFromGUID2(g, id, 64);
+    std::wstring ext = source.extension().wstring();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+    const fs::path target = dir / (std::wstring(id) + ext);
+    HANDLE in = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (in == INVALID_HANDLE_VALUE) return false;
+    HANDLE w = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (w == INVALID_HANDLE_VALUE) {
+        CloseHandle(in);
+        return false;
+    }
+    out->path = target;  // removed by ~StagedApk whatever happens next
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) &&
+              BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0));
+    std::vector<unsigned char> buf(1 << 20);
+    DWORD n = 0;
+    while (ok && ReadFile(in, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) && n > 0) {
+        DWORD written = 0;
+        ok = WriteFile(w, buf.data(), n, &written, nullptr) && written == n &&
+             BCRYPT_SUCCESS(BCryptHashData(hash, buf.data(), n, 0));
+    }
+    unsigned char digest[32] = {};
+    ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0));
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    CloseHandle(in);
+    ok = FlushFileBuffers(w) && ok;
+    CloseHandle(w);
+    if (!ok) return false;
+    out->hold = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out->hold == INVALID_HANDLE_VALUE) return false;
+    static const char kHex[] = "0123456789abcdef";
+    std::string want;
+    for (unsigned char c : digest) {
+        want += kHex[c >> 4];
+        want += kHex[c & 15];
+    }
+    return sha256_of(target) == want;
+}
+
 int helper_main(int argc, wchar_t** argv) {
     const std::wstring verb = argv[1];
     std::wstring apk, package, source, requestor;
@@ -11865,6 +11938,11 @@ int helper_main(int argc, wchar_t** argv) {
     std::error_code ec;
     if (apk.empty() || !fs::is_regular_file(apk, ec)) return helper_fail(2, "args", "no --apk file");
     if (!is_app_file(apk)) return helper_fail(6, "invalid-apk", "not an .apk/.apkm/.xapk/.apks");
+    // From here on the helper's own copy: checked and installed as the same bytes (stage_apk).
+    StagedApk staged;
+    if (!stage_apk(apk, &staged))
+        return helper_fail(5, "install", "could not copy the app to " + wide_to_utf8(staged.path.wstring()));
+    apk = staged.path.wstring();
 
     // Which app this is decides what it replaces, so it is read first; with it, who signed it and what it asks
     // for (winapk-runtime --verify-apk, ApkCheck).
@@ -11886,10 +11964,22 @@ int helper_main(int argc, wchar_t** argv) {
     const std::wstring wpkg = utf8_to_wide(pkg);
     // An update keeps its signer and does not go back a version, whoever installs it, as PackageManagerService
     // refuses (INSTALL_FAILED_UPDATE_INCOMPATIBLE, INSTALL_FAILED_VERSION_DOWNGRADE). Decided here, where the asking
-    // app cannot reach, not only in its own process (PackageInstallerBackend.checkUpdate). What cannot be read on
-    // either side is not refused.
+    // app cannot reach, not only in its own process (PackageInstallerBackend.checkUpdate). An update whose own
+    // signature does not verify is refused (PackageManagerService: INSTALL_PARSE_FAILED_NO_CERTIFICATES): with
+    // no signer read it could otherwise claim any installed app. An installed copy that cannot be read is not
+    // refused, but nothing is installed over it without the user's answer (`known`).
+    const bool verified = fact(facts, "VERIFIED") == "1";
+    bool known = verified;
     if (update) {
+        if (!verified) {
+            helper_notice(existing, tr(L"App not installed."),
+                          fmt(L"Not installed: its signature does not verify, so it cannot replace the installed {0}.",
+                              {existing->label}));
+            return helper_fail(5, "update-incompatible",
+                               "INSTALL_PARSE_FAILED_NO_CERTIFICATES: the update of " + pkg + " is not signed");
+        }
         const std::map<std::string, std::string> have = apk_facts(existing->apk, helper_log);
+        known = !fact(have, "SIGNER").empty();
         if (!winapk::launcher::signer_continues(fact(have, "SIGNER"), fact(have, "PAST"), fact(facts, "SIGNER"),
                                                 fact(facts, "PAST"))) {
             helper_notice(existing, tr(L"App not installed."),
@@ -11911,10 +12001,23 @@ int helper_main(int argc, wchar_t** argv) {
     // A third-party store the user turned on, the copy its developer signed (third_party_stores.h): it installs
     // as a phone's store does, without the question, unless the app asks for a guarded permission or installs
     // follow each other faster than a person taps; and it is the app's installer of record.
+    // What it asks for: its <uses-permission>s and the BIND_* permissions its services are declared with.
+    const std::string asks = fact(facts, "PERMISSIONS") + "," + fact(facts, "BINDS");
     const winapk::launcher::ThirdPartyStore* store = appops::caller_third_party_store();
     winapk::launcher::QuietInstall quiet = winapk::launcher::QuietInstall::kYes;
     if (store) {
-        quiet = winapk::launcher::quiet_install(last_quiet_install(*store), now_ms(), fact(facts, "PERMISSIONS"));
+        // One helper at a time decides and notes a store's quiet install: helpers started together would all
+        // read the same last install and go on without the question.
+        HANDLE gate = CreateMutexW(nullptr, FALSE, (L"Local\\WinApk.StoreQuietInstall." + std::wstring(store->id)).c_str());
+        if (gate) WaitForSingleObject(gate, 60'000);
+        quiet = winapk::launcher::quiet_install(last_quiet_install(*store), now_ms(), asks);
+        // A file whose signer is not known (its own, or the installed copy's) is never installed unasked.
+        if (!known && quiet == winapk::launcher::QuietInstall::kYes) quiet = winapk::launcher::QuietInstall::kAskUnsigned;
+        if (quiet == winapk::launcher::QuietInstall::kYes) note_quiet_install(*store);
+        if (gate) {
+            ReleaseMutex(gate);
+            CloseHandle(gate);
+        }
         g_helper_installer = store->package;
     }
     const std::wstring asker = store ? std::wstring(tr(store->name)) : who;
@@ -11937,13 +12040,15 @@ int helper_main(int argc, wchar_t** argv) {
                               : fmt(L"{0} asks to install it.", {asker});
     if (store && quiet == winapk::launcher::QuietInstall::kAskPermissions) {
         std::wstring list;
-        for (const std::string& p : winapk::launcher::sensitive_permissions(fact(facts, "PERMISSIONS"))) {
+        for (const std::string& p : winapk::launcher::sensitive_permissions(asks)) {
             const size_t dot = p.rfind('.');
             list += (list.empty() ? L"" : L", ") + utf8_to_wide(dot == std::string::npos ? p : p.substr(dot + 1));
         }
         why = fmt(L"{0} asks to install it. It asks for: {1}.", {asker, list});
     } else if (store && quiet == winapk::launcher::QuietInstall::kAskTooSoon) {
         why = fmt(L"{0} asks to install another app right after the last one.", {asker});
+    } else if (store && quiet == winapk::launcher::QuietInstall::kAskUnsigned) {
+        why = fmt(L"{0} asks to install it. Who signed it could not be checked.", {asker});
     }
     const bool quietly = store && quiet == winapk::launcher::QuietInstall::kYes;
     const bool agreed =
@@ -11951,7 +12056,7 @@ int helper_main(int argc, wchar_t** argv) {
         (update ? helper_consent(existing, tr(L"Do you want to update this app?"), why, tr(L"Update"))
                 : helper_consent(nullptr, tr(L"Do you want to install this app?"), why, tr(L"Install"), wpkg));
     if (!agreed) return helper_fail(3, "consent", "declined");
-    if (store) note_quiet_install(*store);
+    if (store && !quietly) note_quiet_install(*store);  // a quiet one was noted when decided
     helper_progress(0.1, "consented");
 
     const std::wstring name = update ? existing->name : file_name_safe(wpkg);

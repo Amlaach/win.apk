@@ -127,7 +127,8 @@ inline std::vector<std::string> sensitive_permissions(const std::string& csv) {
 constexpr uint64_t kQuietInstallGapMs = 60'000;
 
 // Why a store's install asks the user although it could go on without the question.
-enum class QuietInstall { kYes, kAskPermissions, kAskTooSoon };
+// kAskUnsigned: who signed the file (or the installed copy it replaces) could not be read; set by the helper.
+enum class QuietInstall { kYes, kAskPermissions, kAskTooSoon, kAskUnsigned };
 
 // `last_ms`: when the store's previous install went on (0: never); `now_ms`: now; `permissions`: the app's.
 inline QuietInstall quiet_install(uint64_t last_ms, uint64_t now_ms, const std::string& permissions) {

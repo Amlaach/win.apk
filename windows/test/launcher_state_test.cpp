@@ -1092,6 +1092,12 @@ void test_third_party_stores() {
           sensitive_permissions("a.B,android.permission.SYSTEM_ALERT_WINDOW,android.permission.INTERNET") ==
               std::vector<std::string>{"android.permission.SYSTEM_ALERT_WINDOW"});
     check("a clock gone back is not too soon", quiet_install(2'000'000, 1'000'000, plain) == QuietInstall::kYes);
+    // The helper asks with PERMISSIONS + "," + BINDS: a service guarded by BIND_ACCESSIBILITY_SERVICE (ApkCheck's
+    // BINDS, from <service android:permission>) asks, also with no <uses-permission> at all.
+    check("an accessibility service (BINDS): asks",
+          quiet_install(0, 1, plain + ",android.permission.BIND_ACCESSIBILITY_SERVICE") == QuietInstall::kAskPermissions &&
+              quiet_install(0, 1, ",android.permission.BIND_VPN_SERVICE") == QuietInstall::kAskPermissions);
+    check("no permissions and no services: no question", quiet_install(0, 1, ",") == QuietInstall::kYes);
 }
 
 void test_maintenance() {

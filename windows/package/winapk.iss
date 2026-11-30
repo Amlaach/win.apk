@@ -80,7 +80,7 @@ hebrew.StoreOgenPlay=עוגן פליי (ogenplay.com)
 Name: desktopicon; Description: "{cm:DesktopIcon}"
 ; Third-party stores (launcher/third_party_stores.h): off unless ticked, the same switch as Settings > Stores. Not
 ; ticked leaves the switch as it is, so an update never turns off a store the user turned on.
-Name: storeogenplay; Description: "{cm:StoreOgenPlay}"; GroupDescription: "{cm:StoresGroup}"; Flags: unchecked
+Name: storeogenplay; Description: "{cm:StoreOgenPlay}"; GroupDescription: "{cm:StoresGroup}"; Flags: unchecked dontinheritcheck
 
 [InstallDelete]
 ; The Java runtime is replaced whole: files an older one had and this one has
