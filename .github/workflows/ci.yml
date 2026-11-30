@@ -652,6 +652,16 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/appinstall-test)" com.winapk.tools.AppInstallTest \
             "$(cygpath -w "$RUNNER_TEMP/appinstall")" | tee appinstall-test.log
           grep -q "ALL PASSED" appinstall-test.log
+      - name: Run the VMDebug test
+        run: |
+          # dalvik.system.VMDebug has ART's static methods under AOSP's names and descriptors, as
+          # native code finds them with GetStaticMethodID, and reports no debugger attached
+          # (runtime/java/dalvik/system/VMDebug.java; Appdome in clalit.android). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -d build/vmdebug-test windows/test/java/VMDebugTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/vmdebug-test)" VMDebugTest | tee vmdebug-test.log
+          grep -q "ALL PASSED" vmdebug-test.log
       - name: Run the in-memory DEX elements test
         run: |
           # DexPathList.makeInMemoryDexElements and its elements put into a loader's
