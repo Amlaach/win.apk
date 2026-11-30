@@ -474,6 +474,13 @@ int main(int argc, char** argv) {
           !winapk::is_protector_self_terminate(reinterpret_cast<uint64_t>(from_base)));
     check("a PC in no library is not a protector's exit",
           !winapk::is_protector_self_terminate(reinterpret_cast<uint64_t>(&winapk::mini_bionic_resolve)));
+    // A protector's exit is parked only once the app has a window and never on its main thread: before
+    // the first frame (or on the main thread) it goes through, so no process is left without a window.
+    winapk::protector_compat_set_main_thread(100);
+    check("no park before the first frame", !winapk::protector_park_allowed(200) && !winapk::protector_park_allowed(100));
+    winapk::protector_compat_app_shown();
+    check("a worker thread is parked after the first frame", winapk::protector_park_allowed(200));
+    check("the main thread is never parked", !winapk::protector_park_allowed(100));
     check("dlsym on root reaches libc through its system dependency",
           linker.lookup(root, "malloc", nullptr, &error) == winapk::mini_bionic_resolve("malloc"));
 

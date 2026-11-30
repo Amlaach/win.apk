@@ -97,6 +97,7 @@
 #include "winapk/aot_files.h"
 #include "winapk/aot_stamp.h"
 #include "winapk/app_exit.h"
+#include "winapk/protector_compat.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/mini_bionic.h"
 
@@ -2213,6 +2214,8 @@ DWORD WINAPI system_thread(void* param) {
 DWORD WINAPI boot_thread(void* param) {
     auto* b = static_cast<BootArgs*>(param);
     const Options& o = b->options;
+    // The VM's main thread runs the app's main Looper (Boot): a protector's exit there is not defused.
+    winapk::protector_compat_set_main_thread(GetCurrentThreadId());
 
     HMODULE jvm = load_jvm(o.jdk);
     if (!jvm) return 1;

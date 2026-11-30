@@ -49,6 +49,7 @@
 #include "stub_hits.h"
 #include "swap_pacing.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/protector_compat.h"
 
 namespace winapk::host {
 
@@ -1528,6 +1529,7 @@ void hwui_frame_presented(int w, int h, int64_t start_ns, int64_t compose_ns, in
         std::fflush(stderr);
         cds_first_frame();
         machine_load::log_first_frame();
+        winapk::protector_compat_app_shown();  // a window exists: a protector's exit may be defused
     }
     window_gpu_presented(frame == 1);
     constexpr long kWarmupFrames = 90;  // as Win.apk's own views marked the first 90 vsyncs
