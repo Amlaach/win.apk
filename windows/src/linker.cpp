@@ -660,6 +660,24 @@ bool GuestLinker::is_handle(const void* handle) const {
 void* GuestLinker::lookup(void* handle, const char* name, const void* caller, std::string* error) {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     void* found = nullptr;
+    // An arm64 caller gets what its imports of the name bind to (ElfImage's
+    // relocation order): the bridge's intrinsics and the arm64 wrappers of the
+    // shim functions whose structs differ from x86_64's. A library that looks
+    // stat up with dlsym and gets the x86_64 function has 144 bytes written
+    // into its 128-byte struct, over the registers its frame saved above it
+    // (Alibaba's SecurityGuard, libsgmainso).
+    const ElfImage* from = caller ? image_containing(caller) : nullptr;
+    const bool arm64_caller = from && from->is_arm64();
+    auto host_for_caller = [&](const char* sym) -> void* {
+        if (arm64_caller) {
+            if (void* p = arm64::guest_intrinsic(sym)) return p;
+            if (void* p = arm64::abi_override(sym)) return p;
+        }
+        return resolve_host(sym);
+    };
+    auto find_for_caller = [&](GuestLibrary* l, const char* sym) -> void* {
+        return l == system_.get() ? host_for_caller(sym) : find_in(l, sym);
+    };
     if (handle == nullptr || handle == main_.get()) {
         // RTLD_DEFAULT and the main-program handle: the global group in load
         // order, then libc and the other system libraries. (Bionic goes on to
@@ -669,7 +687,7 @@ void* GuestLinker::lookup(void* handle, const char* name, const void* caller, st
         for (size_t i = 0; !found && i < libs_.size(); ++i) {
             if (libs_[i]->global && !libs_[i]->platform) found = libs_[i]->image->dlsym(name);
         }
-        if (!found) found = resolve_host(name);
+        if (!found) found = host_for_caller(name);
     } else if (handle == reinterpret_cast<void*>(-1)) {
         // RTLD_NEXT: libraries loaded after the caller's, then the host. The
         // usual user is a wrapper that wants the libc function it shadows.
@@ -678,13 +696,13 @@ void* GuestLinker::lookup(void* handle, const char* name, const void* caller, st
         for (++i; !found && i < libs_.size(); ++i) {
             if (!libs_[i]->platform) found = libs_[i]->image->dlsym(name);
         }
-        if (!found) found = resolve_host(name);
+        if (!found) found = host_for_caller(name);
     } else if (!is_handle(handle)) {
         *error = "invalid handle";
         return nullptr;
     } else {
         for (GuestLibrary* l : local_group(static_cast<GuestLibrary*>(handle))) {
-            if ((found = find_in(l, name))) break;
+            if ((found = find_for_caller(l, name))) break;
         }
     }
     if (!found) *error = std::string("undefined symbol: ") + name;
@@ -1085,7 +1103,12 @@ WINAPK_GUEST_ABI void* g_dlsym(void* handle, const char* name) {
         return nullptr;
     }
     std::string error;
-    void* p = linker->lookup(handle, name, __builtin_return_address(0), &error);
+    // Called from arm64 code, the return address is the bridge's; the guest's
+    // own is the one that names the calling library (for the arm64 wrappers
+    // above, and for RTLD_NEXT, which starts after the caller's library).
+    const void* caller = __builtin_return_address(0);
+    if (const uint64_t guest = arm64::guest_return_address()) caller = reinterpret_cast<const void*>(guest);
+    void* p = linker->lookup(handle, name, caller, &error);
     if (!p) set_dlerror("dlsym", error);
     return p;
 }

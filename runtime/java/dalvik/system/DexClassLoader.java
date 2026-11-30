@@ -51,7 +51,7 @@ public class DexClassLoader extends BaseDexClassLoader {
     private static URL[] convertDexPath(String dexPath) {
         List<URL> urls = new ArrayList<>();
         if (dexPath == null || dexPath.isEmpty()) return new URL[0];
-        for (String p : dexPath.split(":")) {
+        for (String p : NativeLibraryPath.splitPathList(dexPath)) {
             if (p.isEmpty()) continue;
             File f = new File(p);
             if (!f.isFile()) continue;
