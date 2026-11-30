@@ -9,7 +9,7 @@
 ## What it does
 - **Apps as on a phone.** Apps run on Android 14's own app, view and graphics code, drawn on your graphics card.
 - **A built-in Store.** Search Google Play's catalogue and install free apps from inside Win.apk.
-- **Install any app file.** `.apk`, `.apkm`, `.xapk` and `.apks`, by double-click or drag and drop.
+- **Install any app file.** `.apk`, `.apkm`, `.xapk` and `.apks`, by double-click or drag and drop. A copy from another developer warns before it replaces an installed app.
 - **ARM apps too.** Apps that ship only 64-bit ARM code are translated for your PC.
 - **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders.
 - **Google services (experimental).** Google Play services and the Play Store, with a guided setup.

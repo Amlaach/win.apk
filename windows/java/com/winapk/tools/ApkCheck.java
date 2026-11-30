@@ -26,6 +26,12 @@
 //             gives none; 0 when unknown)
 //   VERSIONCODE, VERSIONNAME  the base manifest's versionCode and versionName
 //   SDK       the newest API level Win.apk presents (PresentedSdk's ceiling)
+//   SIGNER    the SHA-256 of each current signer's certificate, lowercase hex, comma-separated (empty when
+//             the signature does not verify)
+//   PAST      the SHA-256 of each certificate of the rotation lineage, oldest first (empty without one)
+// The launcher reads SIGNER and PAST to refuse an app's install of an update signed by another key (as
+// PackageManagerService does, INSTALL_FAILED_UPDATE_INCOMPATIBLE), and to ask before a file the user opened
+// replaces an app (launcher/update_signer.h).
 // The launcher refuses a file whose native code has no x86_64 build, or whose
 // minSdkVersion is above SDK: neither would run. CI's "Google's pinned apps"
 // step reads the same lines for the versions launcher/google_apps.h pins.
@@ -123,9 +129,27 @@ public final class ApkCheck {
         out.println("VERSIONCODE\t" + manifest.versionCode);
         out.println("VERSIONNAME\t" + oneLine(manifest.versionName));
         out.println("SDK\t" + presentedCeiling());
+        out.println("SIGNER\t" + digests(r.verified ? r.signers : null));
+        out.println("PAST\t" + digests(r.verified ? r.past : null));
         System.err.println("[verify] " + file + ": " + pkg + (r.verified ? " verified" : " NOT verified ("
                 + r.reason + ")") + (google ? ", signed by Google" : ""));
         return !r.verified ? 3 : google ? 0 : 4;
+    }
+
+    /** The SHA-256 of each DER certificate, lowercase hex, comma-separated; empty for none. */
+    static String digests(List<byte[]> certs) {
+        if (certs == null) return "";
+        StringBuilder out = new StringBuilder();
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (byte[] der : certs) {
+                if (out.length() > 0) out.append(',');
+                for (byte b : md.digest(der)) out.append(String.format("%02x", b & 0xff));
+            }
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);  // every JDK has SHA-256
+        }
+        return out.toString();
     }
 
     /** The ABIs of the lib/<abi>/*.so entries of an APK, or of every APK inside a bundle. */
