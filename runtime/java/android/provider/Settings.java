@@ -481,6 +481,15 @@ public final class Settings {
 
         public static String getString(ContentResolver cr, String name) {
             if (MOVED_TO_GLOBAL.contains(name)) return Global.getString(cr, name);
+            // Android asks here whether location is on; this host has no such setting of its
+            // own, so answer from the host's actual location state (LocationBridge) instead of
+            // an empty default, which every caller reads as "off".
+            if ("location_mode".equals(name) || "location_providers_allowed".equals(name)) {
+                final boolean on = com.macapk.loader.LocationBridge.available()
+                        && com.macapk.loader.LocationBridge.servicesEnabled();
+                if ("location_mode".equals(name)) return on ? "3" : "0";
+                return on ? "gps,network" : "";
+            }
             return SettingsStore.getString(SettingsStore.NS_SECURE, name);
         }
         public static int getInt(ContentResolver cr, String name) throws SettingNotFoundException {
