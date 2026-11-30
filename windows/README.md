@@ -3120,6 +3120,18 @@ every such change is listed here:
   rounded to a page (`FixStackSize`), not the request alone; an app's executor
   asking for a small stack overflowed in its first class load (ColorNote, issue
   #180). Zero is still the VM's default.
+- `windows/java/java_base_patch/java/lang/StackTraceElement.java`: a stack
+  frame prints as Android's libcore prints it, `class.method(file:line)`, with
+  no `java.base/` module or class-loader prefix HotSpot adds. Code written for
+  Android parses these lines and takes the text before the method name for a
+  class name: Appdome's `libloader.so` passed `java.base/java.lang.Thread` to
+  `Class.forName` and the app (Clalit, #211) closed with `ClassNotFoundException`.
+  The module and class loader are still reported by their own getters.
+- `runtime/java/dalvik/system/VMDebug.java`: ART's debugging and profiling API,
+  which native code reaches from JNI (`android.os.Debug` is its public face),
+  answered as an app process with no debugger attached. Appdome's `libloader.so`
+  (Clalit) called its static methods with a null `jmethodID` when the class was
+  missing and the variadic `CallStatic*Method` aborted.
 - `runtime/java/android/graphics/Bitmap.java`: the host images are
   `transient`, so reflection over a model that holds a Bitmap (Gson) does not
   walk into `java.awt.image`.

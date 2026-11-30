@@ -1870,6 +1870,15 @@ WINAPK_GUEST_ABI GuestHostent* g_gethostbyname2(const char* name, int af) {
     return lookup_hostent(name, af, &host, buf, sizeof buf, guest_h_errno()) == 0 ? &host : nullptr;
 }
 WINAPK_GUEST_ABI GuestHostent* g_gethostbyname(const char* name) { return g_gethostbyname2(name, 2); }
+// Bionic's per-network forms (netd), which libc exports for the framework and libraries that
+// hook them (Appdome's libloader.so). One network here: netid and mark are not looked at.
+WINAPK_GUEST_ABI int g_android_getaddrinfofornet(const char* node, const char* service, const GuestAddrinfo* hints,
+                                                 unsigned, unsigned, GuestAddrinfo** out) {
+    return g_getaddrinfo(node, service, hints, out);
+}
+WINAPK_GUEST_ABI GuestHostent* g_android_gethostbynamefornet(const char* name, int af, unsigned, unsigned) {
+    return g_gethostbyname2(name, af);
+}
 // By address: still no result, h_errno NO_RECOVERY (3), -1, as Bionic answers a lookup that
 // failed (getnameinfo is implemented). The fallback's 0 was "found" with *result never written.
 int no_hostent(void** result, int* h_errnop) {
@@ -1892,6 +1901,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("gethostbyname_r", g_gethostbyname_r),
     WINAPK_SHIM("gethostbyname", g_gethostbyname),
     WINAPK_SHIM("gethostbyname2", g_gethostbyname2),
+    WINAPK_SHIM("android_gethostbynamefornet", g_android_gethostbynamefornet),
     WINAPK_SHIM("__get_h_errno", g_get_h_errno),
     WINAPK_SHIM("gethostbyname2_r", g_gethostbyname2_r),
     WINAPK_SHIM("gethostbyaddr_r", g_gethostbyaddr_r),
@@ -1916,6 +1926,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("setsockopt", g_setsockopt),
     WINAPK_SHIM("getsockopt", g_getsockopt),
     WINAPK_SHIM("getaddrinfo", g_getaddrinfo),
+    WINAPK_SHIM("android_getaddrinfofornet", g_android_getaddrinfofornet),
     WINAPK_SHIM("freeaddrinfo", g_freeaddrinfo),
     WINAPK_SHIM("gai_strerror", g_gai_strerror),
     WINAPK_SHIM("getnameinfo", g_getnameinfo),

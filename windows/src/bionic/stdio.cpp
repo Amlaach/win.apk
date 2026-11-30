@@ -13,6 +13,7 @@
 #include "bionic_internal.h"
 
 #include "winapk/art_stand_in.h"
+#include "winapk/libc_stand_in.h"
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
@@ -30,6 +31,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <direct.h>
@@ -127,9 +129,47 @@ bool is_proc_file(const char* path, const char* name) {
 bool is_proc_auxv(const char* path) { return is_proc_file(path, "auxv"); }
 bool is_proc_maps(const char* path) { return is_proc_file(path, "maps") || is_proc_auxv(path); }
 
+// The name the kernel gives a procfs file whichever way it was opened, as
+// readlink of /proc/self/fd/<n> answers it (d_path): /proc/self/<name> and
+// /proc/<pid>/<name> are /proc/<pid>/<name>, /proc/thread-self/<name> is
+// /proc/<pid>/task/<tid>/<name>.
+std::string proc_file_name(const char* path, const char* name) {
+    char out[96];
+    const unsigned long pid = GetCurrentProcessId();
+    if (path && std::strncmp(path, "/proc/thread-self/", 18) == 0) {
+        std::snprintf(out, sizeof out, "/proc/%lu/task/%lu/%s", pid, static_cast<unsigned long>(GetCurrentThreadId()),
+                      name);
+    } else {
+        std::snprintf(out, sizeof out, "/proc/%lu/%s", pid, name);
+    }
+    return out;
+}
+
+std::wstring final_path_of_handle(HANDLE h);
+
+// The /proc file each synthesized one stands for, by its temporary file's
+// path: readlink of /proc/self/fd/<n> answers that name and not the Windows
+// temporary file. Appdome's libloader.so (Clalit) opens /proc/<pid>/maps,
+// checks the descriptor's link before it reads, and given
+// "C:\...\Temp\prc1A2B.tmp" took the file for a fake: it read no line,
+// mprotect'ed nothing (start = end = 0) and then patched its own .dynsym on a
+// read-only page (an access violation in the translator's MemoryWrite64).
+// Keyed by path: only open_temp_with makes the "prc" names, and a reused name
+// is registered again.
+std::mutex g_proc_links_lock;
+std::unordered_map<std::wstring, std::string> g_proc_links;
+
+// The /proc name a descriptor's file stands for, or empty when it is no synthesized /proc file.
+std::string proc_link_of(const std::wstring& file) {
+    std::lock_guard<std::mutex> hold(g_proc_links_lock);
+    const auto it = g_proc_links.find(file);
+    return it == g_proc_links.end() ? std::string() : it->second;
+}
+
 // A delete-on-close temporary file holding `content`, as a CRT descriptor
-// positioned at 0; -1 with errno set.
-int open_temp_with(const std::string& content) {
+// positioned at 0; -1 with errno set. `proc_name`, when given, is the /proc
+// file it stands for (proc_file_name), what readlink of its descriptor answers.
+int open_temp_with(const std::string& content, const std::string& proc_name = std::string()) {
     wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
     if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"prc", 0, name)) {
         *guest_errno() = 5;  // EIO
@@ -147,7 +187,22 @@ int open_temp_with(const std::string& content) {
         return -1;
     }
     _lseek(fd, 0, SEEK_SET);
+    if (!proc_name.empty()) {
+        const std::wstring file = final_path_of_handle(reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
+        if (!file.empty()) {
+            std::lock_guard<std::mutex> hold(g_proc_links_lock);
+            g_proc_links[file] = proc_name;
+        }
+    }
     return fd;
+}
+
+std::string proc_maps_text();
+
+// /proc/self/maps or /proc/self/auxv (is_proc_maps), opened.
+int open_proc_file(const char* path) {
+    return is_proc_auxv(path) ? open_temp_with(winapk::process_auxv(), proc_file_name(path, "auxv"))
+                              : open_temp_with(proc_maps_text(), proc_file_name(path, "maps"));
 }
 
 // The app's own APKs, as an app process on Android has them mapped: the
@@ -224,6 +279,9 @@ std::string proc_maps_text() {
     // libart.so is in every app process's maps, and protectors look for it here: the stand-in,
     // for one that restores its code through ART's class loading (art_stand_in.h).
     if (linker && art_stand_in_wanted(*linker)) art_stand_in_load(linker);
+    // libc.so is in every app process's maps too, and Appdome looks for it there to hook its
+    // network functions (libc_stand_in.h).
+    if (linker && libc_stand_in_wanted(*linker)) libc_stand_in_load(linker);
     std::string libs = linker ? linker->proc_maps() : std::string();
     std::vector<std::pair<uint64_t, std::string>> lines;
     for (size_t at = 0; at < libs.size();) {
@@ -371,7 +429,7 @@ WINAPK_GUEST_ABI int g_mknod(const char* path, unsigned mode, uint64_t) {
 // variadic int travels in the same register as a fixed one.
 WINAPK_GUEST_ABI int g_open(const char* path, int flags, unsigned mode) {
     if (is_random_device(path)) return fd_install(std::make_shared<RandomDevice>());
-    if (is_proc_maps(path)) return open_temp_with(is_proc_auxv(path) ? winapk::process_auxv() : proc_maps_text());
+    if (is_proc_maps(path)) return open_proc_file(path);
     const std::wstring w = file_path(path);
     if (is_fifo_marker(w)) return fifo_open(fifo_key(w), flags);
     // Linux opens a directory read-only without O_DIRECTORY too (O_PATH or
@@ -1604,7 +1662,10 @@ std::wstring link_target(const char* path) {
             *guest_errno() = 9;  // EBADF
             return {};
         }
-        return final_path_of_handle(h);
+        std::wstring file = final_path_of_handle(h);
+        // A synthesized /proc file is named as the kernel names it (open_temp_with).
+        if (const std::string proc = proc_link_of(file); !proc.empty()) return std::wstring(proc.begin(), proc.end());
+        return file;
     }
     const std::wstring w = file_path(path);
     const DWORD a = GetFileAttributesW(w.c_str());
@@ -2207,7 +2268,7 @@ FILE* open_random_stream() {
 WINAPK_GUEST_ABI FILE* g_fopen(const char* path, const char* mode) {
     if (is_random_device(path)) return open_random_stream();
     if (is_proc_maps(path)) {
-        const int fd = open_temp_with(is_proc_auxv(path) ? winapk::process_auxv() : proc_maps_text());
+        const int fd = open_proc_file(path);
         if (fd < 0) return nullptr;
         FILE* f = _fdopen(fd, "rb");
         if (!f) {
@@ -2937,7 +2998,9 @@ void set_app_code(const char* base_apk) {
 }
 
 bool is_proc_auxv_path(const char* path) { return bionic::is_proc_auxv(path); }
-int open_proc_auxv(bool arm64) { return bionic::open_temp_with(process_auxv(arm64)); }
+int open_proc_auxv(bool arm64) {
+    return bionic::open_temp_with(process_auxv(arm64), bionic::proc_file_name(nullptr, "auxv"));
+}
 
 void* fts_open_with_stat(char* const* argv, int options, void* compar, FtsStatFill fill) {
     return bionic::fts_open_impl(argv, options, reinterpret_cast<bionic::GuestFtsCompar>(compar), fill);
