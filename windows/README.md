@@ -4029,7 +4029,7 @@ every such change is listed here:
   the pass `InitRepointPlan` already makes over every method; Fossify
   Gallery has 2 such classes of 7237. Not Windows-specific.
 - `runtime/java/com/macapk/dex/ClassHierarchyOracle.java` (`constructorOwner`), `DexType.java`,
-  `Translator.java` (`emitInvoke`), `DexConverter.java` (forwarding constructors): a constructor call
+  `Translator.java` (`emitInvoke`): a constructor call
   naming a LIBRARY class that does not declare that constructor names the nearest library ancestor that
   does, read from the framework's class files (`--classpath`), since ART resolves a constructor up the
   superclass chain and runs the ancestor's where the JVM throws NoSuchMethodError. Code built against a
