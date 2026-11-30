@@ -107,6 +107,14 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     /** ApplicationInfo.java:86. `<application android:description>` resource id,
      *  0 when undeclared. */
     public int    descriptionRes;
+    /** AOSP @hide field (ApplicationInfo.networkSecurityConfigRes):
+     *  `<application android:networkSecurityConfig>` as a resource id, 0 when
+     *  undeclared. Hidden, but apps see it through dump(): TrustKit
+     *  (initializeWithNetworkSecurityConfiguration) reads the
+     *  "networkSecurityConfigRes=0x" line to check that the policy it was given
+     *  is the manifest's, and throws ConfigurationException when the line is
+     *  missing -- Arlo died in Application.onCreate on that. */
+    public int    networkSecurityConfigRes;
     /** ApplicationInfo.java:101. `<application android:manageSpaceActivity>`. */
     public String manageSpaceActivityName;
     /** ApplicationInfo.java:109. `<application android:backupAgent>`.
@@ -306,6 +314,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
         backupAgentName = orig.backupAgentName;
         descriptionRes = orig.descriptionRes;
         uiOptions = orig.uiOptions;
+        networkSecurityConfigRes = orig.networkSecurityConfigRes;
         category = orig.category;
         appComponentFactory = orig.appComponentFactory;
         gwpAsanMode = orig.gwpAsanMode;
@@ -482,7 +491,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
      *  Structure and line TEXT follow ApplicationInfo.java:1924-2010, minus the
      *  lines whose fields this tree does not declare (seInfo, classLoaderName,
      *  longVersionCode, targetSandboxVersion, fullBackupContent,
-     *  networkSecurityConfigRes, localeConfigRes, createTimestamp,
+     *  localeConfigRes, createTimestamp,
      *  mPageSizeAppCompatFlags and the hidden-api policy). Omitted rather than
      *  padded with invented values: a dump line naming a field we do not model
      *  would read as data. */
@@ -551,6 +560,12 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
                 pw.println(prefix + "uiOptions=0x" + Integer.toHexString(uiOptions));
             }
             pw.println(prefix + "supportsRtl=" + ((flags & FLAG_SUPPORTS_RTL) != 0));
+            // AOSP: after crossProfile, before category; the text is what
+            // TrustKit's NetSecConfigResIdRetriever parses.
+            if (networkSecurityConfigRes != 0) {
+                pw.println(prefix + "networkSecurityConfigRes=0x"
+                        + Integer.toHexString(networkSecurityConfigRes));
+            }
             if (category != CATEGORY_UNDEFINED) {
                 pw.println(prefix + "category=" + category);
             }
@@ -589,7 +604,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     // secondaryNativeLibraryDir, nativeLibraryRootDir, nativeLibraryRootRequiresIsa,
     // primaryCpuAbi, secondaryCpuAbi, seInfo, seInfoUser, sharedLibraryInfos,
     // longVersionCode, enabledSetting, installLocation, fullBackupContent,
-    // crossProfile, networkSecurityConfigRes, targetSandboxVersion,
+    // crossProfile, targetSandboxVersion,
     // classLoaderName, splitClassLoaderNames, compileSdkVersion,
     // compileSdkVersionCodename, iconRes, roundIconRes, mHiddenApiPolicy,
     // hiddenUntilInstalled, zygotePreloadName and gwpAsanMode -- none of which
@@ -655,6 +670,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
         dest.writeString(backupAgentName);
         dest.writeInt(descriptionRes);
         dest.writeInt(uiOptions);
+        dest.writeInt(networkSecurityConfigRes);
         dest.writeInt(category);
         dest.writeString(appComponentFactory);
         dest.writeInt(gwpAsanMode);
@@ -714,6 +730,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
         backupAgentName = source.readString();
         descriptionRes = source.readInt();
         uiOptions = source.readInt();
+        networkSecurityConfigRes = source.readInt();
         category = source.readInt();
         appComponentFactory = source.readString();
         gwpAsanMode = source.readInt();
