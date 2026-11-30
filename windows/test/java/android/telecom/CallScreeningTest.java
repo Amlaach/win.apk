@@ -63,6 +63,7 @@ public class CallScreeningTest {
         check(inCall.getCalls().isEmpty(), "InCallService.getCalls is empty");
         check(!inCall.canAddCall(), "InCallService.canAddCall is false");
         check(inCall.getCallAudioState() == null, "InCallService.getCallAudioState is null");
+        check(inCall.getCurrentCallEndpoint() == null, "InCallService.getCurrentCallEndpoint is null");
         inCall.setMuted(true);
         inCall.setAudioRoute(CallAudioState.ROUTE_SPEAKER);
         inCall.requestBluetoothAudio(null);
@@ -89,6 +90,11 @@ public class CallScreeningTest {
         check(r.getDisallowCall() && r.getRejectCall() && !r.getSilenceCall()
                 && r.getSkipCallLog() && r.getSkipNotification(), "CallResponse flags");
         check(r.getCallComposerAttachmentsToShow() == 9, "CallResponse attachments");
+        CallScreeningService.CallResponse same = new CallScreeningService.CallResponse.Builder()
+                .setDisallowCall(true).setRejectCall(true).setSkipCallLog(true).setSkipNotification(true)
+                .setCallComposerAttachmentsToShow(9).build();
+        check(r.equals(same) && r.hashCode() == same.hashCode()
+                && !r.equals(new CallScreeningService.CallResponse.Builder().build()), "CallResponse equals/hashCode");
         check(new CallScreeningService.CallResponse.Builder().build()
                 .getCallComposerAttachmentsToShow() == -1, "CallResponse default attachments");
         boolean threw = false;
@@ -114,6 +120,10 @@ public class CallScreeningTest {
                 && details.getState() == Call.STATE_RINGING, "Details direction/state");
         check(details.getContactDisplayName() == null, "Details.getContactDisplayName is null");
         check(!details.toString().contains("0500000000"), "Details.toString hides the number");
+        check(details.equals(details) && details.getId() != null && details.getGatewayInfo() == null,
+                "Details id/equals/getGatewayInfo");
+        GatewayInfo gw = new GatewayInfo("pkg", Uri.parse("tel:1"), Uri.parse("tel:2"));
+        check(!gw.isEmpty() && new GatewayInfo(null, Uri.parse("tel:1"), null).isEmpty(), "GatewayInfo.isEmpty");
 
         // 6. Call bookkeeping.
         Call call = new Call(details);

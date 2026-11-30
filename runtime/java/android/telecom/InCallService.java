@@ -14,8 +14,8 @@
 // requestCallEndpointChange() reports ERROR_ENDPOINT_DOES_NOT_EXIST, since no
 // endpoint was ever offered through onAvailableCallEndpointsChanged().
 //
-// Mirrors telecomm/java/android/telecom/InCallService.java; public member list
-// confirmed against frameworks/base/core/api/current.txt (API 34).
+// Mirrors telecomm/java/android/telecom/InCallService.java; public members
+// checked with javap against the SDK's android.jar (API 36).
 package android.telecom;
 
 import android.app.Service;
@@ -73,6 +73,11 @@ public abstract class InCallService extends Service {
     /** @deprecated as on AOSP, in favour of requestCallEndpointChange. */
     @Deprecated
     public final void requestBluetoothAudio(BluetoothDevice bluetoothDevice) { }
+
+    /** Null: AOSP's answer before Telecom reports an endpoint. */
+    public final CallEndpoint getCurrentCallEndpoint() {
+        return null;
+    }
 
     public final void requestCallEndpointChange(CallEndpoint endpoint, Executor executor,
             OutcomeReceiver<Void, CallEndpointException> callback) {

@@ -16,7 +16,8 @@
 // CallResponse and its Builder are plain value objects, exactly as on AOSP.
 //
 // Mirrors telecomm/java/android/telecom/CallScreeningService.java; public
-// member list confirmed against frameworks/base/core/api/current.txt (API 34).
+// members checked with javap against the SDK's android.jar (API 36); the
+// @SystemApi audio-processing flag is left out, as in the SDK.
 package android.telecom;
 
 import android.app.Service;
@@ -59,7 +60,6 @@ public abstract class CallScreeningService extends Service {
         private final boolean mShouldSilenceCall;
         private final boolean mShouldSkipCallLog;
         private final boolean mShouldSkipNotification;
-        private final boolean mShouldScreenCallViaAudioProcessing;
         private final int mCallComposerAttachmentsToShow;
 
         private CallResponse(Builder b) {
@@ -68,7 +68,6 @@ public abstract class CallScreeningService extends Service {
             mShouldSilenceCall = b.mShouldSilenceCall;
             mShouldSkipCallLog = b.mShouldSkipCallLog;
             mShouldSkipNotification = b.mShouldSkipNotification;
-            mShouldScreenCallViaAudioProcessing = b.mShouldScreenCallViaAudioProcessing;
             mCallComposerAttachmentsToShow = b.mCallComposerAttachmentsToShow;
         }
 
@@ -77,8 +76,26 @@ public abstract class CallScreeningService extends Service {
         public boolean getSilenceCall() { return mShouldSilenceCall; }
         public boolean getSkipCallLog() { return mShouldSkipCallLog; }
         public boolean getSkipNotification() { return mShouldSkipNotification; }
-        public boolean getShouldScreenCallViaAudioProcessing() { return mShouldScreenCallViaAudioProcessing; }
         public int getCallComposerAttachmentsToShow() { return mCallComposerAttachmentsToShow; }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (o == null || getClass() != o.getClass()) return false;
+            CallResponse that = (CallResponse) o;
+            return mShouldDisallowCall == that.mShouldDisallowCall
+                    && mShouldRejectCall == that.mShouldRejectCall
+                    && mShouldSilenceCall == that.mShouldSilenceCall
+                    && mShouldSkipCallLog == that.mShouldSkipCallLog
+                    && mShouldSkipNotification == that.mShouldSkipNotification
+                    && mCallComposerAttachmentsToShow == that.mCallComposerAttachmentsToShow;
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(mShouldDisallowCall, mShouldRejectCall, mShouldSilenceCall,
+                    mShouldSkipCallLog, mShouldSkipNotification, mCallComposerAttachmentsToShow);
+        }
 
         public static class Builder {
             private boolean mShouldDisallowCall;
@@ -86,7 +103,6 @@ public abstract class CallScreeningService extends Service {
             private boolean mShouldSilenceCall;
             private boolean mShouldSkipCallLog;
             private boolean mShouldSkipNotification;
-            private boolean mShouldScreenCallViaAudioProcessing;
             private int mCallComposerAttachmentsToShow = -1;
 
             public Builder() {
@@ -114,11 +130,6 @@ public abstract class CallScreeningService extends Service {
 
             public Builder setSkipNotification(boolean shouldSkipNotification) {
                 mShouldSkipNotification = shouldSkipNotification;
-                return this;
-            }
-
-            public Builder setShouldScreenCallViaAudioProcessing(boolean shouldScreenCallViaAudioProcessing) {
-                mShouldScreenCallViaAudioProcessing = shouldScreenCallViaAudioProcessing;
                 return this;
             }
 

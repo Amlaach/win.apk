@@ -15,11 +15,12 @@
 // app that pairs register/unregister sees consistent bookkeeping.
 //
 // Not carried: getVideoCall() returns null (no video calling), getRttCall()
-// returns null and isRttActive() false, getGatewayInfo() is absent (GatewayInfo
-// is not in this runtime and no app here can observe a gateway call).
+// returns null and isRttActive() false, getGatewayInfo() returns null (no
+// gateway call). The @SystemApi members (transfer, background audio
+// processing) are left out, as in the SDK.
 //
 // Mirrors telecomm/java/android/telecom/Call.java; constants and public
-// members confirmed against frameworks/base/core/api/current.txt (API 34).
+// members checked with javap against the SDK's android.jar (API 36).
 package android.telecom;
 
 import android.net.Uri;
@@ -40,8 +41,6 @@ public final class Call {
     public static final int STATE_ACTIVE = 4;
     public static final int STATE_DISCONNECTED = 7;
     public static final int STATE_SELECT_PHONE_ACCOUNT = 8;
-    @Deprecated
-    public static final int STATE_PRE_DIAL_WAIT = STATE_SELECT_PHONE_ACCOUNT;
     public static final int STATE_CONNECTING = 9;
     public static final int STATE_DISCONNECTING = 10;
     public static final int STATE_PULLING_CALL = 11;
@@ -64,6 +63,14 @@ public final class Call {
             "android.telecom.extra.ASSERTED_DISPLAY_NAME";
     public static final String EXTRA_IS_BUSINESS_CALL =
             "android.telecom.extra.IS_BUSINESS_CALL";
+    public static final String EVENT_DISPLAY_DIAGNOSTIC_MESSAGE =
+            "android.telecom.event.DISPLAY_DIAGNOSTIC_MESSAGE";
+    public static final String EVENT_CLEAR_DIAGNOSTIC_MESSAGE =
+            "android.telecom.event.CLEAR_DIAGNOSTIC_MESSAGE";
+    public static final String EXTRA_DIAGNOSTIC_MESSAGE_ID =
+            "android.telecom.extra.DIAGNOSTIC_MESSAGE_ID";
+    public static final String EXTRA_DIAGNOSTIC_MESSAGE =
+            "android.telecom.extra.DIAGNOSTIC_MESSAGE";
 
     private final Details mDetails;
     private final List<Callback> mCallbacks = new CopyOnWriteArrayList<>();
@@ -80,6 +87,7 @@ public final class Call {
     public int getState() { return mDetails.getState(); }
 
     public Call getParent() { return null; }
+    public Call getGenericConferenceActiveChildCall() { return null; }
     public List<Call> getChildren() { return Collections.emptyList(); }
     public List<Call> getConferenceableCalls() { return Collections.emptyList(); }
     public List<String> getCannedTextResponses() { return null; }
@@ -93,13 +101,9 @@ public final class Call {
     public void deflect(Uri address) { }
     public void reject(boolean rejectWithMessage, String textMessage) { }
     public void reject(int rejectReason) { }
-    public void transfer(Uri targetNumber, boolean isConfirmationRequired) { }
-    public void transfer(Call toCall) { }
     public void disconnect() { }
     public void hold() { }
     public void unhold() { }
-    public void enterBackgroundAudioProcessing() { }
-    public void exitBackgroundAudioProcessing(boolean shouldRing) { }
     public void playDtmfTone(char digit) { }
     public void stopDtmfTone() { }
     public void postDialContinue(boolean proceed) { }
@@ -115,12 +119,9 @@ public final class Call {
     public void respondToRttRequest(int id, boolean accept) { }
     public void stopRtt() { }
     public void handoverTo(PhoneAccountHandle toHandle, int videoState, Bundle extras) { }
-    public final void putExtras(Bundle extras) { }
-    public final void putExtra(String key, boolean value) { }
-    public final void putExtra(String key, int value) { }
-    public final void putExtra(String key, String value) { }
-    public final void removeExtras(List<String> keys) { }
-    public final void removeExtras(String... keys) { }
+    public void putExtras(Bundle extras) { }
+    public void removeExtras(List<String> keys) { }
+    public void removeExtras(String... keys) { }
 
     public void registerCallback(Callback callback) {
         registerCallback(callback, null);
@@ -235,11 +236,10 @@ public final class Call {
         public static final int CAPABILITY_SEPARATE_FROM_CONFERENCE = 0x00001000;
         public static final int CAPABILITY_DISCONNECT_FROM_CONFERENCE = 0x00002000;
         public static final int CAPABILITY_CAN_PAUSE_VIDEO = 0x00100000;
+        public static final int CAPABILITY_CANNOT_DOWNGRADE_VIDEO_TO_AUDIO = 0x00400000;
         public static final int CAPABILITY_CAN_PULL_CALL = 0x00800000;
         public static final int CAPABILITY_SUPPORT_DEFLECT = 0x01000000;
         public static final int CAPABILITY_ADD_PARTICIPANT = 0x02000000;
-        public static final int CAPABILITY_TRANSFER = 0x04000000;
-        public static final int CAPABILITY_TRANSFER_CONSULTATIVE = 0x08000000;
         public static final int CAPABILITY_REMOTE_PARTY_SUPPORTS_RTT = 0x10000000;
 
         public static final int PROPERTY_CONFERENCE = 0x00000001;
@@ -257,8 +257,7 @@ public final class Call {
         public static final int PROPERTY_VOIP_AUDIO_MODE = 0x00001000;
         public static final int PROPERTY_IS_ADHOC_CONFERENCE = 0x00002000;
         public static final int PROPERTY_CROSS_SIM = 0x00004000;
-        public static final int PROPERTY_TETHERED_CALL = 0x00008000;
-        public static final int PROPERTY_IS_TRANSACTIONAL = 0x00010000;
+        public static final int PROPERTY_IS_TRANSACTIONAL = 0x00008000;
 
         public static final int DIRECTION_UNKNOWN = -1;
         public static final int DIRECTION_INCOMING = 0;
@@ -272,6 +271,8 @@ public final class Call {
         private final int mCallCapabilities;
         private final int mCallProperties;
         private final Bundle mExtras;
+        private final String mId;
+        private static int sNextId;
 
         /** Runtime tests only: on AOSP only Telecom creates call details. */
         Details(int state, Uri handle, String callerDisplayName, int callDirection,
@@ -284,6 +285,32 @@ public final class Call {
             mCallCapabilities = capabilities;
             mCallProperties = properties;
             mExtras = new Bundle();
+            synchronized (Details.class) {
+                mId = "TC@" + (++sNextId);
+            }
+        }
+
+        /** AOSP compares every field Telecom fills; these are the ones a Details here has. */
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Details)) {
+                return false;
+            }
+            Details d = (Details) o;
+            return mState == d.mState
+                    && java.util.Objects.equals(mHandle, d.mHandle)
+                    && mHandlePresentation == d.mHandlePresentation
+                    && java.util.Objects.equals(mCallerDisplayName, d.mCallerDisplayName)
+                    && mCallDirection == d.mCallDirection
+                    && mCallCapabilities == d.mCallCapabilities
+                    && mCallProperties == d.mCallProperties
+                    && java.util.Objects.equals(mId, d.mId);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(mState, mHandle, mHandlePresentation, mCallerDisplayName,
+                    mCallDirection, mCallCapabilities, mCallProperties, mId);
         }
 
         public static boolean can(int capabilities, int capability) {
@@ -306,7 +333,9 @@ public final class Call {
             return "[Properties: 0x" + Integer.toHexString(properties) + "]";
         }
 
-        public int getState() { return mState; }
+        public final int getState() { return mState; }
+        /** Telecom's id for the call; the tests' calls number themselves. */
+        public String getId() { return mId; }
         public Uri getHandle() { return mHandle; }
         public int getHandlePresentation() { return mHandlePresentation; }
         public String getCallerDisplayName() { return mCallerDisplayName; }
@@ -315,6 +344,7 @@ public final class Call {
         public String getContactDisplayName() { return null; }
         public Uri getContactPhotoUri() { return null; }
         public PhoneAccountHandle getAccountHandle() { return null; }
+        public GatewayInfo getGatewayInfo() { return null; }
         public int getCallCapabilities() { return mCallCapabilities; }
         public int getCallProperties() { return mCallProperties; }
         public int getCallerNumberVerificationStatus() {
@@ -331,7 +361,7 @@ public final class Call {
 
         @Override
         public String toString() {
-            return "[id: unknown, state: " + stateToString(mState) + ", pa: null, hdl: "
+            return "[id: " + mId + ", state: " + stateToString(mState) + ", pa: null, hdl: "
                     + (mHandle == null ? "null" : "***") + ", hdlPres: " + mHandlePresentation
                     + ", caps: " + capabilitiesToString(mCallCapabilities)
                     + ", props: " + propertiesToString(mCallProperties) + "]";
