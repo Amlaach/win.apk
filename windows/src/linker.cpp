@@ -33,7 +33,13 @@ namespace winapk {
 struct GuestLibrary {
     std::unique_ptr<ElfImage> image;  // null for the system and main handles
     std::string name;                 // soname, else the file name
-    std::string file;                 // UTF-8 path, for dladdr and error messages
+    std::string file;                 // UTF-8 path, for matching, dir resolution and error messages
+    // The path a device shows for this library -- in /proc/self/maps, dladdr, dl_iterate_phdr and
+    // r_debug's r_map. For an app's own library it is the Android path, not the Windows file it was
+    // loaded from (`file`), which no device's procfs or linker names and which a path-checking
+    // protector reads as proof of a redirected or virtualized environment. For a platform library it
+    // equals `file` (already an Android path).
+    std::string report_path;
     std::filesystem::path path;
     std::vector<GuestLibrary*> needed;  // direct DT_NEEDED, in order
     bool global = false;
@@ -251,6 +257,7 @@ GuestLibrary* GuestLinker::open_platform(const std::string& android_path, const 
     auto lib = std::make_unique<GuestLibrary>();
     lib->path = host_file;
     lib->file = android_path;
+    lib->report_path = android_path;
     lib->name = img->soname().empty() ? file_name_of(android_path) : img->soname();
     lib->image = std::move(img);
     lib->platform = true;
@@ -431,6 +438,11 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
         auto lib = std::make_unique<GuestLibrary>();
         lib->path = path;
         lib->file = path.u8string();
+        // The Android path for the device-facing views; the host `file` stays for matching, sibling
+        // library resolution and messages. An app library is under the Android data root, so
+        // android_path_of converts it; a library not under the root keeps its `file`.
+        lib->report_path = bionic::android_path_of(path.wstring());
+        if (lib->report_path.empty()) lib->report_path = lib->file;
         lib->name = img->soname().empty() ? file_name_of(lib->file) : img->soname();
         lib->image = std::move(img);
         fresh.push_back(std::move(lib));
@@ -742,7 +754,7 @@ std::vector<GuestLinker::PhdrView> GuestLinker::phdr_views() const {
     for (const auto& l : libs_) {
         const ElfImage* img = l->image.get();
         if (!img || img->phdrs().empty()) continue;
-        out.push_back({img->load_bias(), l->file.c_str(), img->phdrs().data(),
+        out.push_back({img->load_bias(), l->report_path.c_str(), img->phdrs().data(),
                        static_cast<uint16_t>(img->phdrs().size()), img->tls_module()});
     }
     return out;
@@ -816,7 +828,7 @@ void debug_map_add(GuestLibrary* lib) {
     const ElfImage* img = lib->image.get();
     if (!img) return;
     LinkMap* map = &lib->debug_map;
-    *map = {img->load_bias(), lib->file.c_str(), 0, nullptr, nullptr};
+    *map = {img->load_bias(), lib->report_path.c_str(), 0, nullptr, nullptr};
     for (const elf::Phdr& ph : img->phdrs()) {
         if (ph.p_type == elf::kPtDynamic) map->l_ld = img->load_bias() + ph.p_vaddr;
     }
@@ -889,7 +901,9 @@ std::string GuestLinker::proc_maps() const {
             if (ph.p_type != elf::kPtLoad || ph.p_memsz == 0) continue;
             const uint64_t start = (bias + ph.p_vaddr) & ~(kPage - 1);
             const uint64_t end = (bias + ph.p_vaddr + ph.p_memsz + kPage - 1) & ~(kPage - 1);
-            append_maps_line(&out, start, end, ph.p_flags, ph.p_offset & ~(kPage - 1), l->file);
+            // report_path, not l->file: an app library's file is the Windows path it was loaded
+            // from, which no device names here.
+            append_maps_line(&out, start, end, ph.p_flags, ph.p_offset & ~(kPage - 1), l->report_path);
         }
     }
     return out;
@@ -967,7 +981,7 @@ bool GuestLinker::describe(const void* addr, AddrInfo* info) const {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     for (const auto& l : libs_) {
         if (!l->image->contains(addr)) continue;
-        info->file = l->file.c_str();
+        info->file = l->report_path.c_str();
         info->base = l->image->base();
         info->symbol = nullptr;
         info->symbol_addr = nullptr;

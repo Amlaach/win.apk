@@ -462,6 +462,18 @@ WINAPK_GUEST_ABI uint64_t a64_getauxval(uint64_t type) {
     *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")() = 2;  // ENOENT
     return 0;
 }
+// uname: the shim's, with the machine arm64 code runs on. The shim reports "x86_64" (Win.apk is an
+// x86_64 device), but arm64 code runs as arm64 -- its AT_PLATFORM is "aarch64" (a64_getauxval), the
+// SDK is Android's arm64 one -- so uname's machine is "aarch64" too, as a device reports to an arm64
+// process. release and version stay the shim's, so Java's os.version still agrees with /proc/version.
+struct A64Utsname {
+    char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65];
+};
+WINAPK_GUEST_ABI int a64_uname(A64Utsname* u) {
+    const int r = shim<int(WINAPK_GUEST_ABI*)(A64Utsname*)>("uname")(u);
+    if (r == 0 && u) std::strcpy(u->machine, "aarch64");
+    return r;
+}
 WINAPK_GUEST_ABI int a64_openat_2(int dirfd, const char* path, int flags) { return a64_openat(dirfd, path, flags, 0); }
 
 // mremap: the shim's, and an executable range the bridge runs as guest code follows it to where it moved.
@@ -600,6 +612,7 @@ int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
         case 215: return a64_munmap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]));
         case 226:
             return a64_mprotect(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]), static_cast<int>(a[2]));
+        case 160: return a64_uname(reinterpret_cast<A64Utsname*>(a[0]));
         case 216:  // mremap(old, old_len, new_len, flags, new)
             return reinterpret_cast<int64_t>(a64_mremap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]),
                                                         static_cast<size_t>(a[2]), static_cast<int>(a[3]),
@@ -671,6 +684,7 @@ void* abi_override(const char* name) {
         {"fopen", reinterpret_cast<void*>(&a64_fopen)},
         {"fopen64", reinterpret_cast<void*>(&a64_fopen)},
         {"getauxval", reinterpret_cast<void*>(&a64_getauxval)},
+        {"uname", reinterpret_cast<void*>(&a64_uname)},
     };
     for (const auto& o : kOverrides) {
         if (std::strcmp(o.name, name) == 0) return mini_bionic_resolve(name) ? o.fn : nullptr;

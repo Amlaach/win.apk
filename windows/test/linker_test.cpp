@@ -436,6 +436,10 @@ int main(int argc, char** argv) {
     config.host = winapk::mini_bionic_resolve;
     winapk::GuestLinker linker(config);
     check("the linker is the process linker", winapk::GuestLinker::process() == &linker);
+    // The search directory is the Android data root too (an app's libraries are under it), as the
+    // runtime sets it before any library loads: a library's report_path (the path /proc/self/maps,
+    // dladdr and r_map show) is then its Android path, not the Windows file it was loaded from.
+    winapk::set_android_root(argv[1]);
 
     std::string error;
     void* root = linker.open("libwinapk_link_root.so", winapk::GuestLinker::kRtldNow, &error);
@@ -480,9 +484,31 @@ int main(int argc, char** argv) {
 
     // An app names a library by its Android path too (dlopen of one it unpacked into its files directory,
     // System.load of what findLibrary answered): the file under the android root, as for open().
-    winapk::set_android_root(argv[1]);
     check("an Android path is the library under the android root",
           loaded(linker, "/libwinapk_link_root.so") && !loaded(linker, "/libwinapk_link_none.so"));
+
+    // An app library loaded from a Windows file under the android root shows its Android path, not
+    // that file, where a device names it: /proc/self/maps, dladdr, dl_iterate_phdr and r_map. (A
+    // protector reads its own line in /proc/self/maps and takes a "C:\..." path for a non-device.)
+    {
+        const std::string maps = linker.proc_maps();
+        check("the library is in /proc/self/maps by its Android path",
+              maps.find(" /libwinapk_link_root.so\n") != std::string::npos, maps);
+        check("no Windows path in /proc/self/maps", maps.find(":\\") == std::string::npos, maps);
+        winapk::GuestLinker::AddrInfo ri{};  // from_base is inside libwinapk_link_base.so, under the root
+        check("dladdr names the library by its Android path",
+              linker.describe(from_base, &ri) && ri.file && ri.file[0] == '/' && std::strstr(ri.file, ".so"),
+              ri.file ? ri.file : "(null)");
+        bool phdr_android = true;
+        std::string phdr_bad;
+        for (const auto& v : linker.phdr_views()) {
+            if (v.file && std::strchr(v.file, ':')) {
+                phdr_android = false;
+                phdr_bad = v.file;
+            }
+        }
+        check("dl_iterate_phdr lists no Windows path", phdr_android, phdr_bad);
+    }
     winapk::set_android_root("");
 
     // A library past MAX_PATH (an app's lib/<abi> directory under a long user name or package): found, loaded and
