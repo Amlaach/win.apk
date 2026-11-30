@@ -1,0 +1,15 @@
+# The GitHub Actions the workflows use (actions/checkout, msys2/setup-msys2, ...): one pull request
+# a month with every update together, so CI runs once on all of them. Each update's pull request runs
+# the whole of CI (it changes .github/workflows/ci.yml), so a new major version that breaks a stage
+# shows there and not on main.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: CI
