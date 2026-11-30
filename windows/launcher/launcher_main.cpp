@@ -4475,27 +4475,6 @@ void select_in_explorer(const std::vector<fs::path>& files) {
 
 namespace log_excerpt = winapk::launcher::log_excerpt;
 
-// The last 2 MB of a log, where a failure is: a run's log ends with how it ended.
-std::string read_log_tail(const fs::path& log) {
-    constexpr std::streamoff kTail = 2 << 20;
-    std::error_code ec;
-    if (log.empty() || !fs::exists(log, ec)) return {};
-    std::ifstream in(log, std::ios::binary);
-    if (!in) return {};
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    const std::streamoff start = size > kTail ? size - kTail : 0;
-    in.seekg(start);
-    std::string text(static_cast<size_t>(size - start), '\0');
-    in.read(text.data(), static_cast<std::streamsize>(text.size()));
-    text.resize(static_cast<size_t>(in.gcount()));
-    if (start > 0) {  // from the first whole line
-        const size_t nl = text.find('\n');
-        text.erase(0, nl == std::string::npos ? text.size() : nl + 1);
-    }
-    return text;
-}
-
 // The Windows account's name, to take out of what goes into a report.
 std::wstring user_name() {
     wchar_t name[256] = {};
@@ -4536,7 +4515,7 @@ void report_problem(HWND parent, const std::wstring& name, const std::wstring& l
     url += L"&what-happens=" + url_escape(body);
     // The log's lines that say what failed (launcher/log_excerpt.h), without the user's name, in the form's "log"
     // field; the whole file is still selected below for dragging in.
-    if (const std::string lines = log_excerpt::excerpt(read_log_tail(log), wide_to_utf8(user_name())); !lines.empty()) {
+    if (const std::string lines = log_excerpt::excerpt(log.empty() ? std::string() : read_tail(log, 2 << 20),wide_to_utf8(user_name())); !lines.empty()) {
         url += L"&log=" + url_escape(utf8_to_wide(lines));
     }
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
