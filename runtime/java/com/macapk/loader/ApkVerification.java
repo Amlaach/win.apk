@@ -37,6 +37,11 @@
 // modification time, in memory and in <data>\cache\apk-verify\, so an app's
 // start reads a small file instead. The install (AppMeta) verifies the
 // installed set first, which fills the cache before the app's first run.
+// Only what the files themselves decide is kept: apksig's verdict, or a file
+// that is not a readable APK. A failure of the verifier's surroundings (a class
+// missing from the runtime, no memory, a full disk for a bundle's members) says
+// nothing about the APK, and kept it would leave the app unsigned until the
+// file changes; it answers this call only.
 package com.macapk.loader;
 
 import java.io.File;
@@ -79,6 +84,8 @@ public final class ApkVerification {
         public final List<byte[]> past;
         /** The capability flags of each entry of `past`. */
         public final int[] pastFlags;
+        /** False when the failure was not the files' (lasting()): not kept. */
+        final boolean lasting;
 
         Result(boolean verified, String reason, int scheme, List<byte[]> signers, List<byte[]> past,
                int[] pastFlags) {
@@ -88,10 +95,26 @@ public final class ApkVerification {
             this.signers = signers;
             this.past = past;
             this.pastFlags = pastFlags;
+            this.lasting = true;
+        }
+
+        private Result(String reason) {
+            this.verified = false;
+            this.reason = reason;
+            this.scheme = 0;
+            this.signers = new ArrayList<>();
+            this.past = null;
+            this.pastFlags = null;
+            this.lasting = false;
         }
 
         static Result failed(String reason) {
             return new Result(false, reason, 0, new ArrayList<>(), null, null);
+        }
+
+        /** A failure that is not the files' own: answered, never kept. */
+        static Result failedForNow(String reason) {
+            return new Result(reason);
         }
 
         /** Whether `der` signed this APK: the current signer, or an earlier
@@ -142,6 +165,7 @@ public final class ApkVerification {
                     logw("signature of " + path + " does NOT verify: " + r.reason
                             + " -- reported as unsigned, and trusted as nothing");
                 }
+                if (!r.lasting) return r;  // verified again next time
                 if (cacheFile != null) store(cacheFile, key, r);
             }
             MEMORY.put(key, r);
@@ -187,13 +211,22 @@ public final class ApkVerification {
                     }
                 }
             } catch (Throwable t) {
-                return Result.failed(f.getName() + ": " + t);
+                return lasting(t) ? Result.failed(f.getName() + ": " + t)
+                                  : Result.failedForNow(f.getName() + ": " + t);
             } finally {
                 for (File apk : apks) if (apk != f) apk.delete();
             }
         }
         return base != null ? base : Result.failed("no APK");
     }
+
+    /** Whether `t` is the file's own: not an APK apksig can read, or not a zip. */
+    private static boolean lasting(Throwable t) {
+        return t instanceof com.android.apksig.apk.ApkFormatException || t instanceof java.util.zip.ZipException;
+    }
+
+    /** Tests: thrown by the next verification, as a runtime missing a class would. */
+    static volatile Error failNextForTest;
 
     /** A bundle's APKs, extracted to temporary files (named `<bundle>!<member>`
      *  in `names`); false for a plain APK. */
@@ -225,6 +258,11 @@ public final class ApkVerification {
     }
 
     private static Result verifyOne(File apk) throws Exception {
+        Error e = failNextForTest;
+        if (e != null) {
+            failNextForTest = null;
+            throw e;
+        }
         com.android.apksig.ApkVerifier.Result r = new com.android.apksig.ApkVerifier.Builder(apk)
                 .setMinCheckedPlatformVersion(PLATFORM_SDK)
                 .setMaxCheckedPlatformVersion(PLATFORM_SDK)
