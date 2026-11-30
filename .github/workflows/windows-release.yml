@@ -2,6 +2,11 @@
 # with its Java runtime (bake_jre.sh) and ANGLE (the same folder as CI's winapk-preview
 # artifact), makes the installer (windows/package/winapk.iss), and attaches
 # both to a GitHub release for the given tag.
+#
+# Only from a commit CI passed whole: "CI passed on this commit" looks for a run of ci.yml on
+# exactly this commit, nightly or started by hand (Actions > CI > Run workflow, on main), that
+# succeeded; a pull request's run tested its own head, not the merge. None: the release stops
+# before building, and says so. "Skip the CI check" is for an urgent fix, on purpose.
 name: Windows release
 
 on:
@@ -15,14 +20,48 @@ on:
         description: 'Mark it a pre-release (the update check and the web page offer a full release first)'
         type: boolean
         default: false
+      skip_ci_check:
+        description: 'Skip the CI check (release a commit no full CI run passed; for an urgent fix only)'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  ci-passed:
+    name: CI passed on this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: A successful full run of ci.yml on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          SKIP: ${{ inputs.skip_ci_check }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&per_page=100" \
+                   -q '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .html_url')
+          if [[ -n "$runs" ]]; then
+            echo "CI passed on $SHA:"; echo "$runs"
+            echo "CI passed on \`$SHA\`: $(echo "$runs" | head -n 1)" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$SKIP" == true ]]; then
+            echo "::warning::no full CI run passed on $SHA; released anyway (Skip the CI check)"
+            echo "**Released without a full CI run on \`$SHA\`** (Skip the CI check)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::no full CI run passed on $SHA. Run Actions > CI > Run workflow on this branch (or wait for the night's run), then release again."
+            exit 1
+          fi
+
   release:
     name: Build and publish
+    needs: ci-passed
     runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
     defaults:
       run:
         shell: msys2 {0}
