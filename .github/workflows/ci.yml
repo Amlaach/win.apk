@@ -94,7 +94,7 @@ jobs:
       ui: ${{ steps.diff.outputs.ui }}
       google_apps: ${{ steps.diff.outputs.google_apps }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: diff
@@ -157,8 +157,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -168,7 +168,7 @@ jobs:
         run: windows/test/build_guest.sh "$RUNNER_TEMP/guest"
       - name: Build end-to-end guest library and Java class
         run: windows/test/build_e2e.sh "$JAVA_HOME/include" "$JAVA_HOME/bin/javac" "$RUNNER_TEMP/guest/e2e"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: guest-libs
           retention-days: 3
@@ -192,7 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install MinGW-w64
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
       - name: Compile
@@ -222,7 +222,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install nasm, ninja and clang's sanitizer runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev
       - name: Build
@@ -256,8 +256,8 @@ jobs:
       CCACHE_COMPILERCHECK: content
       CCACHE_MAXSIZE: 3G
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -275,23 +275,23 @@ jobs:
             python:p
       # Every run saves its own entry and starts from the newest one: main's
       # for a pull request's first run, then the pull request's own.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-${{ github.sha }}
           restore-keys: ccache-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/angle-win
           key: angle-${{ hashFiles('windows/scripts/fetch_angle.sh') }}
       # android-all 14 and Robolectric's native runtime (~200 MB unpacked), for
       # AOSP graphics' files in the stage (windows/scripts/build_aosp_gfx.sh), what apps draw with.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-gfx
           key: aosp-gfx-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
       # AOSP 14's sources of the graphics DLL (windows/hwui_build/fetch.sh, ~700 MB unpacked).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-hwui/src
           key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh') }}
@@ -307,7 +307,7 @@ jobs:
                  tail -n 60 thirdparty/aosp-hwui/b/ci.log; exit 1; }
           ls -l thirdparty/aosp-hwui/b/aosp-hwui.dll
           ccache -s
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: aosp-hwui-build-log
@@ -317,7 +317,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       # apkeep is built from source (fetch_apkeep.sh): only when its commit or a patch changes.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/apkeep
           key: apkeep-${{ hashFiles('windows/scripts/fetch_apkeep.sh', 'windows/scripts/apkeep-patches/**') }}
@@ -343,13 +343,13 @@ jobs:
           # The Java runtime Win.apk ships: Temurin 21's modules with the patch
           # classes baked in, so class-data sharing works (host/cds.h).
           windows/scripts/bake_jre.sh "$JAVA_HOME" stage/lib stage/jre
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: runtime-stage
           path: stage/
           retention-days: 3
           compression-level: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: winapk-binaries
           # build/java/android-framework.jar: the framework as compiled (stage_runtime.sh), for the
@@ -445,8 +445,8 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -454,11 +454,11 @@ jobs:
         with:
           msystem: CLANG64
           pacboy: clang:p
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: guest-libs
           path: guest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: winapk-binaries
           path: build
@@ -595,8 +595,8 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -605,15 +605,15 @@ jobs:
         with:
           msystem: CLANG64
           release: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: guest-libs
           path: guest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: winapk-binaries
           path: build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
@@ -1497,7 +1497,7 @@ jobs:
           $rc = $LASTEXITCODE
           $table | Add-Content $env:GITHUB_STEP_SUMMARY
           exit $rc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: headless-boot
@@ -1531,8 +1531,8 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -1541,14 +1541,14 @@ jobs:
           msystem: CLANG64
           install: curl
           pacboy: clang:p
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
       # ~330 MB (android-all, the DLL, ICU's data, the fonts), saved as soon as
       # it is fetched, so a failing test does not download it again.
       - id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: aospgfx-deps
           key: aospgfx-deps-windows-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
@@ -1557,7 +1557,7 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           windows/test/aospgfx/fetch.sh aospgfx-deps windows
       - if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: aospgfx-deps
           key: ${{ steps.deps.outputs.cache-primary-key }}
@@ -1569,7 +1569,7 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           export AOSPGFX_JRE="$PWD/stage/jre" AOSPGFX_RUNTIME="$PWD/stage/bin/winapk-runtime.exe"
           windows/test/aospgfx/run.sh aospgfx-deps build/aospgfx bench 1080 2340 30 100
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: aosp-graphics
@@ -1588,16 +1588,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: apk-cache
           key: compat-apks-smoke-${{ hashFiles('windows/test/compat/apps.txt', 'windows/test/compat/smoke.txt') }}
@@ -1635,7 +1635,7 @@ jobs:
           $end = ($lines | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
           if (-not $end) { $end = $lines.Count + 1 }
           $lines[0..($end - 2)] | Add-Content $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke
@@ -1643,7 +1643,7 @@ jobs:
             smoke/report.md
             smoke/logs/
             smoke/frames/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           # windows/java/winapk-framework.classlist, made again: copy it there
@@ -1666,23 +1666,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
       # build/java/android-framework.jar, the framework as compiled: the stage's lacks the classes
       # AOSP's resources and views shadow, and build_aosp_app.sh's closure and LinkScan need them.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: winapk-binaries
           path: build
       # android-all 14, Robolectric's native runtime for Linux and the ASM jars build_aosp_app.sh fetches.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-gfx-linux
           key: aosp-gfx-linux-${{ hashFiles('windows/test/aospgfx/fetch.sh', 'windows/scripts/build_aosp_app.sh') }}
@@ -1734,7 +1734,7 @@ jobs:
           echo "### Accessibility tree: $(grep -cE '^  ok ' a11y.log) checks passed, $(grep -cE '^  FAIL ' a11y.log) failed" \
             >> "$GITHUB_STEP_SUMMARY"
           exit $rc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: aosp-app
@@ -1770,13 +1770,13 @@ jobs:
       base_views: ${{ steps.base.outputs.views }}
       same: ${{ steps.base.outputs.same }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Every commit, no file until it is needed: the base is the merge
           # commit's first parent, or main's merge base when run by hand.
           fetch-depth: 0
           filter: blob:none
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -1818,12 +1818,12 @@ jobs:
             | tee -a "$GITHUB_OUTPUT"
       - id: base-jars
         if: steps.base.outputs.run == '' && steps.base.outputs.same != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ui-base-jars
           key: ui-base-jars-v1-${{ steps.base.outputs.key }}
       # android-all 14, which build_java.sh compiles the framework against (the base's and the head's).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-gfx
           key: aosp-gfx-jar-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
@@ -1841,7 +1841,7 @@ jobs:
       # Android's side: built again only when what it is made from changed
       # (the probe, the screens oracle, LayoutSweep, the DEX converter, the apps).
       - id: oracle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ui-oracle
           key: >-
@@ -1851,14 +1851,14 @@ jobs:
             'windows/test/screens/**', 'runtime/java/com/macapk/loader/LayoutSweep.java', 'runtime/java/com/macapk/dex/**',
             '.github/probe/fdroid_fetch.py') }}
       - if: steps.oracle.outputs.cache-hit != 'true'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
           cache-disabled: true
       # The Android Gradle plugin, the libraries, and the Android framework
       # Robolectric runs (android-all, ~150 MB, fetched by Robolectric into ~/.m2).
       - if: steps.oracle.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -1880,14 +1880,14 @@ jobs:
       - name: The gate's targets
         id: targets
         run: echo "targets=$(tr -d '\n' < ui-oracle/targets.json)" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'push' && steps.base.outputs.same != 'true'
         with:
           name: ui-oracle
           path: ui-oracle/
           retention-days: 3
           compression-level: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'push' && steps.base.outputs.run == '' && steps.base.outputs.same != 'true'
         with:
           name: ui-base-jars
@@ -1921,17 +1921,17 @@ jobs:
     env:
       PYTHON: python
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ui-oracle
           path: oracle
       - if: needs.ui-oracle.outputs.base_run == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ui-base-jars
           path: base-jars
@@ -1986,7 +1986,7 @@ jobs:
           python windows/test/uiprobe/gate.py report "${{ matrix.target.name }}" "oracle/${{ matrix.target.dir }}/oracle.txt" \
             out/base/ours.txt out/head/ours.txt --note "$BASE_NOTE" ${NO_BASE:+--no-base "$NO_BASE"} \
             --out out/regress.txt | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-gate-${{ matrix.target.dir }}
@@ -2013,17 +2013,17 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
       # Per shard: each machine downloads only its own quarter of the APKs.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: apk-cache
           key: compat-apks-${{ matrix.shard }}-of-4-${{ hashFiles('windows/test/compat/apps.txt') }}
@@ -2040,7 +2040,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Get-Content cds/dump.log -Tail 50; exit 1 }
           python windows/test/compat/sweep.py --runtime stage `
             --apks apk-cache --out sweep --frames 300 --timeout 180 --shard ${{ matrix.shard }}/4
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: sweep-shard-${{ matrix.shard }}
@@ -2057,8 +2057,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: sweep-shard-*
           path: parts
@@ -2066,7 +2066,7 @@ jobs:
         run: |
           python3 windows/test/compat/sweep.py --merge parts/* --out sweep
           cat sweep/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: compat-sweep
           path: |
@@ -2088,8 +2088,8 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: runtime-stage
           path: stage
@@ -2105,11 +2105,11 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc "/DSourceDir=$PWD\stage" "/O$PWD" windows\package\winapk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: winapk-preview
           path: stage/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: winapk-setup
           path: Win.apk-Setup.exe
