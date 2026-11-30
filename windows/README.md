@@ -4416,6 +4416,11 @@ every such change is listed here:
   TrustKit's `initializeWithNetworkSecurityConfiguration` parses that dump line, and without it threw
   `ConfigurationException` from Arlo Legacy's `Application.onCreate` (#347).
   `windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java` (CI).
+- `runtime/java/com/macapk/loader/MacApkPackageManager.java`: Bluetooth, NFC and location are no longer in the
+  feature set built at every app's start (`SYSTEM_FEATURES`); `hasSystemFeature` and `getSystemAvailableFeatures`
+  ask them when an app asks (`hostFeature`). With Windows' Smart Card service stopped (its usual state on a PC
+  without a card reader) the NFC answer took 5 s, measured in a clean Windows Sandbox, and every app's start waited
+  for it; `host/native_nfc.cpp` also asks `SCardAccessStartedEvent` first and treats a stopped service as no reader.
 
 ## License
 
