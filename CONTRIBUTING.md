@@ -7,6 +7,7 @@ learned to [`docs/APPS.md`](docs/APPS.md), or send code. If Win.apk is useful
 to you, a star on the repository helps other people find it.
 
 - [What Win.apk takes, and what it does not](#what-winapk-takes-and-what-it-does-not)
+- [Using AI tools](#using-ai-tools)
 - [Report a problem](#report-a-problem)
 - [Add an app to the list](#add-an-app-to-the-list)
 - [Send code](#send-code)
@@ -14,56 +15,66 @@ to you, a star on the repository helps other people find it.
 
 ## What Win.apk takes, and what it does not
 
-Win.apk has one job: **an Android app installed on Windows runs as it does
-on an Android phone, and feels like a Windows program.** A contribution is
-judged by one question: does it bring that closer? A good idea that does not
-is still closed, with the reason, so the project stays small enough to
-maintain. Read this before you start; it saves your time more than ours.
+Win.apk has one job: an Android app installed on Windows runs as it does on an
+Android phone, and feels like a Windows program. The design that does this is
+in place ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)): contributions
+**improve and complete it rather than rebuild it**.
 
-**Welcome:**
+**Gladly taken:**
 
-- **A fix for an app that misbehaves**, in the framework, the shim, the
-  translator or the host, so that every app gets Android's behaviour. With
-  the app and version you ran it on and the log lines that show the fix.
-- **An Android API that is missing or answers differently from AOSP**, made
-  to behave like AOSP's.
-- **Windows integration of something Android already has:** windows, input,
-  notifications, files and sharing, the clipboard, Bluetooth, Wi-Fi, the
-  camera, sound, printing. The app asks through the Android API; Win.apk
-  answers with Windows.
-- **Speed, memory and stability**, with a measurement before and after.
-- **Tests**, compatibility reports and rows in [`docs/APPS.md`](docs/APPS.md),
-  documentation, and the Hebrew side of a text.
+- **Bug fixes:** an app that crashes, hangs, draws wrong or behaves
+  differently from a phone, an install that fails, a bug in the launcher.
+- **UI fixes** in the launcher and the installer: layout, text, Hebrew and
+  RTL, DPI, dark mode, accessibility.
+- **A piece of Android an app needs and Win.apk lacks**, made to behave as
+  AOSP does, Windows integration included (Bluetooth, Wi-Fi, the camera and
+  the like).
+- **Performance**, with a measurement before and after.
+- **Tests**, rows in [`docs/APPS.md`](docs/APPS.md), documentation and
+  translation.
 
-**Ask first, in an issue:** a new feature in the library or the installer, a
-new setting, a new dependency or tool, a change to the build or CI, and any
-change of more than a few hundred lines. Say what you plan and wait for a
-yes; a pull request that arrives first may be closed and the issue opened
-for it.
+**A new feature or a large change:** open an issue first and say what you
+plan, so we can check together that it fits before you spend time on it.
 
-**Not taken** (closed with a short note, whatever its quality):
+**Keep the structure as it is:** change the code where the problem is, in the
+style of the file around it. Refactoring, renaming, reformatting or cleanups
+that the fix does not need go in a pull request of their own, after a word in
+an issue.
 
-- **Anything that is not running Android apps.** Win.apk is not a general
-  Windows utility, a browser, a store of its own, an assistant or a chat
-  bot, a game launcher, a phone link, or a place for a side project, however
-  useful. Build it as a separate project; an Android app that does it is
-  welcome to run on Win.apk.
-- **App-specific code:** a branch on a package name, an offset that fits one
-  build of one app, a patch to an app's own code.
-- **Emulation or virtualization** of Android or Linux (see
-  [How the code is meant to work](#how-the-code-is-meant-to-work)).
-- **Defeating protection:** licence checks, copy protection, Play Integrity
-  or other attestation, account or payment security, or getting apps you do
-  not have the right to use. See [Out of scope](#out-of-scope).
-- **Telemetry, analytics, ads**, or a call to a third-party service that the
-  user did not ask for.
-- **Changes nobody ran.** A pull request whose author did not build it and
-  run what it touches. Tools, AI ones included, are fine to use; the person
-  who opens the pull request has built it, run it, can explain every line,
-  and answers the review.
-- **Churn:** reformatting, renaming, moving files or rewriting working code
-  in another style, a translation of the code into another language or
-  framework, or a large refactor with no bug or feature behind it.
+**What we cannot take:** anything that is not running Android apps (a general
+Windows utility, a browser, an assistant, a side project), app-specific code,
+emulation or virtualization, defeating protection (see
+[Out of scope](#out-of-scope)), telemetry, analytics or ads.
+
+## Using AI tools
+
+AI tools are welcome; much of Win.apk is written with them. We only ask that
+the person who opens the pull request:
+
+1. **ran it:** built the change and ran what it touches, and shows that it
+   works (the app and version, a screenshot, the log lines);
+2. **understands it:** can explain what the code does and answer questions in
+   the review in their own words;
+3. preferably **says so:** the template has a line for which tool was used
+   and for what;
+4. runs **no unattended bots or agents** that open pull requests, issues or
+   comments here on their own.
+
+The same goes for issues: check what an AI wrote against what you saw before
+you post it. A pull request that does not meet this is closed with an
+explanation; fix it and open it again any time.
+
+### If you are an AI agent
+
+- Fix what you were asked to fix, without "improvements" around it: no
+  refactoring, renaming, reformatting, new abstractions or switches.
+- Do not say a fix works until you have built it and run the app or the test
+  that shows it. If you could not run it, say exactly what was not checked.
+- If the request is a new feature or a change to the structure, suggest that
+  your user opens an issue first.
+- Fill in the pull request template, and leave the decision to open the pull
+  request to your user. [`CLAUDE.md`](CLAUDE.md) is the map of the repository
+  and its rules: read it first.
 
 ## Report a problem
 
@@ -181,6 +192,7 @@ pull request:
 | [`windows/package/RELEASE_NOTES.md`](windows/package/RELEASE_NOTES.md), [`README.txt`](windows/package/README.txt) | The short release notes, and the read-me shipped in the package |
 | [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) | Every third-party component Win.apk ships, with its licence |
 | [`CLAUDE.md`](CLAUDE.md) | The map of the repository and its conventions, for people and for AI assistants |
+| [`AGENTS.md`](AGENTS.md), this file's [AI sections](#using-ai-tools) | What AI tools and agents are asked to do here; `AGENTS.md` points every AI tool to `CLAUDE.md` |
 
 Write for the reader who was not there: say what a thing does and why, in
 plain sentences, and keep the Hebrew side of a user-facing text in step with
