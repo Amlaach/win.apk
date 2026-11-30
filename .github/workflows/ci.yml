@@ -754,11 +754,12 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dyn-dex-dir-test windows/test/java/dalvik/system/DynDexCacheDirTest.java
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/dyn-dex-dir-test);$cp" dalvik.system.DynDexCacheDirTest 2>&1 | tee dyn-dex-dir-test.log
           grep -q "ALL PASSED" dyn-dex-dir-test.log
-      - name: Run the AliExpress compatibility test (long JS bridge calls, JSONObject.keySet, dex by content)
+      - name: Run the AliExpress compatibility test (long JS bridge calls, JSONObject.keySet, dex path lists)
         run: |
           # A @JavascriptInterface call longer than Chromium's 10240-character prompt goes in pieces
           # (BridgeCallParts); ZCache asks GetMethodID for JSONObject.keySet; SecurityGuard's plugin
-          # is a zip of classes.dex named libsgmain.so, which PathClassLoader takes by its content.
+          # is a zip of classes.dex named libsgmain.so, which PathClassLoader takes by its content, in a
+          # dex path list whose host path keeps its drive colon.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/aliexpress-compat-test \
