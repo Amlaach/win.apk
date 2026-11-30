@@ -4381,6 +4381,12 @@ every such change is listed here:
   Their public members are API 36's (javap against the SDK's `android.jar`; the `@SystemApi` ones are left out).
   Me - Caller ID loads its `CallScreeningService` from `Application.onCreate` and ended with
   `NoClassDefFoundError` before its first frame. `windows/test/java/android/telecom/CallScreeningTest.java` (CI).
+- `runtime/java/android/content/pm/ApplicationInfo.java`: the hidden `networkSecurityConfigRes` field, copied,
+  parceled, and in `dump()` as AOSP prints it (`networkSecurityConfigRes=0x<hex>` after `supportsRtl`, only when
+  set); `com/macapk/loader/MacApkPackageManager.java` fills it from `<application android:networkSecurityConfig>`.
+  TrustKit's `initializeWithNetworkSecurityConfiguration` parses that dump line, and without it threw
+  `ConfigurationException` from Arlo Legacy's `Application.onCreate` (#347).
+  `windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java` (CI).
 
 ## License
 
