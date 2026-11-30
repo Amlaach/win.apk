@@ -88,6 +88,13 @@ final class NativeLibraryPath {
      *  with ':'. On a Windows host an entry may be a host path (the app's
      *  nativeLibraryDir), whose drive colon is not a separator, and code that
      *  joins with File.pathSeparator has used ';'. */
+    /** A dex or library path list split as split() does on this host: a dex path list an app
+     *  builds from a host path (nativeLibraryDir + "/libsgmain.so", Alibaba's SecurityGuard) keeps
+     *  its drive colon. */
+    static List<String> splitPathList(String path) {
+        return split(path, WINDOWS_HOST);
+    }
+
     static List<String> split(String path, boolean windowsHost) {
         List<String> out = new ArrayList<>();
         if (path == null) return out;

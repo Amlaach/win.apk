@@ -60,6 +60,7 @@ public class WebView extends android.widget.AbsoluteLayout
     private FindListener findListener;
     private PictureListener pictureListener;
     private final Map<String, Object> jsInterfaces = new HashMap<>();
+    private final BridgeCallParts macapkBridgeParts = new BridgeCallParts();
     private String url;
     private String originalUrl;
     private String title;
@@ -872,11 +873,18 @@ public class WebView extends android.widget.AbsoluteLayout
     private void macapkSyncInjectionScript() {
         if (!macapkPeerCreated) return;
         StringBuilder sb = new StringBuilder();
-        sb.append("(function(){function mk(ifc,ms){if(window[ifc]&&window[ifc].__macapk)return;")
+        // Chromium cuts a prompt's message at 10240 characters (WebView2 too): a longer call goes
+        // in pieces, put back together by BridgeCallParts.
+        sb.append("(function(){var P=\"\\u0001macapk-jsb\\u0001\";function send(p){")
+          .append("if(p.length<=10000)return window.prompt(P+p);")
+          .append("var id=Math.random().toString(36).slice(2),r=null;")
+          .append("for(var i=0;i<p.length;i+=1500)r=window.prompt(P+JSON.stringify(")
+          .append("{__part:id,last:i+1500>=p.length,s:p.substring(i,i+1500)}));return r;}");
+        sb.append("function mk(ifc,ms){if(window[ifc]&&window[ifc].__macapk)return;")
           .append("var o={__macapk:true};for(var k=0;k<ms.length;k++)(function(m){")
           .append("o[m]=function(){var a=[];for(var j=0;j<arguments.length;j++){")
-          .append("var v=arguments[j];a.push(v===undefined?null:v);}var r=window.prompt(")
-          .append("\"\\u0001macapk-jsb\\u0001\"+JSON.stringify({ifc:ifc,m:m,a:a}));")
+          .append("var v=arguments[j];a.push(v===undefined?null:v);}")
+          .append("var r=send(JSON.stringify({ifc:ifc,m:m,a:a}));")
           .append("if(r===null||r===\"\")return undefined;")
           .append("try{return JSON.parse(r).v;}catch(e){return undefined;}};})(ms[k]);")
           .append("window[ifc]=o;}");
@@ -1236,7 +1244,11 @@ public class WebView extends android.widget.AbsoluteLayout
         android.graphics.Rect r = new android.graphics.Rect(
             loc[0], loc[1], loc[0] + v.getWidth(), loc[1] + v.getHeight());
         if (!android.graphics.Rect.intersects(r, wv)) return;
-        if (v instanceof android.view.ViewGroup g && v.getBackground() == null && !v.isClickable()) {
+        android.graphics.drawable.Drawable bg = v.getBackground();
+        // A background that draws nothing (a transparent color) covers nothing.
+        boolean noBackground = bg == null
+            || (bg instanceof android.graphics.drawable.ColorDrawable cd && cd.getAlpha() == 0);
+        if (v instanceof android.view.ViewGroup g && noBackground && !v.isClickable()) {
             for (int i = 0; i < g.getChildCount(); i++) {
                 macapkCollectOccluders(g.getChildAt(i), wv, out, depth + 1);
             }
@@ -1709,7 +1721,9 @@ public class WebView extends android.widget.AbsoluteLayout
     String macapkInvokeJsInterface(String payload) {
         String ifc = "?", method = "?";
         try {
-            org.json.JSONObject req = new org.json.JSONObject(payload);
+            // A call too long for one prompt comes in pieces (BridgeCallParts).
+            org.json.JSONObject req = macapkBridgeParts.take(new org.json.JSONObject(payload));
+            if (req == null) return "";
             ifc = req.getString("ifc");
             method = req.getString("m");
             org.json.JSONArray args = req.optJSONArray("a");

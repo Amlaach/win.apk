@@ -127,7 +127,7 @@ public final class DexPathList {
         nativeLibraryDirectories.addAll(nativeLibraries.directories());
         if (dexPath != null && !dexPath.isEmpty()) {
             List<Element> els = new ArrayList<>();
-            for (String p : dexPath.split(File.pathSeparator)) {
+            for (String p : NativeLibraryPath.splitPathList(dexPath)) {
                 if (!p.isEmpty()) els.add(new Element(new File(p)));
             }
             dexElements = els.toArray(new Element[0]);
