@@ -50,6 +50,7 @@
 #include "../launcher/maintenance.h"
 #include "../launcher/settings.h"
 #include "../launcher/store_app.h"
+#include "../launcher/update_signer.h"
 #include "../launcher/updates.h"
 
 namespace {
@@ -1054,6 +1055,20 @@ void test_library_files() {
 
 }  // namespace
 
+// update_signer.h: whether an update keeps its signer (PackageManagerService's rule).
+void test_update_signer() {
+    std::printf("an update's signer\n");
+    using namespace winapk::launcher;
+    check("split_list drops empty items", split_list(",aa,,bb,") == std::vector<std::string>{"aa", "bb"});
+    check("same signer: an update", signer_continues("aa", "", "aa", ""));
+    check("another signer: refused", !signer_continues("aa", "", "bb", ""));
+    check("one of several signers: an update", signer_continues("aa,bb", "", "bb", ""));
+    check("a key the new APK rotated from the installed one: an update", signer_continues("aa", "", "bb", "aa,bb"));
+    check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
+    check("unknown on either side is left to the caller",
+          signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+}
+
 void test_maintenance() {
     std::printf("background updates' maintenance window\n");
     namespace mw = winapk::launcher::maintenance;
@@ -1246,6 +1261,7 @@ int main() {
     test_debug_threads();
     test_library_files();
     test_maintenance();
+    test_update_signer();
     std::printf("%d failed\n", g_failures);
     return g_failures ? 1 : 0;
 }
