@@ -1,0 +1,13 @@
+{
+  "extName": { "message": "Win.apk: open app links in the app" },
+  "extDescription": {
+    "message": "Links that belong to an Android app you installed in Win.apk, such as a sign-in link in an e-mail, open in the app, as on a phone."
+  },
+  "opening": { "message": "Opening in the app…" },
+  "opened": {
+    "message": "Opened in $APP$",
+    "placeholders": { "app": { "content": "$1", "example": "My app" } }
+  },
+  "closing": { "message": "This tab closes by itself." },
+  "notALink": { "message": "This is not a link Win.apk can open." }
+}

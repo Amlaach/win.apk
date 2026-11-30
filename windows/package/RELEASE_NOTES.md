@@ -13,7 +13,7 @@
 - **ARM apps too.** Apps that ship only 64-bit ARM code are translated for your PC.
 - **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders.
 - **Google services (experimental).** Google Play services and the Play Store, with a guided setup.
-- **App links open in the app.** A sign-in link from an e-mail that opened in the browser opens in its app from Settings > Links > Open a link.
+- **App links open in the app.** A sign-in link in an e-mail opens the app it belongs to, as on a phone, with Win.apk's extension for Chrome or Edge, or from Settings > Links > Open a link.
 - English and Hebrew, light and dark.
 
 ## Limitations

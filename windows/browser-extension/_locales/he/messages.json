@@ -1,0 +1,13 @@
+{
+  "extName": { "message": "Win.apk: פתיחת קישורים של אפליקציות באפליקציה" },
+  "extDescription": {
+    "message": "קישורים ששייכים לאפליקציית Android שהתקנת ב-Win.apk, כמו קישור התחברות במייל, נפתחים באפליקציה, כמו בטלפון."
+  },
+  "opening": { "message": "פותח באפליקציה…" },
+  "opened": {
+    "message": "נפתח ב-$APP$",
+    "placeholders": { "app": { "content": "$1", "example": "האפליקציה" } }
+  },
+  "closing": { "message": "הלשונית תיסגר מעצמה." },
+  "notALink": { "message": "זה לא קישור ש-Win.apk יכול לפתוח." }
+}
