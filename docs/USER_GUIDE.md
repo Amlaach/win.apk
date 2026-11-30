@@ -432,6 +432,7 @@ its own. Each setting takes effect the next time an app opens unless noted.
 | Apps | **Desktop shortcut for new apps** | Every app gets a Start menu shortcut; this adds one on the desktop too |
 | Apps | **Open .apk, .apkm, .xapk and .apks files with Win.apk** | Makes Win.apk the default program for the four formats |
 | Stores | **OgenPlay (another party's store)** (off) | Shows OgenPlay (ogenplay.com) in the pane under Google Play, opened inside the library window as Google Play is, and lets it install apps. Anyone can publish apps in such a store and Win.apk does not check them, so turning it on first asks, with a warning; an app you install runs on the PC with your access to your files. Installer's page: the same switch (off unless ticked). With no OgenPlay installed, its item says where to get it (**Open its site**); only the copy its developer signed is shown as the store. Its installs go on without the "Do you want to install this app?" question, with the install window's progress, except for an app asking for a guarded permission (all files, display over other apps, install apps, accessibility, SMS, call log...) or a second install within a minute, which ask. The apps it installs name OgenPlay as their installer, even while **Report Google Play as the installer** is on. Off: its item goes and it installs as any other app ("Install unknown apps"); the apps it installed stay. For every installer: an update signed by another key than the installed app, or an older version, is refused, as on a phone |
+| Links | **Open a link…** | A link that opened in the browser instead of its app (a sign-in link from an e-mail): paste it (the field starts with a copied link) and it opens in the app it belongs to; otherwise the InfoBar says no app opens it. See [Links to apps](#links-to-apps) |
 | Google account | **Sign in**, **Add another account**, **Sign out**; **Use Google services (experimental)** (off), and with it on **Update apps in the background** (on: every few hours while Win.apk is open, even with only an app or the install window showing, and the PC is on mains power with a network, Google services start for a few minutes so that the Play Store can update apps; closing Win.apk stops them, and nothing runs once it is closed: there is no scheduled task or service), and **Google services setup** | See [Google account and Google services](google-services.md) |
 | Troubleshooting | **Logs** | Opens the `logs` folder in Explorer, to attach files to a bug report |
 | Troubleshooting | **App data** | Opens `%LOCALAPPDATA%\Win.apk` |
@@ -544,6 +545,29 @@ screen reader asks or listens, it is turned off again.
   Win.apk's file icon.
 - When Win.apk is updated, it writes every app's Start menu and desktop
   shortcuts again once, so they carry what the new version needs.
+
+## Links to apps
+
+On a phone, a link to a site an app has verified as its own (an Android *App
+Link*) opens in the app wherever you click it: a sign-in link an app e-mails
+you reaches the app, which signs you in. Windows sends every web link to your
+browser, and lets no program take one site's links, so such a link opens as a
+web page, usually the site's "page not found", and the app keeps waiting.
+
+**Settings > Links > Open a link…** gives the link to its app:
+
+1. In the e-mail, right-click the link and copy it (or copy the address of the
+   page that opened in the browser).
+2. In Win.apk, open **Settings > Links > Open a link…**. The field already
+   holds the copied link; press **Open**.
+3. The app opens with the link, or, when it is open already, comes to the
+   front and gets it, as on a phone.
+
+An app gets a link only when Win.apk has checked what a phone checks: one of
+the app's screens takes that address, and the site's
+`/.well-known/assetlinks.json` names the app and its signing certificate (the
+answer is kept a week). Otherwise Win.apk says that no app you installed opens
+the link.
 
 ## Permissions
 
@@ -879,7 +903,7 @@ nothing is started in the apps: no agent, no pipe.
 | Win.apk itself | `%LOCALAPPDATA%\Programs\Win.apk`, or the folder you unzipped |
 | Your copy of each APK | `%LOCALAPPDATA%\Win.apk\library\<app>.apk`, and for an app that came as a bundle its splits in `<app>.splits` beside it (the installed APKs themselves, not a second copy) |
 | Per-app choices beside the APK | `<app>.label` (name), `<app>.package` (package, version, manifest orientation), `<app>.orientation` (your choice), `<app>.window` (remembered window size) |
-| Each app's run files, icon and name | `%LOCALAPPDATA%\Win.apk\apps\<app>` (and `aot-guard.txt`, an ARM-only app's crashes with its translation; `task-state.parcel`, its screens and their saved state after its process ended without you closing it, sealed for your Windows account) |
+| Each app's run files, icon and name | `%LOCALAPPDATA%\Win.apk\apps\<app>` (`applinks.txt`, the sites whose links it takes, for [Links to apps](#links-to-apps); `host-urls\`, a link handed to it while it runs; and `aot-guard.txt`, an ARM-only app's crashes with its translation; `task-state.parcel`, its screens and their saved state after its process ended without you closing it, sealed for your Windows account) |
 | The Android file system: apps' data, the installed packages | `%LOCALAPPDATA%\Win.apk\android` |
 | Logs | `%LOCALAPPDATA%\Win.apk\logs` |
 | The Store's app, as installed (no tile; its download and checksum) | `%LOCALAPPDATA%\Win.apk\library\app.apkstore.*`, `%LOCALAPPDATA%\Win.apk\store-app` |
@@ -905,6 +929,7 @@ before this keep their folders.
 Win.apk.exe                          :: the library
 Win.apk.exe app.apk [more files]     :: the install window only, for these files
 Win.apk.exe --run <library apk>      :: open an installed app, with its launch window (what its shortcuts do)
+Win.apk.exe --run <library apk> --view <url>   :: open it with a link (ACTION_VIEW), as Settings' "Open a link" does
 ```
 
 One Win.apk serves everything: a second start hands its files, or its wish
@@ -917,6 +942,8 @@ The runtime can also be run directly, for testing:
 bin\winapk-runtime.exe --apk <file.apk|.apkm|.xapk|.apks> [--data <dir>] [--jdk <dir>] [--lib <dir>] [--install-only]
 bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --gms <command> [args]
 bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --verify-apk <file>
+bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --app-links <library apk> hosts <app folder>
+bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --app-links <library apk> check <url> <cache folder>
 ```
 
 | Option | Meaning |
@@ -928,6 +955,8 @@ bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --verify-apk <
 | `--install-only` | Install and convert the app, write its icon and name, and exit |
 | `--gms <command>` | Run a Google Play services command with no app: `status`, `selftest`, `accounts`, `signin-window`, `signin-master` (an account from its e-mail and master token on standard input, for tests), `signout`, `checkin`, `device-id` (`DEVICE_ID`, the Services Framework's `android_id` from its `gservices.db` as a signed decimal, else the layer's own checkin's, and `gsf` or `checkin`; no line when there is none), `license <package> <versionCode>`, `gcmtoken <package>`, `token-service` (the Google token service apps ask for their tokens, started by the first app that needs one; it exits when idle) and the rest of `com.macapk.gms.GmsCli` |
 | `--apk-set-to <file> <app.apk>...` | Write each file's package and split name to `<file>`, a line each (`<package>`, tab, `<split>`, tab, `<file>`): how the library tells which of several `.apk` files opened together are one app's parts |
+| `--app-links <apk> hosts <folder>` | Write the app's App Links (each `android:autoVerify` host, with the start of the paths its filters take) to `<folder>\applinks.txt` and print them (`LINK` lines: host, tab, path prefix) |
+| `--app-links <apk> check <url> <folder>` | Whether the link should open in the app: one of its VIEW + BROWSABLE + DEFAULT filters takes it and the site's `assetlinks.json` names the app (`VERDICT` `ok`, `no-filter`, `no` or `fail`, and `PACKAGE`); verdicts are kept in `<folder>`. Exits 0 ok, 4 no filter, 5 the site does not name the app, 6 the site could not be asked |
 | `--verify-apk <file>` | Print an app file's package and whether its signature verifies and Google signed it (`PACKAGE`, `VERIFIED`, `REASON`, `SCHEME`, `LINEAGE`, `GOOGLE` lines), its native code's ABIs, minSdkVersion, targetSdkVersion and version (`ABIS`, `MINSDK`, `TARGETSDK`, `VERSIONCODE`, `VERSIONNAME`) and the newest API level Win.apk presents (`SDK`), as the Google services setup asks |
 
 Exit codes: 0 done, 2 wrong arguments, 3 when `--install-only` finds the app

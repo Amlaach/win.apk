@@ -555,6 +555,213 @@ public final class AppLinks {
         return p.length() > colon + 1 ? p : null;
     }
 
+    // ---- a link opened OUTSIDE the app (Win.apk.exe asks; GitHub #348) ---------------
+    //
+    // On a phone an App Link clicked anywhere (a mail app, the browser) starts
+    // the app that verified its domain. On Windows the click opens the user's
+    // browser; Win.apk's browser extension sees the navigation and asks
+    // Win.apk.exe (its native messaging host) whether an installed app takes
+    // it. The extension's list comes from each app's HOSTS_FILE (the declared
+    // autoVerify hosts, written at install by AppMeta); the answer for one
+    // link is outsideCheck, run by `winapk-runtime --app-links <apk> check`:
+    // the URL must match one of the app's VIEW + BROWSABLE + DEFAULT filters
+    // (path included) and the domain's assetlinks.json must name the app and
+    // its certificate. Its verdicts are cached in <cache>\<package>.properties
+    // keyed on the APK file (its size and time) and its certificates, with the
+    // runtime's lifetimes (VERIFY_TTL_MS, FAIL_TTL_MS).
+
+    /** The file in an app's folder listing its autoVerify hosts, one per line. */
+    public static final String HOSTS_FILE = "applinks.txt";
+
+    /** The links `apkPath` may take as App Links (declaredLinks). */
+    public static List<String> declaredLinks(String apkPath) throws Exception {
+        return declaredLinks(Manifest.parse(new File(""), apkPath));
+    }
+
+    /**
+     * What the browser extension watches for: "host<TAB>path prefix" for every
+     * autoVerify host and each path a VIEW + BROWSABLE + DEFAULT filter of an
+     * enabled, exported activity takes on it (any such filter: a device checks
+     * the domain, then resolves the link against all of the app's filters). The
+     * prefix is the part of the path pattern before anything a browser cannot
+     * compare literally (a glob's '.', '*'...), so it never leaves out a link
+     * the app takes; it is empty for "every path". The extension holds only
+     * links that start so, and outsideCheck then decides on the full pattern:
+     * an app that declares a site's /maps paths does not hold the site's other
+     * pages. One line per pair, declaration order, no duplicates.
+     */
+    static List<String> declaredLinks(Manifest m) {
+        Set<String> out = new LinkedHashSet<>();
+        List<String> verified = autoVerifyHosts(m);
+        if (verified.isEmpty() || m.activities == null) return new ArrayList<>(out);
+        for (Manifest.ActivityEntry a : m.activities.values()) {
+            if (a == null || !a.enabled || !a.exported) continue;
+            for (Manifest.IntentFilterEntry f : a.filters) {
+                if (!f.actions.contains(Intent.ACTION_VIEW)) continue;
+                if (!f.categories.contains(Intent.CATEGORY_BROWSABLE)) continue;
+                if (!f.categories.contains(Intent.CATEGORY_DEFAULT)) continue;
+                boolean web = false;
+                for (String s : MacApkPackageManager.macapkResolvedDataValues(f.schemes)) {
+                    if ("http".equalsIgnoreCase(s) || "https".equalsIgnoreCase(s)) web = true;
+                }
+                if (!web) continue;
+                List<String> prefixes = new ArrayList<>();
+                for (Manifest.DataPattern p : f.paths) prefixes.add(pathPrefix(p.value, p.type));
+                if (prefixes.isEmpty()) prefixes.add("");
+                for (String h : MacApkPackageManager.macapkResolvedDataValues(f.hosts)) {
+                    if (h == null) continue;
+                    h = h.toLowerCase(Locale.ROOT);
+                    if (!verified.contains(h)) continue;
+                    for (String pre : prefixes) out.add(h + "\t" + pre);
+                }
+            }
+        }
+        // A host with an "every path" line needs no other.
+        Set<String> whole = new HashSet<>();
+        for (String l : out) if (l.endsWith("\t")) whole.add(l.substring(0, l.length() - 1));
+        List<String> list = new ArrayList<>();
+        for (String l : out) {
+            String h = l.substring(0, l.indexOf('\t'));
+            if (!l.endsWith("\t") && whole.contains(h)) continue;
+            list.add(l);
+        }
+        return list;
+    }
+
+    /** The literal start of a PatternMatcher path (0 literal, 1 prefix, 2 simple
+     *  glob, 3 advanced glob, 4 suffix): the whole of a literal or a prefix, a
+     *  glob up to its first special character, nothing for a suffix. Only a
+     *  start that begins with '/' counts; anything else is "every path". */
+    static String pathPrefix(String value, int type) {
+        if (value == null || !value.startsWith("/")) return "";
+        String pre;
+        switch (type) {
+            case 0: case 1: pre = value; break;
+            case 2: pre = cutAt(value, ".*\\"); break;
+            case 3: pre = cutAt(value, ".*+[]{}\\"); break;
+            default: pre = ""; break;
+        }
+        // Nothing a browser's URL filter would read as its own syntax.
+        pre = cutAt(pre, "*^|\t\n\r ");
+        return pre.startsWith("/") ? pre : "";
+    }
+
+    private static String cutAt(String s, String specials) {
+        for (int i = 0; i < s.length(); i++) {
+            if (specials.indexOf(s.charAt(i)) >= 0) return s.substring(0, i);
+        }
+        return s;
+    }
+
+    /** Write HOSTS_FILE into `appDir`: a comment line, then declaredLinks' lines
+     *  ("host<TAB>path prefix"). Written also when there are none, so the
+     *  launcher knows the list is made. */
+    public static void writeHostsFile(File appDir, List<String> links) throws java.io.IOException {
+        StringBuilder sb = new StringBuilder("# Win.apk: the App Links this app declares (host, tab, path prefix)\n");
+        for (String h : links) sb.append(h).append('\n');
+        File f = new File(appDir, HOSTS_FILE);
+        if (java.nio.file.Files.isSymbolicLink(f.toPath())) f.delete();
+        File tmp = new File(appDir, HOSTS_FILE + ".tmp");
+        java.nio.file.Files.write(tmp.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+        java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** outsideCheck's answers. */
+    public static final String OUTSIDE_OK = "ok", OUTSIDE_NO_FILTER = "no-filter", OUTSIDE_NOT_VERIFIED = "no",
+            OUTSIDE_UNREACHABLE = "fail";
+
+    /** Should `url`, opened outside the app, start the app at `apkPath`?
+     *  OUTSIDE_OK when its filters take it and the site vouches for the app,
+     *  OUTSIDE_NO_FILTER when no filter of an autoVerify host takes it,
+     *  OUTSIDE_NOT_VERIFIED when the site does not name the app (or the APK has
+     *  no verified signature), OUTSIDE_UNREACHABLE when the site could not be
+     *  asked. Never throws. */
+    public static String outsideCheck(String apkPath, String url, File cacheDir) {
+        Manifest m;
+        URI u;
+        try {
+            m = Manifest.parse(new File(""), apkPath);
+            u = new URI(url);
+        } catch (Throwable t) {
+            return OUTSIDE_NO_FILTER;
+        }
+        if (!isWebScheme(url) || u.getHost() == null) return OUTSIDE_NO_FILTER;
+        List<String> domains = domainsFor(u.getHost(), autoVerifyHosts(m));
+        if (domains.isEmpty() || !MacApkPackageManager.macapkWebLinkMatches(m, url)) return OUTSIDE_NO_FILTER;
+        ApkVerification.Result sig = ApkVerification.of(apkPath);
+        Set<String> fps = new HashSet<>();
+        try {
+            if (sig.verified) {
+                for (byte[] c : sig.signers) fps.add(fingerprint(c));
+                if (sig.past != null) for (byte[] c : sig.past) fps.add(fingerprint(c));
+            }
+        } catch (Throwable t) {
+            fps.clear();
+        }
+        if (fps.isEmpty()) return OUTSIDE_NOT_VERIFIED;
+        File apk = new File(apkPath);
+        List<String> sorted = new ArrayList<>(fps);
+        Collections.sort(sorted);
+        String stamp = apk.length() + "/" + apk.lastModified() + "/" + String.join(",", sorted);
+        return outsideVerdict(m.packageName, domains, fps, stamp, cacheDir);
+    }
+
+    /** outsideCheck's verification, on the domains that cover the link's host:
+     *  OK when one of them vouches. Test seam (fetcher, clock). */
+    static String outsideVerdict(String pkg, List<String> domains, Set<String> fps, String stamp, File cacheDir) {
+        File f = new File(cacheDir, pkg + ".properties");
+        java.util.Properties p = new java.util.Properties();
+        if (f.isFile()) {
+            try (java.io.Reader in = new java.io.InputStreamReader(new java.io.FileInputStream(f),
+                    StandardCharsets.UTF_8)) {
+                p.load(in);
+            } catch (Throwable ignored) {
+            }
+            if (!stamp.equals(p.getProperty("apk"))) p.clear();
+        }
+        long now = clock.getAsLong();
+        boolean changed = false, unreachable = false;
+        String result = OUTSIDE_NOT_VERIFIED;
+        for (String d : domains) {
+            Entry e = null;
+            String v = p.getProperty("d." + d);
+            int comma = v == null ? -1 : v.indexOf(',');
+            if (comma > 0) {
+                try {
+                    e = new Entry(v.substring(0, comma), Long.parseLong(v.substring(comma + 1)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (e == null || !e.fresh(now)) {
+                String json = fetcher.fetch(d);
+                String verdict = json == null ? FAIL : (json.isEmpty() || !grants(json, pkg, fps)) ? NO : OK;
+                e = new Entry(verdict, now);
+                p.setProperty("d." + d, verdict + "," + now);
+                changed = true;
+            }
+            if (OK.equals(e.verdict)) {
+                result = OUTSIDE_OK;
+                break;
+            }
+            if (FAIL.equals(e.verdict)) unreachable = true;
+        }
+        if (changed) {
+            p.setProperty("apk", stamp);
+            try {
+                cacheDir.mkdirs();
+                File tmp = new File(cacheDir, f.getName() + ".tmp");
+                try (java.io.Writer out = new java.io.OutputStreamWriter(new java.io.FileOutputStream(tmp),
+                        StandardCharsets.UTF_8)) {
+                    p.store(out, "Win.apk: App Link verification of " + pkg + " for links opened outside it");
+                }
+                java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable t) {
+                System.err.println("[applinks] cache not written: " + t);
+            }
+        }
+        return OUTSIDE_OK.equals(result) ? OUTSIDE_OK : unreachable ? OUTSIDE_UNREACHABLE : OUTSIDE_NOT_VERIFIED;
+    }
+
     /** ActivityHost.openHost: open `url` in the sign-in window when it is a
      *  sign-in that returns to one of our verified links. True when it did. */
     static boolean maybeOpenSignInWindow(String url) {

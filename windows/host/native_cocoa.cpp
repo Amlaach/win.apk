@@ -749,7 +749,11 @@ jboolean JNICALL Cocoa_openHostUrl(JNIEnv* env, jclass, jstring url) {
 // them. queue_host_url adds one and rings HostUrlIntake.macapkOnHostUrl, whose
 // drain (on the app's main thread) takes them all from here and delivers each
 // as the browser's ACTION_VIEW intent. Custom URL schemes are not registered
-// with Windows, so nothing outside the runtime adds to this queue.
+// with Windows. From outside the runtime a URL arrives in two ways (an App Link
+// the browser extension handed to the launcher, launcher/app_links.h): at the
+// start, WINAPK_VIEW_URL (runtime_main.cpp queues it here before Boot), and
+// while the app runs, a file in the app's host-urls folder, after which the
+// launcher's start rings ring_host_url_intake.
 std::mutex g_host_urls_lock;
 std::vector<std::wstring> g_host_urls;
 jclass g_intake_cls = nullptr;
@@ -1754,6 +1758,29 @@ void queue_host_url(JNIEnv* env, const std::wstring& url) {
         cls = g_intake_cls;
     }
     if (!env || !cls) return;
+    env->CallStaticVoidMethod(cls, g_intake_on_url);
+    if (env->ExceptionCheck()) {
+        std::fprintf(stderr, "[win.apk] exception in HostUrlIntake.macapkOnHostUrl:\n");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
+
+void ring_host_url_intake() {
+    JavaVM* vm = g_vm;
+    if (!vm) return;  // no Java yet: Boot reads the inbox itself (HostUrlIntake.bootTakeRoot)
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        JavaVMAttachArgs args{JNI_VERSION_1_6, const_cast<char*>("winapk-url-doorbell"), nullptr};
+        if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), &args) != JNI_OK) return;
+    }
+    prepare_host_url_queue(env);
+    jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> hold(g_host_urls_lock);
+        cls = g_intake_cls;
+    }
+    if (!cls) return;
     env->CallStaticVoidMethod(cls, g_intake_on_url);
     if (env->ExceptionCheck()) {
         std::fprintf(stderr, "[win.apk] exception in HostUrlIntake.macapkOnHostUrl:\n");

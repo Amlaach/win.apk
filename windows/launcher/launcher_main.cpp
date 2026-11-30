@@ -118,6 +118,7 @@
 #include "google_apps.h"
 #include "installs.h"
 #include "library_files.h"
+#include "app_links.h"
 #include "log_excerpt.h"
 #include "maintenance.h"
 #include "settings.h"
@@ -161,6 +162,7 @@ constexpr UINT kInstallSets = WM_APP + 23;    // lParam: new std::vector<Install
 constexpr UINT kQuitIfIdle = WM_APP + 24;     // maybe_quit found nothing left: end, if that is still so
 constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a file read before its install)
 constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
+constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -251,6 +253,18 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Translates ARM code to your PC's code in the background so apps run faster. Runs at low priority.",
          L"ממיר ברקע קוד ARM לקוד של המחשב, כדי שהאפליקציות ירוצו מהר יותר. פועל בעדיפות נמוכה."},
         {L"Report Google Play as the installer", L"דיווח על Google Play כמקור ההתקנה"},
+        {L"Links", L"קישורים"},
+        {L"Open a link in its app", L"פתיחת קישור באפליקציה שלו"},
+        {L"A link that opened in the browser instead of its app: paste it here.",
+         L"קישור שנפתח בדפדפן במקום באפליקציה: מדביקים אותו כאן."},
+        {L"Open a link…", L"פתיחת קישור…"},
+        {L"Paste a link that belongs to an app you installed, such as a sign-in link from an e-mail. In the "
+         L"e-mail, right-click the link and copy it.",
+         L"מדביקים קישור ששייך לאפליקציה שהתקנת, כמו קישור התחברות מהמייל. במייל: לחיצה ימנית על הקישור והעתקה."},
+        {L"That is not a web link (it starts with https://).", L"זה לא קישור לאתר (הוא מתחיל ב-https://)."},
+        {L"Looking for the app that opens this link…", L"מחפש את האפליקציה שפותחת את הקישור…"},
+        {L"Opening the link in {0}", L"פותח את הקישור ב-{0}"},
+        {L"No app you installed opens this link.", L"אף אפליקציה שהתקנת לא פותחת את הקישור הזה."},
         {L"Update apps in the background", L"עדכון אפליקציות ברקע"},
         {L"While Win.apk is open, even with only an app showing, Google services start for a few minutes every few "
          L"hours so the Play Store can update your apps, as a phone does. Only on mains power. Closing Win.apk stops "
@@ -1497,6 +1511,50 @@ DWORD wait_exit(HANDLE process) {
     GetExitCodeProcess(process, &code);
     CloseHandle(process);
     return code;
+}
+
+// ---- App Links opened outside the app (app_links.h) ----
+
+namespace al = winapk::launcher::app_links;
+
+fs::path applinks_file(const std::wstring& name) { return app_dir(name) / L"applinks.txt"; }
+
+std::string read_text(const fs::path& file) {
+    std::ifstream f(file, std::ios::binary);
+    return f ? std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()) : std::string();
+}
+
+// The app's declared App Links (AppMeta's applinks.txt). An app installed before AppMeta wrote it gets it here,
+// the first time a link is looked for (winapk-runtime --app-links <apk> hosts): never in the background.
+std::vector<al::Link> declared_links(const App& app) {
+    std::error_code ec;
+    if (!fs::exists(applinks_file(app.name), ec)) {
+        if (HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" hosts \"" +
+                                         app_dir(app.name).wstring() + L"\"",
+                                     logs_dir() / L"applinks-hosts.log"))
+            wait_exit(p);
+    }
+    return al::parse_hosts_file(read_text(applinks_file(app.name)));
+}
+
+fs::path outside_verdicts() { return data_dir() / L"cache" / L"applinks-outside"; }
+
+// Whether the app takes `url` (its filters, and its site vouches for it: AppLinks.outsideCheck). The
+// verdict is kept a week per domain, so after the first link of a site this is the runtime's start alone.
+bool app_takes_link(const App& app, const std::wstring& url) {
+    HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" check \"" + url + L"\" \"" +
+                                 outside_verdicts().wstring() + L"\"",
+                             logs_dir() / L"applinks-check.log");
+    if (!p) return false;
+    if (WaitForSingleObject(p, 30000) != WAIT_OBJECT_0) {
+        TerminateProcess(p, 1);
+        CloseHandle(p);
+        return false;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(p, &code);
+    CloseHandle(p);
+    return code == 0;
 }
 
 bool app_running(const std::wstring& name);
@@ -3985,6 +4043,12 @@ struct Prompt {
     bool footer = false;   // the buttons in a footer at the end, else stacked full width
     bool timeout = false;  // closes itself after kAskTimeoutMs
     int default_id = 0;    // Enter
+    // A one-line text field under the note (`input_hint` its placeholder, `input` its first text). When the dialog
+    // ends `input` holds what it says. Enter in it answers `default_id`, Escape closes the dialog.
+    bool has_input = false;
+    std::wstring input, input_hint;
+    HWND edit = nullptr;
+    RectF input_rect;
     int pressed = 0;       // the answer; 0: closed or timed out
     HWND window = nullptr, near_window = nullptr, owner = nullptr;
     Targets targets;       // ids: a button's own, or 1 + index for a switch
@@ -4013,6 +4077,17 @@ float layout_prompt(Graphics& g, Prompt& p, float W, bool draw) {
         const float nh = text_height(g, p.note, g_f.body.get(), cw) + px(2);
         if (draw) draw_text(g, p.note, g_f.body.get(), g_t.text2, RectF(m, y, cw, nh), kLeft, true, false);
         y += nh;
+    }
+    if (p.has_input) {
+        // The field's box; the edit control in it is a child window (show_prompt).
+        y += px(12);
+        p.input_rect = RectF(m, y, cw, px(34));
+        if (draw) {
+            fill_round(g, p.input_rect, px(kRadiusControl), g_t.card);
+            stroke_round(g, p.input_rect, px(kRadiusControl),
+                         p.edit && GetFocus() == p.edit ? g_t.accent : g_t.border);
+        }
+        y += p.input_rect.Height;
     }
     if (!p.link.empty()) {
         const RectF r(m, y + px(8), (std::min)(cw, text_width(g, p.link, g_f.body.get()) + px(4)), px(22));
@@ -4119,8 +4194,15 @@ float layout_prompt(Graphics& g, Prompt& p, float W, bool draw) {
     return y + px(16);
 }
 
-// The owner takes input again before the dialog goes, so Windows hands it the activation.
+// The owner takes input again before the dialog goes, so Windows hands it the activation. A text field's
+// text is kept in `input` first.
 void close_prompt(Prompt& p) {
+    if (p.edit) {
+        std::vector<wchar_t> buf(static_cast<size_t>(GetWindowTextLengthW(p.edit)) + 1, L'\0');
+        GetWindowTextW(p.edit, buf.data(), static_cast<int>(buf.size()));
+        p.input = buf.data();
+        p.edit = nullptr;
+    }
     if (p.owner) EnableWindow(p.owner, TRUE);
     if (p.window) DestroyWindow(p.window);
 }
@@ -4142,6 +4224,37 @@ void prompt_answer(Prompt& p, int id) {
     }
     p.pressed = id;
     close_prompt(p);
+}
+
+// The text field's keys: Enter answers the dialog's default, Escape closes it, Tab leaves the field for the
+// buttons (prompt_proc's keys).
+LRESULT CALLBACK prompt_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+    auto* p = reinterpret_cast<Prompt*>(ref);
+    switch (msg) {
+        case WM_KEYDOWN:
+            if (wp == VK_RETURN) {
+                prompt_answer(*p, p->default_id);
+                return 0;
+            }
+            if (wp == VK_ESCAPE) {
+                close_prompt(*p);
+                return 0;
+            }
+            if (wp == VK_TAB) {
+                p->focus = p->default_id;
+                SetFocus(p->window);
+                InvalidateRect(p->window, nullptr, FALSE);
+                return 0;
+            }
+            break;
+        case WM_CHAR:
+            if (wp == L'\r' || wp == 27 || wp == L'\t') return 0;  // handled on WM_KEYDOWN: no beep
+            break;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: InvalidateRect(p->window, nullptr, FALSE); break;
+        case WM_NCDESTROY: RemoveWindowSubclass(h, prompt_edit_proc, 1); break;
+    }
+    return DefSubclassProc(h, msg, wp, lp);
 }
 
 LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4192,6 +4305,10 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             return 0;
+        case WM_CTLCOLOREDIT:
+            SetTextColor(reinterpret_cast<HDC>(wp), colorref(g_t.text));
+            SetBkColor(reinterpret_cast<HDC>(wp), colorref(g_t.card));
+            return reinterpret_cast<LRESULT>(g_edit_brush);
         case WM_CLOSE: close_prompt(*p); return 0;
         case WM_TIMER: close_prompt(*p); return 0;  // no answer in time: nothing changes
         case WM_DESTROY: p->window = nullptr; return 0;
@@ -4238,9 +4355,30 @@ int show_prompt(Prompt& p, const RECT& over) {
     // The ring starts on what Enter answers, as a Windows dialog marks its default button: where that is
     // Cancel under an accent Remove, the eye otherwise takes the accent one for Enter's.
     if (!p.focus) p.focus = p.default_id;
+    if (p.has_input) {
+        // A link or a name reads left to right in either language.
+        const RectF& r = p.input_rect;
+        p.edit = CreateWindowExW(WS_EX_LTRREADING, L"EDIT", p.input.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                 static_cast<int>(std::lround(r.X + px(10))),
+                                 static_cast<int>(std::lround(r.Y + (r.Height - px(20)) / 2)),
+                                 static_cast<int>(std::lround(r.Width - px(20))), ipx(20), p.window, nullptr, g_inst,
+                                 nullptr);
+        if (p.edit) {
+            // A child of a mirrored (Hebrew) window inherits the mirroring, which reads its text right to left:
+            // "https://" showed as "//:https". The box is the same either way; the text stays left to right.
+            SetWindowLongPtrW(p.edit, GWL_EXSTYLE,
+                              GetWindowLongPtrW(p.edit, GWL_EXSTYLE) & ~(WS_EX_LAYOUTRTL | WS_EX_RTLREADING | WS_EX_RIGHT));
+            SendMessageW(p.edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_edit_font), FALSE);
+            if (!p.input_hint.empty())
+                SendMessageW(p.edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(p.input_hint.c_str()));
+            SendMessageW(p.edit, EM_SETSEL, 0, -1);
+            SetWindowSubclass(p.edit, prompt_edit_proc, 1, reinterpret_cast<DWORD_PTR>(&p));
+        }
+    }
     if (p.owner) EnableWindow(p.owner, FALSE);
     ShowWindow(p.window, SW_SHOW);
     SetForegroundWindow(p.window);
+    if (p.edit) SetFocus(p.edit);
     MSG m;
     while (p.window) {
         const BOOL got = GetMessageW(&m, nullptr, 0, 0);
@@ -4788,6 +4926,80 @@ void bring_forward(const std::wstring& name) {
     }
 }
 
+// ---- Settings > Links > Open a link ----
+//
+// A link that opened in the browser instead of its app (an e-mail's sign-in link), pasted by hand (in the
+// e-mail: right-click, Copy link), reaches its app (app_links.h): the app whose filters take it and whose site
+// vouches for it, started with the link or handed it while it runs. The field starts with the
+// clipboard's text when that is a web link. The check runs on a thread (it starts the runtime); its answer
+// comes back as kLinkChecked.
+
+struct LinkCheck {
+    std::wstring url;
+    std::wstring app;  // the library name of the app that takes it; empty when none does
+};
+
+// The clipboard's text, trimmed; empty when it holds none.
+std::wstring clipboard_text() {
+    std::wstring out;
+    if (!OpenClipboard(g_main)) return out;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* t = static_cast<const wchar_t*>(GlobalLock(h))) {
+            out = t;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    const size_t a = out.find_first_not_of(L" \t\r\n");
+    const size_t b = out.find_last_not_of(L" \t\r\n");
+    return a == std::wstring::npos ? std::wstring() : out.substr(a, b - a + 1);
+}
+
+// A web link Win.apk can hand over: http or https with a host, no space, quote or control character (what a
+// browser copies is percent-encoded), not absurdly long.
+bool handable_link(const std::wstring& url) {
+    if (url.empty() || url.size() > 8192) return false;
+    for (const wchar_t c : url)
+        if (c <= L' ' || c == L'"' || c == 0x7f) return false;
+    return !winapk::launcher::app_links::host_of(wide_to_utf8(url)).empty();
+}
+
+DWORD WINAPI open_link_thread(void* param) {
+    std::unique_ptr<LinkCheck> c(static_cast<LinkCheck*>(param));
+    const std::string host = winapk::launcher::app_links::host_of(wide_to_utf8(c->url));
+    for (const App& app : library()) {
+        if (system_app(app.name) || !winapk::launcher::app_links::any_covers(host, declared_links(app))) continue;
+        if (app_takes_link(app, c->url)) {
+            c->app = app.name;
+            break;
+        }
+    }
+    if (g_main) PostMessageW(g_main, kLinkChecked, 0, reinterpret_cast<LPARAM>(c.release()));
+    return 0;
+}
+
+void open_link_dialog() {
+    Prompt p;
+    p.question = tr(L"Open a link in its app");
+    p.note = tr(L"Paste a link that belongs to an app you installed, such as a sign-in link from an e-mail. In the "
+                L"e-mail, right-click the link and copy it.");
+    p.has_input = true;
+    p.input_hint = L"https://";
+    if (const std::wstring clip = clipboard_text(); handable_link(clip)) p.input = clip;
+    p.buttons = {{IDOK, tr(L"Open")}, {IDCANCEL, tr(L"Cancel")}};
+    p.default_id = IDOK;
+    if (run_dialog(p, owner()) != IDOK) return;
+    const size_t a = p.input.find_first_not_of(L" \t\r\n");
+    const size_t b = p.input.find_last_not_of(L" \t\r\n");
+    const std::wstring url = a == std::wstring::npos ? std::wstring() : p.input.substr(a, b - a + 1);
+    if (!handable_link(url)) {
+        info(tr(L"That is not a web link (it starts with https://)."), kError);
+        return;
+    }
+    info(tr(L"Looking for the app that opens this link…"), kInfo);
+    if (HANDLE t = CreateThread(nullptr, 0, open_link_thread, new LinkCheck{url, L""}, 0, nullptr)) CloseHandle(t);
+}
+
 // Opens the app: its splash at once, the runtime on a thread (run_thread), which reports back.
 // ---- an app with no launcher activity ----
 //
@@ -4882,11 +5094,21 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
 }
 
 // The starting window shows at once; while an install of the app is under way, the app opens when it ends
-// (run_thread).
-void launch(const App& app) {
-    // An app with no launcher activity opens the activity chosen for it (see above).
+// (run_thread). `url`, when given, is an App Link opened outside the app (app_links.h): the app opens with it,
+// as a phone starts it with the browser's ACTION_VIEW; a copy that runs already is handed it and comes forward.
+void launch(const App& app, const std::wstring& url = L"") {
+    if (!url.empty() && app_is_running(app.name)) {
+        // A second start of the runtime with the link: it leaves it with the running copy, rings it and brings
+        // its window forward (runtime_main.cpp, hand_url_to_running), then ends. Its log goes nowhere.
+        if (HANDLE p = start_runtime(L"--apk \"" + app.apk.wstring() + L"\"", {}, app.name, nullptr,
+                                     {L"WINAPK_VIEW_URL=" + url}))
+            CloseHandle(p);
+        return;
+    }
+    // An app with no launcher activity opens the activity chosen for it (see above); a link opens the
+    // activity that takes it.
     std::wstring start_cls;
-    if (const std::vector<std::string> lines = package_of(app.name); has_no_launcher(lines)) {
+    if (const std::vector<std::string> lines = package_of(app.name); url.empty() && has_no_launcher(lines)) {
         const std::vector<StartableActivity> list = startable_activities(lines);
         start_cls = chosen_activity(app.name, list);
         if (start_cls.empty() && !choose_activity(app, list, &start_cls)) return;
@@ -4899,6 +5121,7 @@ void launch(const App& app) {
     // The app's window opens over the starting window, and takes its place (host/win32_window.cpp).
     auto* job = new RunJob{app.name, app.apk, {}};
     if (!start_cls.empty()) job->env.push_back(L"MACAPK_LAUNCH_ACTIVITY=" + start_cls);
+    if (!url.empty()) job->env.push_back(L"WINAPK_VIEW_URL=" + url);
     if (const HWND start = start_window(app.name)) {
         job->env.push_back(L"WINAPK_START_WINDOW=" + std::to_wstring(reinterpret_cast<uintptr_t>(start)));
     }
@@ -4908,10 +5131,10 @@ void launch(const App& app) {
 
 // A shortcut's app (Win.apk.exe --run <library apk>, here or handed over by another start): the library's
 // app of that name, or the file itself when the library does not list it.
-void open_shortcut_app(const fs::path& apk) {
+void open_shortcut_app(const fs::path& apk, const std::wstring& url = L"") {
     const std::wstring name = apk.stem().wstring();
     const App* app = find_app(name);
-    launch(app ? *app : App{name, label_of(name), apk});
+    launch(app ? *app : App{name, label_of(name), apk}, url);
 }
 
 void appops_forget(const std::string& pkg);
@@ -7873,6 +8096,11 @@ std::vector<Section> settings_sections() {
     std::vector<Row> stores;
     for (size_t i = 0; i < winapk::launcher::kThirdPartyStoreCount; ++i) stores.push_back(extra_store_row(i));
     out.push_back({tr(L"Stores"), stores, L""});
+    // A link that opened in the browser instead of its app, pasted here (app_links.h).
+    std::vector<Row> link_rows{button_row(tr(L"Open a link in its app"),
+                                          tr(L"A link that opened in the browser instead of its app: paste it here."),
+                                          tr(L"Open a link…"), [] { open_link_dialog(); })};
+    out.push_back({tr(L"Links"), std::move(link_rows), L""});
 
     g_account_section = out.size();
     out.push_back(google_account_section());
@@ -11356,7 +11584,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
             if (cds->dwData != kCopyOpen || cds->cbData < sizeof(wchar_t)) return FALSE;
             const std::wstring text(static_cast<const wchar_t*>(cds->lpData), cds->cbData / sizeof(wchar_t) - 1);
-            if (!text.empty() && text[0] == L'R') {
+            if (!text.empty() && (text[0] == L'R' || text[0] == L'V')) {
                 // A shortcut's app: started after this message returns, so a question it may ask (which activity
                 // to open) does not hold the start that sent it past its timeout, which would then start it too.
                 // Until then it keeps the process (work_keeps_process); one that is ending already refuses it, and
@@ -11379,10 +11607,25 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!text.empty() && text[0] == L'L') show_library(SW_SHOWDEFAULT);
             return TRUE;
         }
+        case kLinkChecked: {
+            std::unique_ptr<LinkCheck> c(reinterpret_cast<LinkCheck*>(lp));
+            const App* app = c->app.empty() ? nullptr : find_app(c->app);
+            if (app) {
+                info(fmt(L"Opening the link in {0}", {app->label}), kSuccess);
+                launch(*app, c->url);
+            } else {
+                // Why (the app declares the link and its site vouches for it) is the user guide's, "Links to apps".
+                info(tr(L"No app you installed opens this link."),
+                     kError);
+            }
+            return 0;
+        }
         case kRunForwarded: {
+            // "<apk>", or "<apk>\n<url>" for an app opened with a link ("V").
             std::unique_ptr<std::wstring> apk(reinterpret_cast<std::wstring*>(lp));
             --g_forwarded_runs;
-            open_shortcut_app(*apk);
+            const size_t nl = apk->find(L'\n');
+            open_shortcut_app(apk->substr(0, nl), nl == std::wstring::npos ? L"" : apk->substr(nl + 1));
             maybe_quit();  // nothing came of it (a choice of activity cancelled): the hidden process may end
             return 0;
         }
@@ -13645,12 +13888,13 @@ int permission_main(int argc, wchar_t** argv) {
 
 // One Win.apk.exe serves the library, the install window and the splashes: another start hands
 // its files (or its wish to see the library, or a shortcut's app) to it in a WM_COPYDATA, as one string
-// of paths separated by '\n', led by "L" for "show the library", "F" for files only or "R" for the app
-// a shortcut opens (--run, its one path). A shortcut's start that ran on its own beside the library would
+// of paths separated by '\n', led by "L" for "show the library", "F" for files only, "R" for the app
+// a shortcut opens (--run, its one path) or "V" for an app opened with a link (--run <app> --view <url>:
+// its path, then the URL; app_links.h). A shortcut's start that ran on its own beside the library would
 // be a second launcher, whose app's runtime the first one's end_background_work would end while its
 // window is not up yet (the first launcher closing as the app starts).
 
-bool forward_to_running(wchar_t kind, const std::vector<fs::path>& files) {
+bool forward_to_running(wchar_t kind, const std::vector<fs::path>& files, const std::wstring& extra = L"") {
     // Explorer starts one process per selected file, all at once: the first takes the mutex and makes the
     // window, the others wait for that window to hand their file over.
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\WinApk-launcher");
@@ -13663,6 +13907,7 @@ bool forward_to_running(wchar_t kind, const std::vector<fs::path>& files) {
     if (!other) return false;  // keep the mutex (leaked on purpose) for as long as this process serves
     std::wstring text(1, kind);
     for (const fs::path& f : files) text += L"\n" + fs::absolute(f).wstring();
+    if (!extra.empty()) text += L"\n" + extra;
     DWORD pid = 0;
     GetWindowThreadProcessId(other, &pid);
     AllowSetForegroundWindow(pid);
@@ -13920,6 +14165,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     // What this start is for: a shortcut's app (--run), files to install, or the library.
     fs::path run_apk;
+    std::wstring run_url;  // --run <app> --view <url>: an App Link opened outside the app (app_links.h)
     std::vector<fs::path> files;
     const bool permission = argc >= 2 && (wcscmp(argv[1], L"runtime-permission") == 0 ||
                                           wcscmp(argv[1], L"special-access") == 0 ||
@@ -13928,8 +14174,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"wifi-connect") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
+        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0) run_url = argv[4];
         // The library's process, when there is one, opens it (forward_to_running says why).
-        if (forward_to_running(L'R', {run_apk})) {
+        if (forward_to_running(run_url.empty() ? L'R' : L'V', {run_apk}, run_url)) {
             LocalFree(argv);
             OleUninitialize();
             return 0;
@@ -14011,7 +14258,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                     CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr, inst, nullptr);
 
     if (!run_apk.empty()) {
-        open_shortcut_app(run_apk);  // a shortcut: the app, with its splash; nothing else unless it fails
+        open_shortcut_app(run_apk, run_url);  // a shortcut: the app, with its splash; nothing else unless it fails
     } else if (!files.empty()) {
         // Opened from Explorer, or dropped on the program: only the install window.
         install_files(files);

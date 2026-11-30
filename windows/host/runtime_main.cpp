@@ -122,6 +122,10 @@ struct Options {
     bool maintenance = false;  // --maintenance (with --system): a maintenance window, the launcher's
     bool cds_prepare = false;  // --cds-prepare: make the framework archive (cds.h) and stop
     bool verify = false;  // --verify-apk <app>: com.winapk.tools.ApkCheck on `apk`, no app run
+    // --app-links <app> hosts|check ...: com.winapk.tools.AppLinkCheck, no app run (the launcher's
+    // questions about an App Link opened outside the app, launcher/app_links.h).
+    bool app_links = false;
+    std::vector<std::wstring> app_links_args;
     // --java-test <class path> <class> [args...]: <class>.main in a JVM made as --gms makes it (the
     // framework on AOSP's graphics, the host natives bound) with <class path> after the framework's:
     // CI's tests of framework code that draws, which a plain java.exe cannot run since the framework
@@ -394,6 +398,13 @@ bool parse_args(int argc, wchar_t** argv, Options* o) {
         else if (a == L"--verify-apk") {
             o->verify = true;
             ok = value(&o->apk);
+        }
+        else if (a == L"--app-links") {
+            // The app, then the subcommand's arguments: the rest of the line, verbatim.
+            if (!value(&o->apk)) return false;
+            o->app_links = true;
+            for (int j = i + 1; j < argc; ++j) o->app_links_args.emplace_back(argv[j]);
+            break;
         }
         else if (a == L"--gms") {
             // Everything after --gms belongs to the subcommand, verbatim, as
@@ -1742,6 +1753,8 @@ int display_density_dpi() {
     return winapk::host::window_density_dpi(winapk::host::window_plan(w, h));
 }
 
+fs::path host_url_inbox(const fs::path& app_dir);
+
 std::vector<std::string> jvm_options(const BootArgs& b) {
     const Options& o = b.options;
     std::error_code ec;
@@ -1765,7 +1778,7 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
                 (aosp ? jvm_path(aosp->jar) + ";" : std::string()) +
                 jvm_path(o.lib / "android-framework.jar") + ";" +
                 jvm_path(o.lib / "macapk-loader.jar") + ";" + jvm_path(o.lib / "bcprov-jdk18on-1.79.jar") +
-                (o.install_only || o.verify ? ";" + jvm_path(o.lib / "winapk-tools.jar") : std::string()) +
+                (o.install_only || o.verify || o.app_links ? ";" + jvm_path(o.lib / "winapk-tools.jar") : std::string()) +
                 (o.java_test ? ";" + utf8(o.java_test_cp) : std::string()));
     // Upstream's set (runtime/src/jvm_loader.cpp), minus the Mac-only parts.
     v.push_back("-Xrs");
@@ -1849,6 +1862,8 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
     // java.io and java.nio take "/data/...", "/storage/emulated/0/..." for the
     // files this folder holds (the overlay's WinApkPaths), as the guest does.
     v.push_back("-Dwinapk.android.root=" + jvm_path(android_root));
+    // HostUrlIntake's inbox: links a second start hands over (hand_url_to_running).
+    if (!b.app_dir.empty()) v.push_back("-Dwinapk.url.inbox=" + jvm_path(host_url_inbox(b.app_dir)));
     // The app's data directory, by its 8.3 short name where the volume has
     // them. On a phone it is /data/user/0/<package>; here the full form is
     // ~150 characters (the profile folder, then the APK's file name), and
@@ -2139,8 +2154,15 @@ DWORD WINAPI gms_thread(void* param) {
     }
 
     // --verify-apk is the same shape: com.winapk.tools.ApkCheck.run(String[])int, on the one file.
-    const char* cls_name = o.verify ? "com/winapk/tools/ApkCheck" : "com/macapk/gms/GmsCli";
-    const std::vector<std::wstring> cli_args = o.verify ? std::vector<std::wstring>{o.apk.wstring()} : o.gms_args;
+    // --app-links too: com.winapk.tools.AppLinkCheck.run, on the app and the subcommand's arguments.
+    const char* cls_name = o.verify      ? "com/winapk/tools/ApkCheck"
+                           : o.app_links ? "com/winapk/tools/AppLinkCheck"
+                                         : "com/macapk/gms/GmsCli";
+    std::vector<std::wstring> cli_args = o.verify ? std::vector<std::wstring>{o.apk.wstring()} : o.gms_args;
+    if (o.app_links) {
+        cli_args = {o.apk.wstring()};
+        cli_args.insert(cli_args.end(), o.app_links_args.begin(), o.app_links_args.end());
+    }
     jclass cli = env->FindClass(cls_name);
     jmethodID run = cli ? env->GetStaticMethodID(cli, "run", "([Ljava/lang/String;)I") : nullptr;
     if (!run) {
@@ -2398,6 +2420,48 @@ BOOL CALLBACK find_app_window(HWND w, LPARAM lp) {
 
 // Brings the running copy's window forward. It may still be starting, with
 // no window yet, so this waits a little for one.
+// HostUrlIntake's inbox on Windows: a second start of the app with a URL (WINAPK_VIEW_URL) leaves it in a
+// file here and rings the running copy's doorbell (an event named after its instance lock), as the Mac's
+// second launch of the bundle leaves it in .macapk/host-urls. The file is <epoch ms>-0-<random>.url, the
+// name HostUrlIntake.takeHandedOver sorts and ages by.
+fs::path host_url_inbox(const fs::path& app_dir) { return app_dir / "host-urls"; }
+
+void hand_url_to_running(const fs::path& app_dir, const std::wstring& key, const std::wstring& url) {
+    std::error_code ec;
+    const fs::path dir = host_url_inbox(app_dir);
+    fs::create_directories(dir, ec);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const uint64_t ms = ((static_cast<uint64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ull) / 10000;
+    wchar_t name[64];
+    swprintf(name, 64, L"%llu-0-%08lx", static_cast<unsigned long long>(ms),
+             static_cast<unsigned long>(GetTickCount() ^ (GetCurrentProcessId() << 16)));
+    const fs::path part = dir / (std::wstring(name) + L".part");
+    const std::string text = utf8(url);
+    HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0;
+    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
+    CloseHandle(f);
+    if (!MoveFileExW(part.c_str(), (dir / (std::wstring(name) + L".url")).c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+    if (HANDLE bell = OpenEventW(EVENT_MODIFY_STATE, FALSE, (key + L"-url").c_str())) {
+        SetEvent(bell);
+        CloseHandle(bell);
+    }
+    std::fprintf(stderr, "[win.apk] a link was handed to the running copy\n");
+}
+
+void serve_url_doorbell(const std::wstring& key) {
+    HANDLE bell = CreateEventW(nullptr, FALSE, FALSE, (key + L"-url").c_str());
+    if (!bell) return;
+    std::thread([bell] {
+        for (;;) {
+            if (WaitForSingleObject(bell, INFINITE) != WAIT_OBJECT_0) return;
+            winapk::host::ring_host_url_intake();
+        }
+    }).detach();
+}
+
 void activate_running(const std::wstring& key) {
     HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, (key + L"-pid").c_str());
     if (!map) return;
@@ -2646,7 +2710,7 @@ int wmain(int argc, wchar_t** argv) {
 
     // --gms: a JVM, the GMS classes and no app. Before anything APK-shaped.
     // --verify-apk too: it only reads the file; and --java-test, a test's main.
-    if (b.options.gms || b.options.verify || b.options.java_test) {
+    if (b.options.gms || b.options.verify || b.options.app_links || b.options.java_test) {
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);
         HANDLE t = CreateThread(nullptr, 64 * 1024 * 1024, gms_thread, &b, STACK_SIZE_PARAM_IS_A_RESERVATION,
                                 nullptr);
@@ -2677,6 +2741,10 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     const std::wstring instance = instance_key(b.app_dir);
+    // An App Link opened outside the app (the launcher, for Win.apk's browser extension): never inherited
+    // by what this process starts.
+    const std::wstring view_url = env_var(L"WINAPK_VIEW_URL");
+    SetEnvironmentVariableW(L"WINAPK_VIEW_URL", nullptr);
     if (!claim_single_instance(instance) &&
         (b.options.install_only || !replace_service_host(instance) || !claim_single_instance(instance))) {
         std::fprintf(stderr, "[win.apk] %s is already running; not starting a second copy\n",
@@ -2684,11 +2752,18 @@ int wmain(int argc, wchar_t** argv) {
         if (b.options.install_only) return 3;
         // The broker's start: the copy that holds the lock attaches to it instead (SystemServer).
         if (env_var(L"MACAPK_SERVICE_HOST") == L"1") return static_cast<int>(winapk::kExitAlreadyRunning);
+        if (!view_url.empty()) hand_url_to_running(b.app_dir, instance, view_url);
         if (env_var(L"WINAPK_HEADLESS").empty()) activate_running(instance);
         winapk::host::signal_launcher_ready();  // the running copy is what the user sees
         return 0;
     }
     if (!install_app(&b.options, b.options.data / "android")) return 1;
+    if (!b.options.install_only) {
+        // The URL this start was for is the first intent (HostUrlIntake.bootTakeRoot), and later ones a
+        // second start leaves in host-urls ring here.
+        if (!view_url.empty()) winapk::host::queue_host_url(nullptr, view_url);
+        serve_url_doorbell(instance);
+    }
     // The installed APK, for the Java side's first moments: PresentedSdk reads
     // the app's targetSdkVersion and minSdkVersion from it when Build.VERSION
     // initializes, before any loader class could hand it over (upstream's
