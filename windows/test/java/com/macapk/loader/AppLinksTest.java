@@ -166,6 +166,88 @@ public class AppLinksTest {
         check("sign-in: no redirect_uri asks nothing", AppLinks.signInReturnPrefix(
                 "https://idp.example/page", h -> { throw new AssertionError(); }, PKG, null) == null);
 
+        // A link opened OUTSIDE the app (GitHub #348, the launcher's question): the app's filters must take
+        // the URL, path included, and the site must vouch for the app; the verdict is kept per APK file.
+        File xml = new File(dir, "signin.xml");
+        java.nio.file.Files.writeString(xml.toPath(), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                + "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.example.signin\">\n"
+                + "  <application>\n"
+                + "    <activity android:name=\".Link\" android:exported=\"true\">\n"
+                + "      <intent-filter android:autoVerify=\"true\">\n"
+                + "        <action android:name=\"android.intent.action.VIEW\"/>\n"
+                + "        <category android:name=\"android.intent.category.DEFAULT\"/>\n"
+                + "        <category android:name=\"android.intent.category.BROWSABLE\"/>\n"
+                + "        <data android:scheme=\"https\" android:host=\"deeplinks.example.com\""
+                + " android:pathPrefix=\"/patient\"/>\n"
+                + "      </intent-filter>\n"
+                + "    </activity>\n"
+                + "    <activity android:name=\".Admin\" android:exported=\"false\">\n"
+                + "      <intent-filter>\n"
+                + "        <action android:name=\"android.intent.action.VIEW\"/>\n"
+                + "        <category android:name=\"android.intent.category.DEFAULT\"/>\n"
+                + "        <category android:name=\"android.intent.category.BROWSABLE\"/>\n"
+                + "        <data android:scheme=\"https\" android:host=\"deeplinks.example.com\""
+                + " android:pathPrefix=\"/admin\"/>\n"
+                + "      </intent-filter>\n"
+                + "    </activity>\n"
+                + "  </application>\n"
+                + "</manifest>\n");
+        Manifest signin = Manifest.parse(xml, null);
+        check("outside: the declared host listed",
+                AppLinks.autoVerifyHosts(signin).equals(Collections.singletonList("deeplinks.example.com")));
+        check("outside: the extension's links are the exported filter's host and path",
+                AppLinks.declaredLinks(signin).equals(Collections.singletonList("deeplinks.example.com\t/patient")));
+        check("outside: a literal or prefix path is its own start",
+                "/patient".equals(AppLinks.pathPrefix("/patient", 1)) && "/a/b".equals(AppLinks.pathPrefix("/a/b", 0)));
+        check("outside: a glob's start stops at its first special character",
+                "/maps/".equals(AppLinks.pathPrefix("/maps/.*", 2))
+                        && "/u/".equals(AppLinks.pathPrefix("/u/[0-9]+", 3)));
+        check("outside: a suffix, or a path not from '/', is every path",
+                "".equals(AppLinks.pathPrefix("/x", 4)) && "".equals(AppLinks.pathPrefix(".*/x", 2))
+                        && "".equals(AppLinks.pathPrefix(null, 1)));
+        check("outside: nothing a URL filter reads as syntax", "/a".equals(AppLinks.pathPrefix("/a*b|c", 1)));
+        check("outside: a link the filter takes", MacApkPackageManager.macapkWebLinkMatches(signin,
+                "https://deeplinks.example.com/patient/?apiKey=k&oobCode=c&mode=signIn&lang=he"));
+        check("outside: another path of the domain stays in the browser",
+                !MacApkPackageManager.macapkWebLinkMatches(signin, "https://deeplinks.example.com/about"));
+        check("outside: a non-exported activity's path stays in the browser",
+                !MacApkPackageManager.macapkWebLinkMatches(signin, "https://deeplinks.example.com/admin/x"));
+        check("outside: another host or scheme stays in the browser",
+                !MacApkPackageManager.macapkWebLinkMatches(signin, "https://other.example.com/patient")
+                        && !MacApkPackageManager.macapkWebLinkMatches(signin, "http://deeplinks.example.com/patient"));
+
+        File outside = new File(dir, "outside");
+        List<String> dl = Collections.singletonList("deeplinks.example.com");
+        Map<String, String> s5 = new java.util.HashMap<>();
+        s5.put("deeplinks.example.com", grantFor("com.example.signin", FP));
+        sites = s5;
+        fetched.clear();
+        check("outside: the site vouches", AppLinks.OUTSIDE_OK.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "10/20/" + FP, outside)));
+        check("outside: and is asked once", fetched.equals(dl));
+        fetched.clear();
+        check("outside: the verdict kept", AppLinks.OUTSIDE_OK.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "10/20/" + FP, outside)) && fetched.isEmpty());
+        check("outside: a changed APK file asks again", AppLinks.OUTSIDE_OK.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "11/21/" + FP, outside)) && fetched.equals(dl));
+        now += AppLinks.VERIFY_TTL_MS + 1;
+        s5.put("deeplinks.example.com", grantFor("com.example.other", FP));
+        fetched.clear();
+        check("outside: a week later the site is asked again, and no longer names the app",
+                AppLinks.OUTSIDE_NOT_VERIFIED.equals(
+                        AppLinks.outsideVerdict("com.example.signin", dl, FPS, "11/21/" + FP, outside))
+                        && fetched.equals(dl));
+        s5.put("deeplinks.example.com", grantFor("com.example.signin", "11:22:33"));
+        check("outside: another certificate is not the app's", AppLinks.OUTSIDE_NOT_VERIFIED.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "12/22/" + FP, outside)));
+        s5.remove("deeplinks.example.com");
+        check("outside: an unreachable site", AppLinks.OUTSIDE_UNREACHABLE.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "13/23/" + FP, outside)));
+        s5.put("deeplinks.example.com", grantFor("com.example.signin", FP));
+        now += AppLinks.FAIL_TTL_MS + 1;
+        check("outside: an unreachable site is asked again after an hour", AppLinks.OUTSIDE_OK.equals(
+                AppLinks.outsideVerdict("com.example.signin", dl, FPS, "13/23/" + FP, outside)));
+
         // No declared host: DomainVerificationManager's null.
         AppLinks.initForTest(PKG, Collections.<String>emptyList(), FPS, "1/1/" + FP);
         check("no autoVerify hosts: stateMapFor null", AppLinks.stateMapFor(PKG) == null);
