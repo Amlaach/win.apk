@@ -23,8 +23,18 @@
 #
 # Runs on pull requests and by hand. A push to main only builds, so the compile
 # cache (ccache) it leaves is there for the next pull request's first run; it
-# runs no tests and packages nothing. Releases come only from
-# windows-release.yml, run by hand.
+# runs no tests and packages nothing. Every night but Shabbat's, main runs
+# everything a pull request can (the tests, the smoke set, the package), so two
+# pull requests that pass alone and break together are caught the next morning;
+# on Thursday night the whole corpus too. Releases come only from windows-release.yml, run by hand,
+# and only from a commit a nightly or hand-started run of this workflow passed.
+#
+# Every pull request gets the run, whatever it touches: a change to the docs alone
+# runs "What changed" and "CI result" and skips the rest. "CI result" is the one
+# check to require in main's branch protection: it fails when any stage failed or
+# was cancelled and passes when the stages passed or were skipped as unaffected,
+# so the requirement holds without naming each stage, and a docs-only pull
+# request is not left waiting on a check that never comes.
 #
 # The UI gate holds a pull request that touches the framework or the host to
 # "only closer to Android, never further": the UI probe and the screens sweep
@@ -37,13 +47,9 @@
 name: CI
 
 on:
+  # No paths filter here: "What changed" decides what a pull request runs, so "CI result"
+  # always reports (a required check from a workflow a paths filter skipped stays pending).
   pull_request:
-    paths:
-      - 'windows/**'
-      - 'runtime/**'
-      - '.github/workflows/ci.yml'
-      - '.github/ci/**'
-      - '.github/probe/fdroid_fetch.py'
   push:
     branches: [main]
     paths:
@@ -58,18 +64,27 @@ on:
         description: 'Full compatibility sweep (every app of apps.txt, on four machines)'
         type: boolean
         default: true
+  schedule:
+    # main, every night but Shabbat's (01:17 UTC Sunday to Friday, off the hour when GitHub's
+    # schedules crowd; 03:17-04:17 in Israel): the tests, the smoke set and the package. Thursday
+    # night's extra run (Friday 02:17 UTC, before Shabbat) is the full compatibility sweep.
+    - cron: '17 1 * * 0-5'
+    - cron: '17 2 * * 5'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's push cancels its own earlier run; a push to main, a night's run and a run
+  # by hand each have their own group, so a merge does not cancel the night's tests.
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: true
 
 jobs:
   changes:
     name: What changed
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       build: ${{ steps.diff.outputs.build }}
       tests: ${{ steps.diff.outputs.tests }}
@@ -87,11 +102,20 @@ jobs:
           case "${{ github.event_name }}" in
             workflow_dispatch) build=true tests=true launcher=true ui=true google_apps=true ;;
             push) build=true tests=false launcher=false ui=false google_apps=false ;;
+            # The night's run: everything a pull request can run on main as it is now. Not Google's
+            # pinned apps (APKPure, outside: a night it is down is not main's failure).
+            schedule) build=true tests=true launcher=true ui=true google_apps=false ;;
             *)
               # A pull request's checkout is its merge commit: the first parent
               # is the base branch, so this is exactly what the merge would add.
               build=false tests=false launcher=false ui=false google_apps=false
               while read -r f; do
+                # Only what CI builds or tests: anything else (the site, the issue
+                # forms, the top-level notices) runs nothing.
+                case "$f" in
+                  windows/*|runtime/*|.github/workflows/ci.yml|.github/ci/*|.github/probe/fdroid_fetch.py) ;;
+                  *) continue ;;
+                esac
                 case "$f" in
                   docs/*|*.md) ;;
                   windows/launcher/*) build=true launcher=true ;;
@@ -119,9 +143,10 @@ jobs:
           esac
           package=$build
           [[ "${{ github.event_name }}" == push ]] && package=false
-          # Only by hand: a pull request gets the smoke set instead.
+          # By hand, or Thursday night's run: a pull request gets the smoke set instead.
           full_sweep=false
           [[ "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.full_sweep }}" == true ]] && full_sweep=true
+          [[ "${{ github.event_name }}" == schedule && "${{ github.event.schedule }}" == '17 2 * * 5' ]] && full_sweep=true
           printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\n' \
             "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" | tee -a "$GITHUB_OUTPUT"
 
@@ -130,6 +155,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -164,6 +190,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.launcher == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install MinGW-w64
@@ -193,6 +220,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install nasm, ninja and clang's sanitizer runtime
@@ -1995,6 +2023,7 @@ jobs:
     needs: sweep
     if: ${{ !cancelled() && needs.sweep.result != 'skipped' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -2056,3 +2085,29 @@ jobs:
       # installer grew past it; after the uploads, so an over-budget build can still be looked at.
       - name: Check the footprint against its budget
         run: python windows/scripts/footprint_check.py stage Win.apk-Setup.exe
+
+  result:
+    # The one check to require (branch protection, "Require status checks to pass"): the stages
+    # above each pass, or were skipped because the change cannot affect them. A failed or
+    # cancelled stage fails it, and so does "What changed" itself. The compatibility sweep is not
+    # here: its report ranks what blocks apps and fails nothing.
+    name: CI result
+    if: always()
+    needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, ui-oracle, ui-gate, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every stage passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee results.txt
+          if [[ "$(echo "$NEEDS" | jq -r '.changes.result')" != success ]]; then
+            echo "::error::What changed did not finish, so nothing was decided"
+            exit 1
+          fi
+          bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key')
+          if [[ -n "$bad" ]]; then
+            echo "::error::failed or cancelled: $(echo $bad)"
+            exit 1
+          fi

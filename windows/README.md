@@ -1777,16 +1777,16 @@ start; those throw alike on both sides, and only a difference counts.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `.github/workflows/ci.yml` | Pull requests touching `windows/` or `runtime/`; by hand; a push to `main` (build only, and the UI gate's caches) | The pipeline below |
+| `.github/workflows/ci.yml` | Every pull request (one that touches nothing under `windows/`, `runtime/` or CI's own files runs only What changed and CI result); by hand; a push to `main` (build only, and the UI gate's caches); every night on `main` but Shabbat's (01:17 UTC, Sunday to Friday: everything a pull request runs; Thursday night, Friday 02:17 UTC: the full sweep too) | The pipeline below |
 | `.github/workflows/ui-sweep.yml` | By hand only: an F-Droid package or an APK URL, and a branch | The screens sweep of one app, Android's side on Ubuntu and Win.apk's on Windows, with pictures ([The UI gate](#the-ui-gate-only-closer-to-android)) |
 | `.github/workflows/reported.yml` | By hand (a branch, optionally some packages), and on a pull request that changes it or `windows/test/compat/reported.txt` | The Play apps users reported and fixes were merged for, downloaded from APKPure with the staged apkeep and booted headless by `sweep.py` on the branch's newest CI build; fails when a downloaded one does not draw |
-| `.github/workflows/windows-release.yml` | By hand only, with a tag such as `v1.0.0`, and whether it is a pre-release (not by default) | Builds with `-DWINAPK_VERSION=<tag>`, stages, packages `Win.apk-windows-x64.zip` with the JRE from `bake_jre.sh` and `package/README.txt`, smoke-tests the package (boots an APK headless), builds `Win.apk-Setup.exe` with Inno Setup, and publishes both as a GitHub release (or pre-release) with `package/RELEASE_NOTES.md` as the notes |
+| `.github/workflows/windows-release.yml` | By hand only, with a tag such as `v1.0.0`, and whether it is a pre-release (not by default) | Builds with `-DWINAPK_VERSION=<tag>`, stages, packages `Win.apk-windows-x64.zip` with the JRE from `bake_jre.sh` and `package/README.txt`, first checks that a run of `ci.yml` on the same commit, nightly or by hand, succeeded (CI passed on this commit; "Skip the CI check" overrides it for an urgent fix), smoke-tests the package (boots an APK headless), builds `Win.apk-Setup.exe` with Inno Setup, and publishes both as a GitHub release (or pre-release) with `package/RELEASE_NOTES.md` as the notes |
 
 `ci.yml`'s jobs, in the order they can start:
 
 | Job | Runs on | Needs | What |
 |---|---|---|---|
-| What changed | Ubuntu | | Reads the pull request's files: docs alone run nothing; `launcher/` or `package/` alone build and package but run no app; anything else runs everything, and the UI gate when the framework, the host, the loader or the gate changed. By hand, everything; a push to `main`, the build alone (and the UI gate's caches) |
+| What changed | Ubuntu | | Reads the pull request's files: docs alone, or files outside `windows/`, `runtime/` and CI's own, run nothing; `launcher/` or `package/` alone build and package but run no app; anything else runs everything, and the UI gate when the framework, the host, the loader or the gate changed. By hand or at night, everything (but Google's pinned apps, which ask APKPure, by hand only); a push to `main`, the build alone (and the UI gate's caches) |
 | Guest libraries | Ubuntu | What changed | The x86_64 and arm64 test libraries and the end-to-end inputs (`test/build_guest.sh`, `test/build_e2e.sh`) |
 | Launcher check | Ubuntu | What changed | The launcher compiled with MinGW-w64, warnings as errors: an answer in about a minute |
 | Build | `windows-latest` | What changed | Every CMake target with MSYS2 CLANG64 through ccache (the cache is restored from the newest run, `main`'s for a pull request's first one), then `stage_runtime.sh build stage` and `bake_jre.sh` into `stage/jre`. Uploads `winapk-binaries` (every exe, and `build/java/android-framework.jar`) and `runtime-stage` |
@@ -1797,12 +1797,13 @@ start; those throw alike on both sides, and only a difference counts.
 | AOSP graphics | `windows-latest` | Build | `test/aospgfx/`: AOSP's Canvas on Robolectric's native runtime in `winapk-runtime.exe` on the staged JRE (the agent built with MSYS2 CLANG64 clang; android-all and the DLL fetched from Maven Central and cached). Fails when a check fails; the `aosp-graphics` artifact has the picture, the benchmark frame and the logs. [AOSP graphics](#aosp-graphics-milestone-1) |
 | UI gate, Android's side and the base | Ubuntu | What changed | Android's lines for the UI probe and `test/screens/gate.txt`'s apps (`gate_oracle.sh`, cached by what they are made from), the base's commit, and the base's framework jars when `main` has no CI build of it left (`ui-oracle`, `ui-base-jars`). [The UI gate](#the-ui-gate-only-closer-to-android) |
 | UI gate, `<target>` | `windows-latest` × 3 | Build, UI gate's Android side | One per target: Win.apk at the base and at the head (`gate_side.sh`), then `regress.py`; fails on a `REGRESSED`, `FARTHER` or `MISSING` line, with the first of them in the summary (`ui-gate-<target>` artifact) |
-| Sweep 1/4 to 4/4 | `windows-latest` × 4 | Build | Only by hand, with "Full compatibility sweep": a quarter of the corpus each (`--shard`), each with its own APK cache, on the staged JRE with one framework archive (`--cds-prepare`) |
+| Sweep 1/4 to 4/4 | `windows-latest` × 4 | Build | By hand, with "Full compatibility sweep", and Thursday night's run: a quarter of the corpus each (`--shard`), each with its own APK cache, on the staged JRE with one framework archive (`--cds-prepare`) |
 | Sweep report | Ubuntu | Sweep | `sweep.py --merge`: the run's summary and the `compat-sweep` artifact |
 | Package | `windows-latest` | Build | The staged folder with its JRE (`winapk-preview`) and the installer (`winapk-setup`); beside the tests, not after them. Then `scripts/footprint_check.py` fails the job when the installed folder or the installer is over its budget ([Footprint](#footprint)) |
+| CI result | Ubuntu | Every job above but the sweep | Passes when each passed or was skipped as unaffected, fails when one failed or was cancelled: the one check for `main`'s branch protection to require |
 
-A new push to a pull request cancels its run in progress. Nothing is released
-automatically. The platform resource APK, ANGLE, the compile cache, the
+A new push to a pull request cancels its run in progress; a night's run is not cancelled by a merge. Dependabot (`.github/dependabot.yml`) opens one pull request a week at most (Monday morning, Israel time) with the workflows' action updates. Nothing is released
+automatically, and a release needs a full CI run that passed on its commit. The platform resource APK, ANGLE, the compile cache, the
 sweep's APKs and the UI gate's oracle are cached between runs. The runtime is staged into `stage/`,
 never `runtime/`, which is upstream's source tree.
 
