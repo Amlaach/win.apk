@@ -4374,6 +4374,12 @@ every such change is listed here:
   overloads by format type are AOSP 14's (they returned null or did nothing); `GattCharacteristicTest`.
   `windows/host/native_bluetooth.cpp`: `requestMtu` before `discoverServices` answers the session's MTU;
   `native_radios.cpp`: with two Bluetooth adapters, the one that is on is the device's.
+- `runtime/java/android/telecom/CallScreeningService.java`, `InCallService.java`, `Call.java` (new): the
+  caller-ID and dialer half of `android.telecom`, so an app's screening and in-call services link. As
+  `ConnectionService`: the `Service` is real, Telecom's side is empty (`onBind` null, no calls, `respondToCall`
+  and the call commands dropped, `requestCallEndpointChange` fails with `ERROR_ENDPOINT_DOES_NOT_EXIST`).
+  Me - Caller ID loads its `CallScreeningService` from `Application.onCreate` and ended with
+  `NoClassDefFoundError` before its first frame. `windows/test/java/android/telecom/CallScreeningTest.java` (CI).
 
 ## License
 
