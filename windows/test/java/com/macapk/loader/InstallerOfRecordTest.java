@@ -87,7 +87,7 @@ public class InstallerOfRecordTest {
 
         // A third-party store the launcher knows (WINAPK_SELF_REPORTING_INSTALLERS, launcher/third_party_stores.h)
         // is named for what it installed, as on a phone, even while the Play setting is on; any other record is not.
-        final String OGEN = "com.ayala.ogenplay";
+        final String OGEN = "com.ogenplay.app";
         env.put("WINAPK_SELF_REPORTING_INSTALLERS", OGEN + ",org.example.otherstore");
         InstallerOfRecord.set(APP, OGEN);
         eq("self-reporting store, setting on: the store", OGEN, InstallerOfRecord.reported(APP, true));

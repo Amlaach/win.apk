@@ -1074,9 +1074,9 @@ void test_update_signer() {
 void test_third_party_stores() {
     std::printf("third-party stores\n");
     using namespace winapk::launcher;
-    const ThirdPartyStore* og = third_party_store_of("com.ayala.ogenplay");
-    check("OgenPlay is a store, by package", og != nullptr && std::string(og->package) == "com.ayala.ogenplay");
-    check("another package is not", third_party_store_of("com.ayala.ogenplay.fake") == nullptr);
+    const ThirdPartyStore* og = third_party_store_of("com.ogenplay.app");
+    check("OgenPlay is a store, by package", og != nullptr && std::string(og->package) == "com.ogenplay.app");
+    check("another package is not", third_party_store_of("com.ogenplay.app.fake") == nullptr);
     check("each pinned signer is a SHA-256 in lowercase hex", [] {
         for (const ThirdPartyStore& s : kThirdPartyStores) {
             const std::string h = s.signer;
@@ -1086,7 +1086,7 @@ void test_third_party_stores() {
         }
         return true;
     }());
-    check("the self-reporting list names every store", self_reporting_installers() == "com.ayala.ogenplay");
+    check("the self-reporting list names every store", self_reporting_installers() == "com.ogenplay.app");
     check("signed_by: one of several signers", signed_by("aa,bb", "bb") && !signed_by("aa,bb", "cc"));
     check("signed_by: none read is not signed", !signed_by("", "aa") && !signed_by("aa", ""));
 

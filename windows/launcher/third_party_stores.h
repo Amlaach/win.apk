@@ -39,11 +39,11 @@ struct ThirdPartyStore {
     const char* signer;     // SHA-256 of its signing certificate, lowercase hex
 };
 
-// OgenPlay (com.ayala.ogenplay), https://ogenplay.com/: a Hebrew store of apps uploaded by their developers.
-// Its certificate (keytool -printcert -jarfile OgenPlay-4.3.2.apk) is CN=Android Debug, valid 2016-2044.
+// OgenPlay (com.ogenplay.app), https://ogenplay.com/: a Hebrew store of apps uploaded by their developers.
+// Its certificate (keytool -printcert -jarfile, version 1.3) is CN=Ogen Play, O=Ogen Play, C=IL, valid 2026-2076.
 inline constexpr ThirdPartyStore kThirdPartyStores[] = {
-    {L"OgenPlay", "com.ayala.ogenplay", L"OgenPlay", L"https://ogenplay.com/",
-     "1e08a903aef9c3a721510b64ec764d01d3d094eb954161b62544ea8f187b5953"},
+    {L"OgenPlay", "com.ogenplay.app", L"OgenPlay", L"https://ogenplay.com/apps/com.ogenplay.app",
+     "51a8afa837a7414459acf789f8380ae37c115c8986bca960b8144a132834e0e1"},
 };
 inline constexpr size_t kThirdPartyStoreCount = sizeof(kThirdPartyStores) / sizeof(kThirdPartyStores[0]);
 

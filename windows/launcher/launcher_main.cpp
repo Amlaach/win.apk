@@ -7568,6 +7568,7 @@ void store_app_may_install() {
 
 namespace appops {
 void grant_builtin_store();
+void grant_third_party_store(const char* package);
 }
 
 void open_store();
@@ -7729,6 +7730,7 @@ void open_extra_store(size_t i) {
         InvalidateRect(g_main, nullptr, FALSE);
         return;
     }
+    if (extra_store_on(i)) appops::grant_third_party_store(winapk::launcher::kThirdPartyStores[i].package);
     show_embedded(g_extras[i], *app);
 }
 
@@ -13596,6 +13598,17 @@ void grant_builtin_store() {
     std::string why;
     if (!identity_of(winapk::launcher::kStorePackage, &id) || !mode(id, kInstallApps).empty()) return;
     record(id, {}, {{kInstallApps, "allow"}}, "system", &why);
+}
+
+// A third-party store the user turned on, the copy its developer signed (open_extra_store): the same, so its first
+// download installs instead of sending the user to "Install unknown apps" (canRequestPackageInstalls is that switch;
+// OgenPlay opens MANAGE_UNKNOWN_APP_SOURCES and stops while it is off). A later "Don't allow" stays, and turning the
+// store off leaves the switch as it is, as a phone keeps it.
+void grant_third_party_store(const char* package) {
+    Identity id;
+    std::string why;
+    if (!identity_of(package, &id) || !mode(id, kInstallApps).empty()) return;
+    record(id, {}, {{kInstallApps, "allow"}}, "store", &why);
 }
 
 // ---- app-details --------------------------------------------------------------------
