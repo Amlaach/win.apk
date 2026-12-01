@@ -103,7 +103,10 @@ final class MacApkWebViewBridge {
     static native void nativeReload(int viewId);
     static native void nativeStopLoading(int viewId);
     static native void nativeEvaluateJs(int viewId, String script, int callbackId);
-    static native void nativeSetInjectionScript(int viewId, String script);
+    /** The scripts every new document runs at its start, in order: the bridge's (the
+     *  @JavascriptInterface shim and web message listener objects), then the app's
+     *  document-start scripts, each on its own. */
+    static native void nativeSetInjectionScript(int viewId, String[] scripts);
     static native void nativeNavDecision(int decisionId, boolean allow);
     static native void nativeJsDialogDone(int resultId, int kind, boolean confirmed,
                                           String text);
@@ -256,12 +259,13 @@ final class MacApkWebViewBridge {
     /** Synchronous @JavascriptInterface invocation; called by native on the
      *  JS-bridge queue while the page's JS is blocked inside prompt().
      *  Returns the JSON result document ({"v":...}) or "" for void/error --
-     *  the injected stub maps "" to undefined. */
-    static String onJsBridgeCall(int viewId, String payload) {
+     *  the injected stub maps "" to undefined. frameUrl is the calling frame's
+     *  URL as the engine reports it (a web message's source origin). */
+    static String onJsBridgeCall(int viewId, String payload, String frameUrl) {
         final WebView wv = viewFor(viewId);
         if (wv == null) return "";
         try {
-            return JAVA_BRIDGE.submit(() -> wv.macapkInvokeJsInterface(payload)).get();
+            return JAVA_BRIDGE.submit(() -> wv.macapkInvokeJsInterface(payload, frameUrl)).get();
         } catch (Throwable t) {
             Throwable c = (t instanceof java.util.concurrent.ExecutionException
                     && t.getCause() != null) ? t.getCause() : t;

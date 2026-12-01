@@ -894,7 +894,10 @@ public final class PackageInstallerBackend {
                     // The installer of record, BEFORE the broadcasts and the
                     // status: Play's post-install step (setApplicationCategoryHint)
                     // is allowed only for the installer of record.
-                    InstallerOfRecord.set(pkg, requestor);
+                    // A third-party store's record is the launcher's alone (its helper wrote it after
+                    // checking the store's signer): an app that only shares the store's package name
+                    // does not write it here.
+                    if (!InstallerOfRecord.selfReporting(requestor)) InstallerOfRecord.set(pkg, requestor);
                     // ORDER IS AOSP'S, AND IT MATTERS. handlePackagePostInstall
                     // sends the package broadcasts and only then calls
                     // notifyInstallObserver, which is what fires the caller's

@@ -31,7 +31,10 @@
 //    "JavaBridge" thread, and the method's JSON result becomes prompt()'s
 //    return value -- the synchronous call with a return value a device has,
 //    which postMessage could not give. Other alert/confirm/prompt dialogs go
-//    to WebChromeClient the same way.
+//    to WebChromeClient the same way. The call carries the calling frame's URL
+//    as WebView2 reports it: androidx.webkit's web message listeners
+//    (MacApkSupportLib) post through the same shim, and their source origin is
+//    that URL's, not the page's word.
 //
 //  * WebViewClient.shouldInterceptRequest: every request of a view whose
 //    client overrides it is held (a WebResourceRequested deferral) while the
@@ -132,7 +135,7 @@ void resolve_java(JNIEnv* env) {
             g_on_event = env->GetStaticMethodID(g_bridge, "onEvent",
                                                 "(IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V");
             g_on_real_input = env->GetStaticMethodID(g_bridge, "onRealInput", "()V");
-            g_on_js_bridge = env->GetStaticMethodID(g_bridge, "onJsBridgeCall", "(ILjava/lang/String;)Ljava/lang/String;");
+            g_on_js_bridge = env->GetStaticMethodID(g_bridge, "onJsBridgeCall", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
             g_serve_file = env->GetStaticMethodID(g_bridge, "macapkServeFile",
                                                   "(ILjava/lang/String;)[Ljava/lang/Object;");
             if (env->ExceptionCheck()) env->ExceptionClear();
@@ -227,7 +230,7 @@ struct View {
     int placed_client_w = 0, placed_client_h = 0;
     double zoom = 0;
     // navigation
-    std::wstring script, script_id;
+    std::vector<std::wstring> script_ids;  // nativeSetInjectionScript's, in order
     int own_navs = 0;          // navigations this side started, not yet seen
     UINT64 own_nav_id = 0;
     std::wstring last_url;
@@ -505,6 +508,7 @@ bool app_overrides(View* v, const std::wstring& url, bool redirect, bool gesture
 struct BridgeCall {
     int view, dialog;
     std::wstring payload;
+    std::wstring url;  // the calling frame's (a web message's source origin)
 };
 std::mutex g_bridge_lock;
 std::condition_variable g_bridge_cv;
@@ -538,9 +542,11 @@ void bridge_thread() {
         std::wstring result;
         if (g_on_js_bridge) {
             jstring p = wv2::to_jstring(env, call.payload);
-            auto r = static_cast<jstring>(env->CallStaticObjectMethod(g_bridge, g_on_js_bridge, call.view, p));
+            jstring u = wv2::to_jstring(env, call.url);
+            auto r = static_cast<jstring>(env->CallStaticObjectMethod(g_bridge, g_on_js_bridge, call.view, p, u));
             if (!wv2::check_java(env, "MacApkWebViewBridge.onJsBridgeCall")) result = wv2::from_jstring(env, r);
             env->DeleteLocalRef(p);
+            env->DeleteLocalRef(u);
             if (r) env->DeleteLocalRef(r);
         }
         const int dialog = call.dialog;
@@ -548,12 +554,12 @@ void bridge_thread() {
     }
 }
 
-void queue_bridge_call(int view, int dialog, std::wstring payload) {
+void queue_bridge_call(int view, int dialog, std::wstring payload, std::wstring url) {
     static std::once_flag once;
     std::call_once(once, [] { std::thread(bridge_thread).detach(); });
     {
         std::lock_guard<std::mutex> hold(g_bridge_lock);
-        g_bridge_calls.push_back(BridgeCall{view, dialog, std::move(payload)});
+        g_bridge_calls.push_back(BridgeCall{view, dialog, std::move(payload), std::move(url)});
     }
     g_bridge_cv.notify_one();
 }
@@ -1064,7 +1070,7 @@ void hook(View* v) {
                 g_dialogs[did] = d;
                 const size_t plen = wcslen(kBridgePrefix);
                 if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT && msg.compare(0, plen, kBridgePrefix) == 0) {
-                    queue_bridge_call(id, did, msg.substr(plen));
+                    queue_bridge_call(id, did, msg.substr(plen), url);
                 } else if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT) {
                     post_event(id, EV_JS_ALERT, msg, url, L"", did);
                 } else if (kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM ||
@@ -1844,27 +1850,39 @@ void JNICALL Wv_nativeEvaluateJs(JNIEnv* env, jclass, jint id, jstring jscript, 
     });
 }
 
-void JNICALL Wv_nativeSetInjectionScript(JNIEnv* env, jclass, jint id, jstring jscript) {
-    const std::wstring script = wv2::from_jstring(env, jscript);
-    wv2::post([id, script] {
-        run_or_queue(id, [script](View* v) {
-            if (!v->script_id.empty()) v->wv->RemoveScriptToExecuteOnDocumentCreated(v->script_id.c_str());
-            v->script_id.clear();
-            v->script = script;
-            ++v->busy;
+// The bridge's script (the @JavascriptInterface shim, web message listener objects), then
+// the app's document-start scripts: each its own registration, so one that does not parse
+// stops only itself. WebView2 runs them in the order they were added.
+void JNICALL Wv_nativeSetInjectionScript(JNIEnv* env, jclass, jint id, jobjectArray jscripts) {
+    std::vector<std::wstring> scripts;
+    const jsize n = jscripts ? env->GetArrayLength(jscripts) : 0;
+    for (jsize i = 0; i < n; ++i) {
+        auto js = static_cast<jstring>(env->GetObjectArrayElement(jscripts, i));
+        scripts.push_back(wv2::from_jstring(env, js));
+        if (js) env->DeleteLocalRef(js);
+    }
+    wv2::post([id, scripts] {
+        run_or_queue(id, [scripts](View* v) {
+            for (const auto& sid : v->script_ids) {
+                if (!sid.empty()) v->wv->RemoveScriptToExecuteOnDocumentCreated(sid.c_str());
+            }
+            v->script_ids.assign(scripts.size(), std::wstring());
             const int vid = v->id;
-            auto done = wv2::handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
-                IID_ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-                [vid](HRESULT hr, LPCWSTR sid) -> HRESULT {
-                    View* v = find_view(vid);
-                    if (!v) return S_OK;
-                    if (SUCCEEDED(hr) && sid) v->script_id = sid;
-                    if (v->busy > 0) --v->busy;
-                    drain(v);
-                    return S_OK;
-                });
-            if (FAILED(v->wv->AddScriptToExecuteOnDocumentCreated(script.c_str(), done.get())) && v->busy > 0) {
-                --v->busy;
+            for (size_t i = 0; i < scripts.size(); ++i) {
+                ++v->busy;
+                auto done = wv2::handler<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                    IID_ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+                    [vid, i](HRESULT hr, LPCWSTR sid) -> HRESULT {
+                        View* v = find_view(vid);
+                        if (!v) return S_OK;
+                        if (SUCCEEDED(hr) && sid && i < v->script_ids.size()) v->script_ids[i] = sid;
+                        if (v->busy > 0) --v->busy;
+                        drain(v);
+                        return S_OK;
+                    });
+                if (FAILED(v->wv->AddScriptToExecuteOnDocumentCreated(scripts[i].c_str(), done.get())) && v->busy > 0) {
+                    --v->busy;
+                }
             }
         });
     });
@@ -1978,7 +1996,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeReload", "(I)V", Wv_nativeReload),
     WINAPK_HOST_NATIVE(kCls, "nativeStopLoading", "(I)V", Wv_nativeStopLoading),
     WINAPK_HOST_NATIVE(kCls, "nativeEvaluateJs", "(ILjava/lang/String;I)V", Wv_nativeEvaluateJs),
-    WINAPK_HOST_NATIVE(kCls, "nativeSetInjectionScript", "(ILjava/lang/String;)V", Wv_nativeSetInjectionScript),
+    WINAPK_HOST_NATIVE(kCls, "nativeSetInjectionScript", "(I[Ljava/lang/String;)V", Wv_nativeSetInjectionScript),
     WINAPK_HOST_NATIVE(kCls, "nativeNavDecision", "(IZ)V", Wv_nativeNavDecision),
     WINAPK_HOST_NATIVE(kCls, "nativeJsDialogDone", "(IIZLjava/lang/String;)V", Wv_nativeJsDialogDone),
     WINAPK_HOST_NATIVE(kCls, "nativeCookieGet", "(Ljava/lang/String;)Ljava/lang/String;", Wv_nativeCookieGet),

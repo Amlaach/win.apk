@@ -898,9 +898,30 @@ public class WebView extends android.widget.AbsoluteLayout
                   .append(',').append(arr.toString()).append(");");
             }
         }
+        MacApkSupportLib.Messaging compat;
+        synchronized (this) {
+            compat = macapkMessaging;
+        }
+        java.util.List<String> scripts = new java.util.ArrayList<>();
+        if (compat != null) sb.append(compat.objectsJs());
         sb.append("})();");
-        MacApkWebViewBridge.nativeSetInjectionScript(macapkViewId, sb.toString());
+        scripts.add(sb.toString());
+        if (compat != null) scripts.addAll(compat.startScripts());
+        MacApkWebViewBridge.nativeSetInjectionScript(macapkViewId, scripts.toArray(new String[0]));
     }
+
+    /** androidx.webkit's addWebMessageListener / addDocumentStartJavaScript on this view
+     *  (MacApkSupportLib): their objects and scripts go out with the bridge's. */
+    synchronized MacApkSupportLib.Messaging macapkMessaging() {
+        if (macapkMessaging == null) {
+            Looper looper = webViewThread != null ? webViewThread : Looper.getMainLooper();
+            android.os.Handler ui = new android.os.Handler(looper);
+            macapkMessaging = new MacApkSupportLib.Messaging(this, this::macapkSyncInjectionScript, ui::post,
+                script -> ui.post(() -> evaluateJavascript(script, null)));
+        }
+        return macapkMessaging;
+    }
+    private MacApkSupportLib.Messaging macapkMessaging;
 
     /** The methods a registered interface object exposes to JS. API-17+
      *  semantics: only @JavascriptInterface-annotated methods; below 17 every
@@ -1718,12 +1739,21 @@ public class WebView extends android.widget.AbsoluteLayout
      *  JS-bridge thread (AOSP's JavaBridge-thread contract) while the page's
      *  JS is blocked awaiting the synchronous return. Payload/result shapes
      *  are documented in webview_bridge.mm's header. */
-    String macapkInvokeJsInterface(String payload) {
+    String macapkInvokeJsInterface(String payload, String frameUrl) {
         String ifc = "?", method = "?";
         try {
             // A call too long for one prompt comes in pieces (BridgeCallParts).
             org.json.JSONObject req = macapkBridgeParts.take(new org.json.JSONObject(payload));
             if (req == null) return "";
+            if (req.has("wml")) {
+                // A web message listener's postMessage (MacApkSupportLib).
+                MacApkSupportLib.Messaging compat;
+                synchronized (this) {
+                    compat = macapkMessaging;
+                }
+                if (compat != null) compat.onMessage(req, frameUrl);
+                return "";
+            }
             ifc = req.getString("ifc");
             method = req.getString("m");
             org.json.JSONArray args = req.optJSONArray("a");

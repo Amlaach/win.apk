@@ -85,6 +85,22 @@ public class InstallerOfRecordTest {
         eq("no Play Store package reported: null", null, InstallerOfRecord.reported(APP, true));
         playPresent = true;
 
+        // A third-party store the launcher knows (WINAPK_SELF_REPORTING_INSTALLERS, launcher/third_party_stores.h)
+        // is named for what it installed, as on a phone, even while the Play setting is on; any other record is not.
+        final String OGEN = "com.ogenplay.app";
+        env.put("WINAPK_SELF_REPORTING_INSTALLERS", OGEN + ",org.example.otherstore");
+        InstallerOfRecord.set(APP, OGEN);
+        eq("self-reporting store, setting on: the store", OGEN, InstallerOfRecord.reported(APP, true));
+        env.put("WINAPK_PLAY_INSTALLER", "0");
+        eq("self-reporting store, setting 0: the store", OGEN, InstallerOfRecord.reported(APP, true));
+        env.remove("WINAPK_PLAY_INSTALLER");
+        InstallerOfRecord.set(APP, FDROID);
+        eq("a store not in the list, setting on: still Play", PLAY, InstallerOfRecord.reported(APP, true));
+        InstallerOfRecord.set(APP, OGEN);
+        env.remove("WINAPK_SELF_REPORTING_INSTALLERS");
+        eq("no list: Play over the store's record", PLAY, InstallerOfRecord.reported(APP, true));
+        InstallerOfRecord.set(APP, null);
+
         // PackageManager: the running app is installed; both doors give one answer.
         MacApkPackageManager pm = new MacApkPackageManager(APP);
         eq("PM getInstallerPackageName(self)", PLAY, pm.getInstallerPackageName(APP));

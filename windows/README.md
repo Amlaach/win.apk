@@ -245,6 +245,7 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | `WINAPK_APPLINKS_DEV=1` | Test hook | Read by the launcher as it registers the browser extension's native messaging host: the host's manifest also allows the developer build of the extension (`windows/browser-extension/README.md`) |
 | `WINAPK_START_WINDOW=<hwnd>` | Plumbing | The launcher's starting window for the app, as a decimal number: the app's window opens on that window's monitor, at its top and centred on it |
 | `WINAPK_EMBED_PARENT=<hwnd>` | Plumbing | A window handle, as a decimal number, that the app's window is created as a borderless child of, filling it (the Store and Google Play inside the library window) |
+| `WINAPK_SELF_REPORTING_INSTALLERS=<pkg>[,<pkg>]` | Plumbing | Set by the runtime (unless already set) to the third-party stores' packages (`launcher/third_party_stores.h`): an app whose installer of record is one of them names it as its installer, as on a phone, whatever `WINAPK_PLAY_INSTALLER` says (`InstallerOfRecord.reported`). The launcher's install helper writes that record for a store's install |
 | `WINAPK_PLAY_INSTALLER=0`/`1` | Plumbing | Set by the runtime from Settings > Apps > "Report Google Play as the installer" (`PlayInstaller`, absent = 1) unless already set: `1` reports Google Play as the installer of every installed app, whichever store installed it, `0` reports the installer of record, else none (`runtime/java/com/macapk/loader/InstallerOfRecord.java`) |
 | `MACAPK_BROKER=1` or `0` | Plumbing | Set by the runtime from Settings > Google account > "Use Google services" (`GoogleServices`): the system broker and the real Google apps; also the broker's own and the processes it starts |
 | `MACAPK_BROKER_MAINTENANCE=1` | Plumbing | Set by `winapk-runtime --system --maintenance` (the background updates' window, which the launcher opens every 4 hours while it runs, `launcher/maintenance.h`): the broker boots the Play Store too, runs the jobs that are due and stops 180 seconds after the last |
@@ -351,6 +352,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-vulkan-test` | Run from `stage/bin` (the Vulkan loader and SwiftShader beside it; CI's runners have no GPU, so SwiftShader): libvulkan as an app's native code calls it (`host/vk/guest_vk.cpp`, System V): the version at most 1.3, the window system's extensions offered and Windows' hidden (and refused), an instance with a debug messenger whose System V callback a submitted message reaches, a device with `VK_KHR_swapchain`, `vkGet*ProcAddr`'s answers, a surface on the runtime's window (size, formats, FIFO), a swapchain whose red and blue frames are presented and shown in those colours, `VK_ERROR_OUT_OF_DATE_KHR` after a resize, and the version `PackageManager` reports |
 | `winapk-jvm-run <jni_guest.so> <classes>` | A real HotSpot JVM loads a guest library through the linker: its `JNI_OnLoad` registers a native through the guest `RegisterNatives`, another native is bound by name through the `NativeMethodBind` hook, both are called from Java and call back through the variadic bridge. Run with the x86_64 and the arm64 build of the library, and again on the staged `android-framework.jar` for libjnigraphics |
 | `test/java/android/net/HostNetworkTest.java` | Run by hand against the built jars (`MACAPK_LOG_LEVEL=7`, no natives): what `ConnectivityManager` makes of the host's default network (`MacApkHostNetwork.fromHost`: the transport for each adapter type, addresses with prefix lengths, DNS servers, no default route, junk in the answer) |
+| `test/java/android/webkit/SupportLibGlueTest.java` (CI) | androidx.webkit's `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT` on the framework's glue (`MacApkSupportLib`), in `winapk-runtime --java-test`: found where androidx looks (`org.chromium.support_lib_glue.SupportLibReflectionUtil`) with both features; a listener's object and a start script in the injected scripts with their origin rules, `ScriptHandler.remove`; a message reaches the listener (data, no ports, source origin, main frame, a reply proxy that keeps its peer and answers into the sending document) only from an allowed origin; Android's rules (`*`, `*.` subdomains, ports) and the invalid ones refused. The page side needs WebView2 and is not run |
 | `test/java/FrameworkStubsTest.java` | Framework methods that were stubs (`test/apicheck/Completeness.java` lists them) against what Android's do: `AnimatorSet`'s interpolator, `View`'s clip bounds and the drawing cut to them. One check per stub given a body. Like `Camera2StillTest`, it runs in `winapk-runtime --data <scratch> --java-test "<build>\java\android-framework.jar;<classes>" <class>`: the framework's JVM with AOSP's graphics bound (which a plain JVM lacks, the framework having no graphics of its own) and AOSP's resources and views left off, so the framework as compiled brings Win.apk's own back, which these tests exercise |
 | `test/java/PosixFileAttributesTest.java` (CI) | java.nio's `posix` and `unix` views in `winapk-runtime --java-test` (the java.base overlay's `WinApkPosixFileAttributeView`): the default file system and the file's store list them, a file reads 0660 (0440 read-only) and a directory 0771 as the shim's `stat` gives them, `setPosixFilePermissions` and `setAttribute("posix:permissions"/"unix:mode")` set the read-only attribute by owner-write, a create's `posix:permissions` (`Files.createTempFile`'s, a 0444 file still written through its channel), the owner and group the app's uid (`Os.getuid()`, `u0_a<n>`) through `Files.getOwner` too, `Os.stat`'s mode, uid and inode agreeing, a read-only file deleted by `Files.delete` and `File.delete` and replaced by `Files.move`, `Files.copy` and `File.renameTo`; then zip4j 2.11.5 (CI fetches it from Maven Central, by SHA-256) extracting a zip whose entries were made on Unix with mode 0644, Sefaria's offline library (#228) |
 | `test/java/PbeProvidersTest.java` (CI) | The password-based crypto an app gets by name, in `winapk-runtime --java-test` (the preference is the host's, set straight after `JNI_CreateJavaVM`, which a plain JVM lacks): `PBEWithMD5AndDES` (Cipher, SecretKeyFactory) and the `PBEWithHmacSHA*` Macs from BC as on Android, with the ciphertexts and MAC AOSP 14's BC gives for 4-, 8- and 16-byte salts and a non-ASCII password; `getParameters()` null after a `PBEWithMD5AndDES` init with a password-only key, as on a device, the JDK's AlgorithmParameters of the name still decrypting, and a key carrying its salt giving it back; a SunJCE key or a `SecretKeySpec` with an 8-byte salt still working; `PBEWithSHA1AndDESede` left on SunJCE with its `getParameters()` round trip; AES, GCM, ChaCha20, HMAC, PBKDF2, SHA and TLS still on the JDK's providers |
@@ -2481,6 +2483,17 @@ every such change is listed here:
   app's response. Cordova and Capacitor apps (`WebViewAssetLoader`,
   `https://localhost/`) failed with `net::ERR_FAILED` without it. The Mac's
   engine does not call them.
+- `runtime/java/android/webkit/MacApkSupportLib.java` (new),
+  `runtime/java/org/chromium/support_lib_glue/SupportLibReflectionUtil.java` (new),
+  `WebView.java` and `MacApkWebViewBridge.java`: the WebView's side of androidx.webkit,
+  which finds it by Chromium's class name through `WebView.getWebViewClassLoader()`.
+  It reports `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT:1`: a listener's
+  `window.<name>` object is made with the `@JavascriptInterface` shim in frames whose
+  origin matches the rules, its messages go through the shim's `prompt` and reach the
+  listener only if the frame's URL the engine reports (`onJsBridgeCall`'s new argument)
+  is of an allowed origin; each document-start script is its own injected script
+  (`nativeSetInjectionScript` now takes them all, the bridge's first). OgenPlay's
+  bridge (share, copy, pull to refresh, app updates) was off without it.
 - `runtime/java/com/macapk/loader/LocationBridge.java`, `SpecialAccessHandler.java`,
   `ActivityHost.java` and `MacApkPackageManager.java`: the host may name its
   location settings page (`nativeHostSettingsUrl`; Windows:
@@ -3516,10 +3529,10 @@ every such change is listed here:
   - `com/macapk/loader/AppClassLoader.java`: an app that carries Firebase
     gets no stand-in for a Firebase class it lacks (old `FirebaseApp` probes
     its optional modules by name).
-  - `org/chromium/support_lib_glue/SupportLibReflectionUtil.java`: the WebView
-    support library's glue, which androidx.webkit loads from
-    `WebView.getWebViewClassLoader()`; it offers `ALGORITHMIC_DARKENING` on the
-    WebView's own `WebSettings`. Without it androidx threw "not supported by the
+  - `org/chromium/support_lib_glue/SupportLibReflectionUtil.java` and
+    `android/webkit/MacApkSupportLib.java`: the WebView support library's glue,
+    which androidx.webkit loads from `WebView.getWebViewClassLoader()`; among its
+    features it offers `ALGORITHMIC_DARKENING` on the WebView's own `WebSettings`. Without it androidx threw "not supported by the
     current version of the framework and the current WebView APK" for a feature
     whose framework API exists (Hebrew Calendar's web screens).
   - `com/macapk/loader/AppClassLoader.java`, `Manifest.java`: the
