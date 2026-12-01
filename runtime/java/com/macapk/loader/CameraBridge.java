@@ -371,6 +371,12 @@ public final class CameraBridge {
         return session > 0 && nativeSetTorch(session, on);
     }
 
+    /** Whether the formats, focus and flash describe a picture now (a picture answer holds), not the
+     *  webcam: a cache of them (camera2's characteristics) must not keep one for the other. */
+    public static boolean describesPicture() {
+        return Pictures.active() != null;
+    }
+
     /** Number of (resolution, frame-rate range) entries the device advertises. */
     public static int getFormatCount(int index) {
         if (Pictures.active() != null) return Pictures.FORMATS.length;
@@ -504,14 +510,12 @@ public final class CameraBridge {
      *         Must be paired with {@link #release} in a finally block.
      */
     public static boolean acquire(long session) {
-        session = Pictures.route(session);
-        return session != NO_SESSION && (session < 0 ? Virtual.Acquire(session) : nativeAcquire(session));
+        return Pictures.acquire(session);
     }
 
     /** Release the acquired frame. All its plane buffers die here. */
     public static void release(long session) {
-        session = Pictures.route(session);
-        if (session < 0) Virtual.Release(session); else if (session != NO_SESSION) nativeRelease(session);
+        Pictures.release(session);
     }
 
     /**
@@ -528,13 +532,13 @@ public final class CameraBridge {
      * <p>Valid only until {@link #release}. Null when no frame is held.
      */
     public static ByteBuffer planeBuffer(long session, int plane) {
-        session = Pictures.route(session);
+        session = Pictures.frameSource(session);
         return session == NO_SESSION ? null : session < 0 ? Virtual.PlaneBuffer(session, plane) : nativePlaneBuffer(session, plane);
     }
 
     /** Bytes between the starts of consecutive rows -- Plane.getRowStride(). */
     public static int rowStride(long session, int plane) {
-        session = Pictures.route(session);
+        session = Pictures.frameSource(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.RowStride(session, plane) : nativeRowStride(session, plane);
     }
 
@@ -543,7 +547,7 @@ public final class CameraBridge {
      * 1 for the Y plane and 2 for both chroma planes on this backend.
      */
     public static int pixelStride(long session, int plane) {
-        session = Pictures.route(session);
+        session = Pictures.frameSource(session);
         return session == NO_SESSION ? 0 : session < 0 ? Virtual.PixelStride(session, plane) : nativePixelStride(session, plane);
     }
 
@@ -553,13 +557,13 @@ public final class CameraBridge {
      * TIMESTAMP_SOURCE_UNKNOWN contract, so that is what should be reported.
      */
     public static long frameTimestamp(long session) {
-        session = Pictures.route(session);
+        session = Pictures.frameSource(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.FrameTimestamp(session) : nativeFrameTimestamp(session);
     }
 
     /** Monotonically increasing counter of ACQUIRED frames (not delivered ones). */
     public static long frameNumber(long session) {
-        session = Pictures.route(session);
+        session = Pictures.frameSource(session);
         return session == NO_SESSION ? 0L : session < 0 ? Virtual.FrameNumber(session) : nativeFrameNumber(session);
     }
 
@@ -738,7 +742,10 @@ public final class CameraBridge {
         static boolean Start(long session) {
             S s = SESSIONS.get(session);
             if (s == null) return false;
-            if (s.startNs == 0) s.startNs = System.nanoTime();
+            // A restart counts its frames from 0 again: the last one taken before the stop must not hold
+            // back the new ones (a stop and start, or "back to camera" with no webcam, gave none for as
+            // long as the first run had lasted).
+            if (s.startNs == 0) synchronized (s) { s.startNs = System.nanoTime(); s.lastIndex = -1; }
             return true;
         }
         static void Stop(long session) { S s = SESSIONS.get(session); if (s != null) s.startNs = 0; }
@@ -851,10 +858,13 @@ public final class CameraBridge {
     // own dialog (Win.apk.exe camera-source), when they start the camera and
     // before the size is fixed. An open alone asks nothing: an anti-fraud SDK
     // opens every camera at a bank app's start to read its sizes. An answer
-    // holds while any camera of the app is open and for GRACE after the last
-    // closes (a scanner restarts its camera several times), and while a picture
-    // answer holds the cameras offer a picture's sizes (1920x1080 even from a
-    // 640x480 webcam).
+    // holds while any camera of the app captures and for GRACE after the last
+    // stops (a scanner restarts its camera several times); after that the next
+    // start is a new capture, asked again, so one cheque's picture is never the
+    // next one's. While a picture answer holds the cameras offer a picture's
+    // sizes (1920x1080 even from a 640x480 webcam). A frame the app holds stays
+    // valid where it came from across a switch (HELD), and a picture is shrunk
+    // to 4096 on its long side as it is decoded.
     //
     // WINAPK_CAMERA_PICTURE (or -Dwinapk.camera.picture): a picture file that
     // answers for every app when its camera starts (tests; a PC with no
@@ -886,12 +896,9 @@ public final class CameraBridge {
         static final long GRACE_NS = 5_000_000_000L;
 
         private static final Object LOCK = new Object();
-        private static volatile boolean sDecided;    // an answer holds
+        private static volatile boolean sDecided;    // an answer was given (it holds while holds())
         private static volatile Picture sAnswer;     // its picture; null: the camera itself
-        private static volatile int sOpen;           // sessions open now
-        private static volatile long sUntilNs;       // once none is open, the answer holds until then
-        private static final java.util.Set<Long> SESSIONS =
-                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private static volatile long sUntilNs;       // once none captures, the answer holds until then
         private static final java.util.Set<Long> NEVER =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
         /** A session capturing now -> the facing of its camera. */
@@ -902,14 +909,38 @@ public final class CameraBridge {
         /** A session under a picture answer -> the picture session standing in for it. */
         private static final java.util.Map<Long, Long> STAND_IN =
                 new java.util.concurrent.ConcurrentHashMap<>();
+        /** A session whose app holds a frame -> the session that frame came from. A held frame stays valid
+         *  where it came from until the app releases it, whatever the button switches meanwhile: its plane
+         *  buffers are that source's memory (a webcam frame's is native, freed by its release). */
+        private static final java.util.Map<Long, Long> HELD =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        /** Picture sessions "back to camera" took away while the app held one of their frames: closed at
+         *  that frame's release (or the session's close). */
+        private static final java.util.Set<Long> RETIRED =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        /** Taking a frame, giving it back and retiring its source: one at a time. */
+        private static final Object FRAMES = new Object();
+        /** A press of the button is being answered (its file dialog, its switch). */
+        private static final java.util.concurrent.atomic.AtomicBoolean PRESSING =
+                new java.util.concurrent.atomic.AtomicBoolean();
 
         /** The screens of the cheque scanners Win.apk knows, by their class's package: asked about when they
          *  start the camera (Scanovate: Bank Hapoalim, Leumi, Mercantile). */
-        static final String[] KNOWN_SCANNERS = { "scanovatecheque.", "scanovate." };
+        static final String[] KNOWN_SCANNERS = { "scanovatecheque." };
 
-        /** Whether the answer still holds: a session is open, or the last closed less than GRACE ago. */
+        /** Whether the answer still holds: a camera captures, or the last stopped less than GRACE ago. Once it
+         *  has run out the next start is a new capture (asked again, or the camera): a picture chosen for one
+         *  cheque is never the next one's. */
         private static boolean holds() {
-            return sDecided && (sOpen > 0 || System.nanoTime() - sUntilNs < 0);
+            return sDecided && (!STARTED.isEmpty() || System.nanoTime() - sUntilNs < 0);
+        }
+
+        /** A capturing session ends (stop or close): the answer holds GRACE from now if it was the last. Set
+         *  before it leaves STARTED, so holds() never sees neither. */
+        private static void capturingEnds() {
+            synchronized (LOCK) {
+                sUntilNs = System.nanoTime() + GRACE_NS;
+            }
         }
 
         /** The picture the cameras are now (their sizes are a picture's), or null. */
@@ -927,12 +958,37 @@ public final class CameraBridge {
             return stand != null ? stand : session;
         }
 
+        /** The session the held frame's planes, strides and stamps are read from: where it came from. */
+        static long frameSource(long session) {
+            Long src = HELD.get(session);
+            return src != null ? src : route(session);
+        }
+
+        /** A frame from the session that answers for `session` now; one at a time, as a session holds one. */
+        static boolean acquire(long session) {
+            if (session == NO_SESSION) return false;
+            synchronized (FRAMES) {
+                if (HELD.containsKey(session)) return false;
+                long src = route(session);
+                boolean ok = src != NO_SESSION && (src < 0 ? Virtual.Acquire(src) : nativeAcquire(src));
+                if (ok) HELD.put(session, src);
+                return ok;
+            }
+        }
+
+        /** The held frame back to where it came from; a picture session retired meanwhile closes now. */
+        static void release(long session) {
+            synchronized (FRAMES) {
+                Long src = HELD.remove(session);
+                long from = src != null ? src : route(session);
+                if (from < 0) Virtual.Release(from); else if (from != NO_SESSION) nativeRelease(from);
+                if (src != null && RETIRED.remove(src)) Virtual.Close(src);
+            }
+        }
+
         static void opened(long session, int index) {
             if (session == NO_SESSION) return;
             FACING.put(session, getDeviceFacing(index));
-            synchronized (LOCK) {
-                if (SESSIONS.add(session)) sOpen++;
-            }
         }
 
         static void never(long session) {
@@ -941,21 +997,25 @@ public final class CameraBridge {
 
         /** A session stops capturing. */
         static void stopped(long session) {
+            if (!STARTED.containsKey(session)) return;
+            capturingEnds();
             if (STARTED.remove(session) != null) button();
         }
 
         /** A session closes: returns its stand-in (to close too), or itself. */
         static long closed(long session) {
-            Long stand = STAND_IN.remove(session);
+            Long stand;
+            synchronized (FRAMES) {
+                stand = STAND_IN.remove(session);
+                // A frame still held: the session's own (its close releases it), a stand-in's (closed with
+                // it), or a retired picture's, closed here.
+                Long src = HELD.remove(session);
+                if (src != null && RETIRED.remove(src)) Virtual.Close(src);
+            }
             NEVER.remove(session);
             FACING.remove(session);
+            if (STARTED.containsKey(session)) capturingEnds();
             boolean was = STARTED.remove(session) != null;
-            synchronized (LOCK) {
-                if (SESSIONS.remove(session) && --sOpen <= 0) {
-                    sOpen = 0;
-                    sUntilNs = System.nanoTime() + GRACE_NS;
-                }
-            }
             if (was || stand != null) button();
             return stand != null ? stand : session;
         }
@@ -989,11 +1049,15 @@ public final class CameraBridge {
             Picture p;
             synchronized (LOCK) {
                 if (!holds()) {
+                    // An earlier capture's answer has run out (and its picture is let go).
+                    sDecided = false;
+                    sAnswer = null;
                     String fixed = fixedAnswer();
                     if (fixed != null) {
                         sAnswer = fixed.equalsIgnoreCase("off") || fixed.equals("0") ? null : loadLogged(fixed);
                         sDecided = true;
-                    } else if (knownScanner()) {
+                    } else if (knownScanner() && !Integer.valueOf(FACING_FRONT).equals(FACING.get(session))) {
+                        // A back camera only: a scanner's selfie or liveness check is the person, never a file.
                         sAnswer = ask();
                         sDecided = true;
                     }
@@ -1040,19 +1104,25 @@ public final class CameraBridge {
 
         /** The button was pressed: a file for the cameras capturing now, or back to the camera. */
         static void pressed() {
-            if (!STAND_IN.isEmpty()) {
-                toCamera();
-                return;
-            }
-            Picture p = null;
+            if (!PRESSING.compareAndSet(false, true)) return;  // a press is being answered
             try {
-                int[] dims = new int[2];
-                int[] px = nativePickPicture(dims);
-                if (px != null) p = new Picture(px, dims[0], dims[1]);
-            } catch (UnsatisfiedLinkError | IllegalArgumentException e) {
-                return;
+                if (!STAND_IN.isEmpty()) {
+                    toCamera();
+                    return;
+                }
+                Picture p = null;
+                try {
+                    int[] dims = new int[2];
+                    int[] px = nativePickPicture(dims);
+                    if (px != null) p = new Picture(px, dims[0], dims[1]);
+                } catch (Throwable t) {  // also an OutOfMemoryError: the camera stays
+                    System.err.println("[camera] the picture could not be used: " + t);
+                    return;
+                }
+                if (p != null) toPicture(p);
+            } finally {
+                PRESSING.set(false);
             }
-            if (p != null) toPicture(p);
         }
 
         /** Every capturing session gets `p` in its stead, at its own size, now; the webcams stop. */
@@ -1065,13 +1135,8 @@ public final class CameraBridge {
             for (Long session : new java.util.ArrayList<>(STARTED.keySet())) {
                 if (NEVER.contains(session) || STAND_IN.containsKey(session)) continue;
                 standIn(session, p);
-                if (session > 0) {
-                    nativeRelease(session);  // a frame the app held is the picture's to release now
-                    nativeStop(session);
-                } else {
-                    Virtual.Release(session);
-                    Virtual.Stop(session);
-                }
+                // Stopped, not released: a frame the app holds stays valid until it gives it back (HELD).
+                if (session > 0) nativeStop(session); else Virtual.Stop(session);
             }
             button();
         }
@@ -1085,8 +1150,12 @@ public final class CameraBridge {
             }
             for (java.util.Map.Entry<Long, Long> e : new java.util.ArrayList<>(STAND_IN.entrySet())) {
                 long session = e.getKey();
-                STAND_IN.remove(session);
-                Virtual.Close(e.getValue());
+                Long pic = e.getValue();
+                synchronized (FRAMES) {
+                    if (!STAND_IN.remove(session, pic)) continue;
+                    // A picture frame the app still holds keeps its session until it is released.
+                    if (pic.equals(HELD.get(session))) RETIRED.add(pic); else Virtual.Close(pic);
+                }
                 if (STARTED.containsKey(session)) {
                     if (session > 0) nativeStart(session);
                     else Virtual.Start(session);
@@ -1128,8 +1197,8 @@ public final class CameraBridge {
                 Picture p = path != null ? load(path) : null;
                 if (p != null) System.err.println("[camera] picture " + p.width + "x" + p.height + " as the camera");
                 return p;
-            } catch (Exception e) {
-                System.err.println("[camera] the camera question failed: " + e);
+            } catch (Throwable t) {  // also an OutOfMemoryError: the camera, not a failed start
+                System.err.println("[camera] the camera question failed: " + t);
                 return null;
             }
         }
@@ -1175,6 +1244,9 @@ public final class CameraBridge {
                     int[] dims = new int[2];
                     int[] px = nativeLoadPicture(path, dims);
                     if (px != null) return new Picture(px, dims[0], dims[1]);
+                } catch (OutOfMemoryError e) {
+                    System.err.println("[camera] the picture is too large to use: " + e);
+                    return null;
                 } catch (UnsatisfiedLinkError | IllegalArgumentException e) {
                     // the JDK's decoders below
                 }

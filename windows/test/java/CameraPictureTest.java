@@ -26,6 +26,13 @@
 //    half, black bars above and below), NV12 with neutral chroma for grey
 //    content; the RGBA copy a preview shows is the same picture; autoFocus on a
 //    picture is focused at once.
+//  * The answer lasts for one capture: a restart within the grace keeps the
+//    picture, and once no camera has captured for the grace the next start is
+//    the camera again (a cheque's photo is never the next cheque's).
+//  * A frame the app holds stays readable where it came from when the button
+//    switches (to the picture, back to the camera); frames after its release
+//    come from the new source. Before, the switch released the webcam's frame
+//    under the app (its native memory freed) and closed the picture's session.
 // Exits 0 when every check passes.
 
 import android.hardware.Camera;
@@ -165,6 +172,59 @@ public final class CameraPictureTest {
                 "the RGBA copy is the picture (" + (rgba.get(at) & 0xFF) + ", " + (rgba.get(at2) & 0xFF) + ")");
         CameraBridge.stop(h);
         CameraBridge.close(h);
+
+        // ---- the answer lasts for one capture ----
+        // From here nothing answers by itself: what follows comes from the answer given above, or not.
+        System.clearProperty("winapk.camera.picture");
+        long again = CameraBridge.open(0);
+        CameraBridge.configure(again, 1280, 720, 30);
+        CameraBridge.start(again);
+        boolean g1 = acquire(again);
+        check(g1 && meanY(again, 100, 200, 500, 500) >= 230,
+                "a restart within the grace still gets the picture (a scanner restarts its camera)");
+        if (g1) CameraBridge.release(again);
+        CameraBridge.stop(again);
+        CameraBridge.close(again);
+        Thread.sleep(5_600);  // GRACE_NS (5 s) with no camera capturing
+        long later = CameraBridge.open(0);
+        CameraBridge.configure(later, 1280, 720, 30);
+        CameraBridge.start(later);
+        boolean g2 = acquire(later);
+        int laterY = g2 ? meanY(later, 100, 200, 500, 500) : -1;
+        check(g2 && laterY < 100, "after the grace the next capture is the camera, not the old picture (Y " + laterY + ")");
+        if (g2) CameraBridge.release(later);
+
+        // ---- a held frame stays valid across the button's switches ----
+        // (the button's own press: Pictures.toPicture / toCamera, as macapkPictureButton calls them)
+        Class<?> pictures = Class.forName("com.macapk.loader.CameraBridge$Pictures");
+        java.lang.reflect.Method toPicture = pictures.getDeclaredMethod("toPicture", CameraBridge.Picture.class);
+        java.lang.reflect.Method toCamera = pictures.getDeclaredMethod("toCamera");
+        toPicture.setAccessible(true);
+        toCamera.setAccessible(true);
+        int[] whiteLeft = new int[64 * 32];
+        for (int i = 0; i < whiteLeft.length; i++) whiteLeft[i] = (i % 64) < 32 ? 0xFFFFFFFF : 0xFF000000;
+        CameraBridge.Picture white = new CameraBridge.Picture(whiteLeft, 64, 32);
+
+        boolean held = acquire(later);  // a camera frame, held while the picture is chosen
+        check(held, "a camera frame to hold");
+        toPicture.invoke(null, white);
+        ByteBuffer kept = held ? CameraBridge.planeBuffer(later, 0) : null;
+        check(kept != null && (kept.get(360 * 1280 + 300) & 0xFF) < 100,
+                "the frame held when the picture was chosen is still the camera's, still readable");
+        CameraBridge.release(later);
+        boolean pictureFrame = acquire(later);
+        check(pictureFrame && meanY(later, 100, 300, 500, 400) >= 230, "after its release, frames are the picture");
+        toCamera.invoke(null);
+        ByteBuffer stillPic = pictureFrame ? CameraBridge.planeBuffer(later, 0) : null;
+        check(stillPic != null && (stillPic.get(360 * 1280 + 300) & 0xFF) >= 230,
+                "a picture frame held at \"back to camera\" stays readable until released");
+        check(pictureFrame && CameraBridge.rowStride(later, 0) == 1280, "and its strides are the picture's");
+        CameraBridge.release(later);
+        boolean back = acquire(later);
+        check(back && meanY(later, 100, 300, 500, 400) < 100, "after that release, frames are the camera's again");
+        if (back) CameraBridge.release(later);
+        CameraBridge.stop(later);
+        CameraBridge.close(later);
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);

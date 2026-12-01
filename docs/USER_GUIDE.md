@@ -651,7 +651,9 @@ needs a sharp picture of the cheque: a webcam that autofocuses at short range
 and does 1280×720, or a photo of the cheque taken with a phone. When their scan
 screen starts the camera, Win.apk asks **PC camera** or **Picture file…** (most
 fixed-focus webcams cannot focus on a cheque held close, and the scanner
-rejects blurry pictures).
+rejects blurry pictures). The answer lasts for that scan: once the camera has
+been off for a few seconds, the next scan asks again, so a cheque's photo is
+never used for the next cheque.
 Location comes from
 Windows' location service; when Windows denies it, Win.apk opens the Windows
 location settings page once per run.

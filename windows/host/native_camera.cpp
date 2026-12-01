@@ -1746,11 +1746,16 @@ UINT exif_orientation(IWICBitmapFrameDecode* frame) {
 
 // A picture file (any format WIC decodes), upright (its EXIF orientation
 // applied), as BGRA. COM must be initialized on the calling thread.
-bool load_picture(const wchar_t* path, Picture* out) {
+// `max_side` > 0 shrinks a larger picture (WIC's Fant scaler, as it decodes) so
+// neither side passes it: a picture standing in for a camera is only ever fitted
+// into a capture size, and a 50-megapixel photo whole is 200 MB twice over (here
+// and in Java). 0 keeps the size (the capture screen hands the file on as is).
+bool load_picture(const wchar_t* path, Picture* out, UINT max_side = 0) {
     Com<IWICImagingFactory> wic;
     Com<IWICBitmapDecoder> decoder;
     Com<IWICBitmapFrameDecode> frame;
     Com<IWICBitmapFlipRotator> upright;
+    Com<IWICBitmapScaler> smaller;
     Com<IWICFormatConverter> bgra;
     UINT w = 0, h = 0;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
@@ -1765,6 +1770,17 @@ bool load_picture(const wchar_t* path, Picture* out) {
         SUCCEEDED(upright->Initialize(frame.p, turn))) {
         src = upright.p;
     }
+    UINT sw = 0, sh = 0;
+    if (max_side && SUCCEEDED(src->GetSize(&sw, &sh)) && (sw > max_side || sh > max_side)) {
+        const double k = static_cast<double>(max_side) / (sw > sh ? sw : sh);
+        const UINT tw = sw > sh ? max_side : static_cast<UINT>(sw * k + 0.5);
+        const UINT th = sw > sh ? static_cast<UINT>(sh * k + 0.5) : max_side;
+        if (FAILED(wic->CreateBitmapScaler(&smaller)) ||
+            FAILED(smaller->Initialize(src, tw ? tw : 1, th ? th : 1, WICBitmapInterpolationModeFant))) {
+            return false;
+        }
+        src = smaller.p;
+    }
     const bool ok = SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
                     SUCCEEDED(bgra->Initialize(src, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr,
                                                0, WICBitmapPaletteTypeCustom)) &&
@@ -1778,8 +1794,8 @@ bool load_picture(const wchar_t* path, Picture* out) {
     return true;
 }
 
-// A picture file the user chooses (any format WIC decodes), as BGRA.
-bool choose_picture(HWND owner, Picture* out) {
+// A picture file the user chooses (any format WIC decodes), as BGRA; `max_side` as load_picture's.
+bool choose_picture(HWND owner, Picture* out, UINT max_side = 0) {
     Com<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
         return false;
@@ -1794,7 +1810,7 @@ bool choose_picture(HWND owner, Picture* out) {
     Com<IShellItem> item;
     wchar_t* path = nullptr;
     if (FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return false;
-    const bool ok = load_picture(path, out);
+    const bool ok = load_picture(path, out, max_side);
     CoTaskMemFree(path);
     return ok;
 }
@@ -2201,17 +2217,24 @@ void button_paint(HWND hwnd) {
     EndPaint(hwnd, &ps);
 }
 
+// One press at a time: a second click while the first's file dialog is open (or its switch runs) does nothing,
+// rather than open a second dialog and switch twice.
+std::atomic<bool> g_button_busy{false};
+
 void button_pressed() {
     JavaVM* vm = g_button_vm;
     jclass cls = g_bridge_cls;
     if (!vm || !cls) return;
+    if (g_button_busy.exchange(true)) return;
     std::thread([vm, cls] {
         JNIEnv* env = nullptr;
-        if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) return;
-        jmethodID m = env->GetStaticMethodID(cls, "macapkPictureButton", "()V");
-        if (m) env->CallStaticVoidMethod(cls, m);
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        vm->DetachCurrentThread();
+        if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) == JNI_OK) {
+            jmethodID m = env->GetStaticMethodID(cls, "macapkPictureButton", "()V");
+            if (m) env->CallStaticVoidMethod(cls, m);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            vm->DetachCurrentThread();
+        }
+        g_button_busy = false;
     }).detach();
 }
 
@@ -2276,6 +2299,9 @@ void set_picture_button(int state) {
     g_button_thread.detach();
 }
 
+// A picture standing in for a camera: at most this on a side (a 4K capture size keeps every pixel; 64 MB at most).
+constexpr UINT kPictureMaxSide = 4096;
+
 jintArray picture_to_java(JNIEnv* env, const Picture& pic, jintArray dims) {
     if (pic.empty() || !dims || env->GetArrayLength(dims) < 2) return nullptr;
     const jsize n = static_cast<jsize>(pic.px.size());
@@ -2298,7 +2324,7 @@ jintArray JNICALL Cam_pickPicture(JNIEnv* env, jclass, jintArray dims) {
     bool ok = false;
     std::thread t([&] {
         const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ok = choose_picture(owner, &pic);
+        ok = choose_picture(owner, &pic, kPictureMaxSide);
         if (SUCCEEDED(co)) CoUninitialize();
     });
     t.join();
@@ -2329,7 +2355,7 @@ jintArray JNICALL Cam_loadPicture(JNIEnv* env, jclass, jstring path, jintArray d
     bool ok = false;
     std::thread t([&] {
         const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        ok = load_picture(w.c_str(), &pic);
+        ok = load_picture(w.c_str(), &pic, kPictureMaxSide);
         if (SUCCEEDED(co)) CoUninitialize();
     });
     t.join();

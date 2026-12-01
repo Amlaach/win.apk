@@ -185,7 +185,10 @@ final class CameraBackend {
 
         String unique = CameraBridge.getDeviceId(index);
         int orientation = CameraBridge.getSensorOrientation(index);
-        String key = index + "|" + (unique != null ? unique : "") + "|" + orientation;
+        // A picture standing in for the camera has its own sizes and no focus or flash: "back to camera"
+        // must find the webcam's again.
+        String key = index + "|" + (unique != null ? unique : "") + "|" + orientation
+                + (CameraBridge.describesPicture() ? "|picture" : "");
         synchronized (sCharCache) {
             CameraCharacteristics cached = sCharCache.get(key);
             if (cached != null) return cached;
