@@ -479,6 +479,15 @@ WINAPK_GUEST_ABI int g_creat(const char* path, unsigned mode) { return g_open(pa
 // Pipes, eventfds, epoll and sockets are objects (fd.cpp); each descriptor
 // call checks for one first.
 void flock_forget(int fd);  // below, with flock
+
+// ---- fdsan (<android/fdsan.h>, API 29+): the error level -----------------------
+// Provision Home's liba4xsignal looks android_fdsan_set_error_level up with
+// dlsym(dlopen("libc.so"), ...) on API 30+ and calls it without a null check (#360). The shim
+// keeps no descriptor owner tags, so the level is only remembered; get returns it.
+std::atomic<int> g_fdsan_level{0};  // ANDROID_FDSAN_ERROR_LEVEL_DISABLED
+WINAPK_GUEST_ABI int g_fdsan_get_error_level() { return g_fdsan_level.load(); }
+WINAPK_GUEST_ABI int g_fdsan_set_error_level(int level) { return g_fdsan_level.exchange(level); }
+
 WINAPK_GUEST_ABI int g_close(int fd) {
     if (fd_close(fd)) return 0;
     if (fd_is_host_std(fd)) return 0;  // the runtime's log stays open
@@ -2750,6 +2759,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__openat_2", g_openat_2),
     WINAPK_SHIM("creat", g_creat),
     WINAPK_SHIM("close", g_close),
+    WINAPK_SHIM("android_fdsan_get_error_level", g_fdsan_get_error_level),
+    WINAPK_SHIM("android_fdsan_set_error_level", g_fdsan_set_error_level),
     WINAPK_SHIM("read", g_read),
     WINAPK_SHIM("__read_chk", g_read_chk),
     WINAPK_SHIM("__pread_chk", g_pread_chk),
