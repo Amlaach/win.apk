@@ -290,7 +290,7 @@ private:
 // ---- the descriptor object ------------------------------------------------------------
 // The netlink route socket and SIOCGIFFLAGS (below, after the interface list).
 class NetlinkRoute;
-std::shared_ptr<NetlinkRoute> netlink_of(int fd);
+NetlinkRoute* netlink_of(FdObject* o);
 int netlink_socket(int type, int protocol);
 int64_t netlink_send(NetlinkRoute& s, const void* buf, size_t n);
 int64_t netlink_recv(NetlinkRoute& s, void* buf, size_t n, int flags);
@@ -945,14 +945,20 @@ WINAPK_GUEST_ABI int g_shutdown(int fd, int how) {
 }
 
 WINAPK_GUEST_ABI int64_t g_send(int fd, const void* buf, size_t n, int flags) {
-    if (auto nl = netlink_of(fd)) return netlink_send(*nl, buf, n);
-    auto s = socket_of(fd);
-    return s ? s->send_flags(buf, n, flags) : -1;
+    // One lookup: the netlink socket is checked only when the descriptor is not a Socket, so a
+    // socket's send costs what it did before.
+    const auto o = fd_object(fd);
+    if (auto* s = dynamic_cast<Socket*>(o.get())) return s->send_flags(buf, n, flags);
+    if (auto* nl = netlink_of(o.get())) return netlink_send(*nl, buf, n);
+    *guest_errno() = o || fd < 0 ? 88 : kEBADF;  // ENOTSOCK
+    return -1;
 }
 WINAPK_GUEST_ABI int64_t g_recv(int fd, void* buf, size_t n, int flags) {
-    if (auto nl = netlink_of(fd)) return netlink_recv(*nl, buf, n, flags);
-    auto s = socket_of(fd);
-    return s ? s->recv_flags(buf, n, flags) : -1;
+    const auto o = fd_object(fd);
+    if (auto* s = dynamic_cast<Socket*>(o.get())) return s->recv_flags(buf, n, flags);
+    if (auto* nl = netlink_of(o.get())) return netlink_recv(*nl, buf, n, flags);
+    *guest_errno() = o || fd < 0 ? 88 : kEBADF;  // ENOTSOCK
+    return -1;
 }
 WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
     auto s = socket_of(fd);
@@ -1932,7 +1938,7 @@ private:
     std::atomic<bool> said_{false};
 };
 
-std::shared_ptr<NetlinkRoute> netlink_of(int fd) { return std::dynamic_pointer_cast<NetlinkRoute>(fd_object(fd)); }
+NetlinkRoute* netlink_of(FdObject* o) { return dynamic_cast<NetlinkRoute*>(o); }
 
 int netlink_socket(int type, int protocol) {
     if (protocol != kNetlinkRoute) {
