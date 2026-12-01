@@ -60,6 +60,7 @@
 //   Win.apk.exe runtime-permission | special-access | app-details ... --source android --json
 //   Win.apk.exe app-not-responding --source android --json
 //   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
+//   Win.apk.exe camera-source [--webcam 0|1] --source android --json
 //   Win.apk.exe wifi-guard ...        the watchdog that gives the PC its Wi-Fi back (host/wifi_guard.h)
 //   Win.apk.exe remove-shortcuts     the uninstaller's: the apps' shortcuts (remove_shortcuts_main)
 //
@@ -712,6 +713,15 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Getting Win.apk ready. This happens once.", L"מכין את Win.apk. זה קורה פעם אחת."},
         {L"Windows' location settings apply too.", L"גם הגדרות המיקום של Windows חלות."},
         {L"Windows' camera settings apply too.", L"גם הגדרות המצלמה של Windows חלות."},
+        {L"Scan with this PC's camera or from a picture?", L"לסרוק עם מצלמת המחשב או מתמונה?"},
+        {L"This PC has no camera. Scan from a picture?", L"למחשב הזה אין מצלמה. לסרוק מתמונה?"},
+        {L"For a cheque, a sharp photo taken with your phone works best. The app gets the picture as if from its camera.",
+         L"לצ'ק עדיף צילום חד מהטלפון. האפליקציה תקבל את התמונה כמו מהמצלמה."},
+        {L"PC camera", L"מצלמת המחשב"},
+        {L"Picture file…", L"תמונה מקובץ…"},
+        {L"Continue without", L"המשך בלי"},
+        {L"Choose a picture", L"בחירת תמונה"},
+        {L"Pictures", L"תמונות"},
         {L"Windows' microphone settings apply too.", L"גם הגדרות המיקרופון של Windows חלות."},
         {L"They show as Windows notifications.", L"הן יוצגו כהתראות של Windows."},
         {L"This PC has none of these for the app to find.", L"אין במחשב הזה דבר כזה שהאפליקציה תוכל למצוא."},
@@ -4357,16 +4367,23 @@ RECT work_area_with_cursor() {
     return mi.rcWork;
 }
 
+// The app's window among process `near_window`'s top-level windows: its WinApkAppWindow. Not the first visible
+// one: Windows gives a process with a text field small windows of its own (the input indicator's
+// UAC_InputIndicatorOverlayWnd, 50x50 by the taskbar), and a prompt centred on one opened off the screen's edge.
 BOOL CALLBACK find_app_window(HWND w, LPARAM lp) {
     auto* p = reinterpret_cast<Prompt*>(lp);
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
-    if (pid == static_cast<DWORD>(reinterpret_cast<uintptr_t>(p->near_window)) && IsWindowVisible(w) &&
-        !GetWindow(w, GW_OWNER)) {
-        p->near_window = w;
-        return FALSE;
-    }
-    return TRUE;
+    if (pid != static_cast<DWORD>(reinterpret_cast<uintptr_t>(p->near_window)) || !IsWindowVisible(w) ||
+        GetWindow(w, GW_OWNER) || (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+        return TRUE;
+    wchar_t cls[64] = {};
+    GetClassNameW(w, cls, 64);
+    RECT r{};
+    GetWindowRect(w, &r);
+    if (wcscmp(cls, L"WinApkAppWindow") != 0 && (r.right - r.left < 200 || r.bottom - r.top < 200)) return TRUE;
+    p->near_window = w;
+    return FALSE;
 }
 
 // An app's question: over the window of process `pid`, not owned by it (that would tie two processes'
@@ -12105,6 +12122,7 @@ int helper_main(int argc, wchar_t** argv) {
 //   Win.apk.exe special-access --op <op> --source android --json
 //   Win.apk.exe app-details --source android --level <api> [--group <NAME>=<p>,<p>...] [--op <op>...] --json
 //   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
+//   Win.apk.exe camera-source [--webcam 0|1] --source android --json
 //
 // The app asking is the parent process (winapk-runtime.exe, whose --apk names
 // the library file), never an argument. The answer is the user's, in a task
@@ -13558,6 +13576,87 @@ int wifi_connect(const std::string& ssid_hex) {
     return connect ? 0 : 3;
 }
 
+// ---- camera-source ---------------------------------------------------------------
+//
+// An app's cheque scanner starts the camera (CameraBridge.Pictures, for the scanners it knows): which camera to
+// give it, this PC's or a picture file, which the runtime then serves as that camera. Nothing is granted, so an
+// app the library does not know (a test's runtime) is asked too, only without its name and icon. Answers one
+// JSON line: {"status":"camera"}, or {"status":"picture","path":...}. Esc and the caption's close are the camera.
+
+constexpr int kAnswerCamera = 110, kAnswerPicture = 111;
+
+DWORD parent_pid() {
+    const DWORD self = GetCurrentProcessId();
+    DWORD parent = 0;
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
+            if (pe.th32ProcessID == self) parent = pe.th32ParentProcessID;
+        CloseHandle(snap);
+    }
+    return parent;
+}
+
+// A picture file, over `owner`; empty for a cancel.
+fs::path pick_picture(HWND owner) {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return {};
+    const COMDLG_FILTERSPEC filter[] = {
+        {tr(L"Pictures"), L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.webp"}};
+    dialog->SetFileTypes(1, filter);
+    dialog->SetTitle(tr(L"Choose a picture"));
+    DWORD opts = 0;
+    dialog->GetOptions(&opts);
+    dialog->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+    fs::path out;
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(&item))) {
+        wchar_t* path = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            out = path;
+            CoTaskMemFree(path);
+        }
+        item->Release();
+    }
+    dialog->Release();
+    return out;
+}
+
+int camera_source(bool webcam) {
+    Caller c;
+    std::string why;
+    const bool known = resolve(&c, &why);
+    const DWORD pid = known ? c.pid : parent_pid();
+    for (;;) {
+        Prompt p;
+        if (known) {
+            p.app = quoted(c.id);
+            p.icon = rounded_icon(app_dir(c.name) / L"icon.png", ipx(40));
+        } else {
+            p.caption = L"Win.apk";
+        }
+        p.question = tr(webcam ? L"Scan with this PC's camera or from a picture?"
+                               : L"This PC has no camera. Scan from a picture?");
+        p.note = tr(L"For a cheque, a sharp photo taken with your phone works best. The app gets the picture as if "
+                    L"from its camera.");
+        if (webcam) p.buttons = {{kAnswerCamera, tr(L"PC camera")}, {kAnswerPicture, tr(L"Picture file…")}};
+        else p.buttons = {{kAnswerPicture, tr(L"Picture file…")}, {kAnswerCamera, tr(L"Continue without")}};
+        p.default_id = p.buttons.front().first;
+        const int pressed = run_prompt(p, pid);
+        if (pressed != kAnswerPicture) {
+            emit({{"status", "camera"}});
+            return 0;
+        }
+        const fs::path picture = pick_picture(p.near_window);
+        if (!picture.empty()) {
+            emit({{"status", "picture"}, {"path", wide_to_utf8(picture.wstring())}});
+            return 0;
+        }
+        // The file dialog was cancelled: the question again.
+    }
+}
+
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
@@ -13604,6 +13703,7 @@ int permission_main(int argc, wchar_t** argv) {
     std::vector<std::string> perms, members, partial, groups, ops;
     int level = 0;
     bool automatic = false;
+    bool webcam = true;
     for (int i = 2; i < argc; ++i) {
         const std::wstring a = argv[i];
         const bool has = i + 1 < argc;
@@ -13617,6 +13717,7 @@ int permission_main(int argc, wchar_t** argv) {
         else if (a == L"--op" && has) ops.push_back(next());
         else if (a == L"--level" && has) level = std::atoi(next().c_str());
         else if (a == L"--ssid-hex" && has) ssid = next();
+        else if (a == L"--webcam" && has) webcam = next() != "0";
         else if (a == L"--auto") automatic = true;
         else if (a == L"--json") {}
         else return appops::usage("unknown argument " + wide_to_utf8(a));
@@ -13629,6 +13730,7 @@ int permission_main(int argc, wchar_t** argv) {
         return appops::runtime_permission(level, prompt, automatic, perms, members, partial);
     if (verb == L"app-not-responding") return appops::not_responding();
     if (verb == L"wifi-connect") return appops::wifi_connect(ssid);
+    if (verb == L"camera-source") return appops::camera_source(webcam);
     if (verb == L"special-access") {
         if (ops.size() != 1) return appops::usage("--op takes one op");
         return appops::special_access(ops[0]);
@@ -13921,7 +14023,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"special-access") == 0 ||
                                           wcscmp(argv[1], L"app-details") == 0 ||
                                           wcscmp(argv[1], L"app-not-responding") == 0 ||
-                                          wcscmp(argv[1], L"wifi-connect") == 0);
+                                          wcscmp(argv[1], L"wifi-connect") == 0 ||
+                                          wcscmp(argv[1], L"camera-source") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
         // Only a link Settings' "Open a link" would hand over too (handable_link); anything else opens the app alone.

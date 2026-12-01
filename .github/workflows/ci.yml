@@ -846,6 +846,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/camera-orientation-test windows/test/java/CameraOrientationTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
             -cp "$cp;$(cygpath -w build/camera-orientation-test)" CameraOrientationTest
+      - name: Run the camera picture test
+        run: |
+          # A picture file as the camera (asked when a camera starts, not at an
+          # open; the stand-in session at the size the app set; a picture's sizes
+          # while the answer holds; NV12 and RGBA of it fitted), and the camera's
+          # orientation following the rotation the Display reports; on a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/camera-picture-test windows/test/java/CameraPictureTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
+            -cp "$cp;$(cygpath -w build/camera-picture-test)" CameraPictureTest | tee camera-picture-test.log
+          grep -q "ALL PASSED" camera-picture-test.log
       - name: Run the host network test
         run: |
           # What ConnectivityManager makes of the host's default-route adapter
