@@ -3989,6 +3989,11 @@ every such change is listed here:
   deleted. The Mac's engine does not call it; upstream's `macapkMaterializeAssetPage` is as upstream had it.
 - `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`
   (`WINAPK_LOCALES`) first, when the host passes it; otherwise as before.
+- `runtime/java/android/telephony/TelephonyManager.java`: `getSimCountryIso()` and `getNetworkCountryIso()`
+  are Windows' "Country or region" (`-Dwinapk.country`, the host's `windows_country`:
+  `GetUserDefaultGeoName`), not the default locale's region, which the JDK takes from the display
+  language: Windows in English (United States) told apps a user in Israel was in the US. The locale's
+  region stays the fallback, then "us". Test: `windows/test/java/android/telephony/HostCountryTest.java` (CI).
 - `runtime/java/android/os/Handler.java`: the callback field is AOSP's `mCallback` (upstream named it
   `callback`). Apps and SDKs replace `ActivityThread.mH`'s by reflection to see each message first; AliExpress
   starts its SDKs from it on API 35 and up, and its first activity crashed with `TshellInitializedError` when

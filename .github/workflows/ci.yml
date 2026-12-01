@@ -978,6 +978,16 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/netsec-test)" \
             com.macapk.loader.NetworkSecurityConfigResTest "$(cygpath -w "$RUNNER_TEMP/netsec")" | tee netsec-test.log
           grep -q "ALL PASSED" netsec-test.log
+      - name: Run the host country test
+        run: |
+          # TelephonyManager's country is Windows' "Country or region" (-Dwinapk.country), not the
+          # display language's region: Windows in English (United States) told apps Israel was the US.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/host-country-test windows/test/java/android/telephony/HostCountryTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/host-country-test)" android.telephony.HostCountryTest \
+            | tee host-country-test.log
+          grep -q "ALL PASSED" host-country-test.log
       - name: Run the text services' edits test
         run: |
           # The text services' edits (compositions, commits, reconversion, their look) as
