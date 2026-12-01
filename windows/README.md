@@ -241,7 +241,8 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 |---|---|---|
 | `WINAPK_PHONE_SIZE=WxH` | Plumbing | The phone's size in dp, from Settings > Screen size and the app's orientation (`launcher_main.cpp` `apply_runtime_env`) |
 | `WINAPK_READY_EVENT=<handle>` | Plumbing | An inherited event handle, as a decimal number, that the runtime sets once its window has painted the app's first frame (the launcher's starting window waits for it) |
-| `WINAPK_VIEW_URL=<url>` | Plumbing | An App Link opened outside the app (Settings' "Open a link", `launcher/app_links.h`): the start delivers it as the browser's ACTION_VIEW (the root intent, `HostUrlIntake.bootTakeRoot`), or, when the app runs already, leaves it in the running copy's `apps\<name>\host-urls\`, rings it and brings it forward. Not passed on to what the app starts |
+| `WINAPK_VIEW_URL=<url>` | Plumbing | An App Link opened outside the app (Settings' "Open a link", or the browser extension; `launcher/app_links.h`): the start delivers it as the browser's ACTION_VIEW (the root intent, `HostUrlIntake.bootTakeRoot`), or, when the app runs already, leaves it in the running copy's `apps\<name>\host-urls\`, rings it and brings it forward. Not passed on to what the app starts |
+| `WINAPK_APPLINKS_DEV=1` | Test hook | Read by the launcher as it registers the browser extension's native messaging host: the host's manifest also allows the developer build of the extension (`windows/browser-extension/README.md`) |
 | `WINAPK_START_WINDOW=<hwnd>` | Plumbing | The launcher's starting window for the app, as a decimal number: the app's window opens on that window's monitor, at its top and centred on it |
 | `WINAPK_EMBED_PARENT=<hwnd>` | Plumbing | A window handle, as a decimal number, that the app's window is created as a borderless child of, filling it (the Store and Google Play inside the library window) |
 | `WINAPK_SELF_REPORTING_INSTALLERS=<pkg>[,<pkg>]` | Plumbing | Set by the runtime (unless already set) to the third-party stores' packages (`launcher/third_party_stores.h`): an app whose installer of record is one of them names it as its installer, as on a phone, whatever `WINAPK_PLAY_INSTALLER` says (`InstallerOfRecord.reported`). The launcher's install helper writes that record for a store's install |
@@ -3470,7 +3471,8 @@ every such change is listed here:
   before. Log lines: `applink-signin <n>: ...`, queries redacted.
 - `runtime/java/com/macapk/loader/AppLinks.java`, `MacApkPackageManager.java`,
   `HostUrlIntake.java`: App Links opened outside the app (GitHub #348;
-  Settings' "Open a link", `launcher/app_links.h`).
+  Settings' "Open a link" and the browser extension of
+  `windows/browser-extension/`, `launcher/app_links.h`).
   `AppLinks.declaredLinks` lists each `autoVerify` host with the path prefixes
   its filters take (AppMeta writes them to `apps\<name>\applinks.txt`);
   `AppLinks.outsideCheck` answers whether a URL should start the app: one of

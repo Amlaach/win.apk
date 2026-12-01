@@ -437,6 +437,7 @@ its own. Each setting takes effect the next time an app opens unless noted.
 | Apps | **Speed up ARM apps** (on) | Translates ARM code to your PC's code in the background, at low priority, so apps run faster. Off: no translation is started, one under way stops before its next part (and goes on where it was once this is on again), and translations already made are still used. See [ARM apps](arm-apps.md) |
 | Apps | **Desktop shortcut for new apps** | Every app gets a Start menu shortcut; this adds one on the desktop too |
 | Apps | **Open .apk, .apkm, .xapk and .apks files with Win.apk** | Makes Win.apk the default program for the four formats |
+| Links | **Open app links in the app** (off; the installer's box, unticked, turns it on) | A link that belongs to an app you installed opens in that app instead of the browser, with no pasting. Needs Win.apk's extension in Chrome or Edge; turning it on opens the extension's page, and **Get the extension** opens it again. See [Links to apps](#links-to-apps) |
 | Stores | **OgenPlay (another party's store)** (off) | Shows OgenPlay (ogenplay.com, `com.ogenplay.app`) in the pane under Google Play, opened inside the library window as Google Play is, and lets it install apps. Anyone can publish apps in such a store and Win.apk does not check them, so turning it on first asks, with a warning; an app you install runs on the PC with your access to your files. Installer's page: the same switch (off unless ticked). With no OgenPlay installed, its item says where to get it (**Open its site**); only the copy its developer signed is shown as the store. Opened from the pane, its "Install unknown apps" is turned on (once, as for Win.apk's own Store; a later "Don't allow" stays). Its installs go on without the "Do you want to install this app?" question, with the install window's progress, except for an app asking for a guarded permission (all files, display over other apps, install apps, accessibility, SMS, call log...) or a second install within a minute, which ask. The apps it installs name OgenPlay as their installer, even while **Report Google Play as the installer** is on. Off: its item goes and it installs as any other app ("Install unknown apps"); the apps it installed stay. For every installer: an update signed by another key than the installed app, or an older version, is refused, as on a phone |
 | Links | **Open a link…** | A link that opened in the browser instead of its app (a sign-in link from an e-mail): paste it (the field starts with a copied link) and it opens in the app it belongs to; otherwise the InfoBar says no app opens it. See [Links to apps](#links-to-apps) |
 | Google account | **Sign in**, **Add another account**, **Sign out**; **Use Google services (experimental)** (off), and with it on **Update apps in the background** (on: every few hours while Win.apk is open, even with only an app or the install window showing, and the PC is on mains power with a network, Google services start for a few minutes so that the Play Store can update apps; closing Win.apk stops them, and nothing runs once it is closed: there is no scheduled task or service), and **Google services setup** | See [Google account and Google services](google-services.md) |
@@ -584,6 +585,28 @@ the app's screens takes that address, and the site's
 `/.well-known/assetlinks.json` names the app and its signing certificate (the
 answer is kept a week). Otherwise Win.apk says that no app you installed opens
 the link.
+
+### With Win.apk's browser extension
+
+With **Settings > Links > Open app links in the app** on and Win.apk's
+extension added to Chrome or Edge (from the Chrome Web Store; Edge installs it
+from there too, after "Allow extensions from other stores"), there is nothing
+to paste: click the link where you read your mail (Outlook, Gmail in the
+browser...), the browser shows "Opening in the app…" for a moment, and the app
+opens with the link. The tab closes by itself, or goes back to the page you
+were on.
+
+- Only links of the sites and pages your installed apps declare go to Win.apk,
+  after the same checks. The browser holds them before it loads them, so a
+  one-time link is still unused when the app gets it. Any other link loads in
+  the browser as usual.
+- The extension asks Win.apk for the list when the browser starts, and when a
+  tab opens straight to a web address (a clicked link) and its list is two
+  minutes old; nothing runs on a timer, and nothing at all while the browser
+  is closed. The first link of an app installed since then still reaches the
+  app, after the browser has opened its site once.
+- Nothing of Win.apk keeps running for the extension: the browser starts
+  Win.apk for a moment when it asks, and Win.apk ends at once.
 
 ## Permissions
 
@@ -940,7 +963,8 @@ nothing is started in the apps: no agent, no pipe.
 | Shared ARM translations | `%LOCALAPPDATA%\Win.apk\aot-cache` |
 | The runtime's caches (fonts, resources) | `%LOCALAPPDATA%\Win.apk\cache` |
 | The Java classes every app shares, ready to map (class-data sharing) | `%LOCALAPPDATA%\Win.apk\cds` (`framework-aosp-<key>.jsa`; a `framework-java2d-<key>.jsa` from an older Win.apk is no longer used; delete the folder to have them made again) |
-| Settings | `HKEY_CURRENT_USER\Software\Win.apk` (`Theme`, `Language`, `PhoneSize`, `Landscape`, `DesktopShortcut`, `UserFolders`, `AotBackground`, `AutoUpdate`, `LastUpdateCheck`, `GoogleServices`, `DebugMode`, and the library window's size) |
+| Settings | `HKEY_CURRENT_USER\Software\Win.apk` (`Theme`, `Language`, `PhoneSize`, `Landscape`, `DesktopShortcut`, `UserFolders`, `AotBackground`, `AutoUpdate`, `LastUpdateCheck`, `GoogleServices`, `DebugMode`, `BrowserAppLinks`, and the library window's size) |
+| The browser extension's host (with **Open app links in the app** on) | `%LOCALAPPDATA%\Win.apk\browser\com.winapk.applinks.json`, named by `HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\com.winapk.applinks` and `...\Microsoft\Edge\NativeMessagingHosts\com.winapk.applinks` |
 | With Google services on: app uids, the account service, the installer of record, the broker's readiness | `%LOCALAPPDATA%\Win.apk` (`app_uids.properties`, `system_ce\`, `installer-of-record.properties`, `run\`) |
 | Start menu shortcuts | `Start > Win.apk Apps` |
 
@@ -955,7 +979,7 @@ before this keep their folders.
 Win.apk.exe                          :: the library
 Win.apk.exe app.apk [more files]     :: the install window only, for these files
 Win.apk.exe --run <library apk>      :: open an installed app, with its launch window (what its shortcuts do)
-Win.apk.exe --run <library apk> --view <url>   :: open it with a link (ACTION_VIEW), as Settings' "Open a link" does
+Win.apk.exe --run <library apk> --view <url>   :: open it with a link (ACTION_VIEW), as "Open a link" and the extension do
 ```
 
 One Win.apk serves everything: a second start hands its files, or its wish

@@ -75,9 +75,14 @@ english.StoresGroup=Other parties' stores (anyone can publish apps in them, and 
 hebrew.StoresGroup=חנויות של צד שלישי (כל אחד יכול להעלות אליהן אפליקציות, ו-Win.apk לא בודק אותן):
 english.StoreOgenPlay=OgenPlay (ogenplay.com)
 hebrew.StoreOgenPlay=עוגן פליי (ogenplay.com)
+english.AppLinks=Open app links in the app (sign-in links from e-mail, for example), with Win.apk's extension for Chrome or Edge
+hebrew.AppLinks=פתיחת קישורים של אפליקציות באפליקציה (למשל קישורי התחברות מהמייל), עם התוסף של Win.apk ל-Chrome או ל-Edge
 
 [Tasks]
 Name: desktopicon; Description: "{cm:DesktopIcon}"
+; App Links from the browser (launcher/app_links.h): the switch of Settings > Links, and the extension's store page
+; opened once at the launcher's next start (BrowserAppLinksOffer). Off unless ticked; not ticked leaves the switch as it is.
+Name: applinks; Description: "{cm:AppLinks}"; Flags: unchecked
 ; Third-party stores (launcher/third_party_stores.h): off unless ticked, the same switch as Settings > Stores. Not
 ; ticked leaves the switch as it is, so an update never turns off a store the user turned on.
 Name: storeogenplay; Description: "{cm:StoreOgenPlay}"; GroupDescription: "{cm:StoresGroup}"; Flags: unchecked dontinheritcheck
@@ -115,6 +120,12 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{{B5A3C1E2-7D4F-4C8B-9E61-2F0A8D3C5B
 ; The apps' shortcuts go with the uninstall (remove-shortcuts below) while the library stays: a reinstall's launcher
 ; then writes them all again (refresh_app_shortcuts), which it does once per ShortcutVersion.
 Root: HKCU; Subkey: "Software\Win.apk"; ValueType: none; ValueName: "ShortcutVersion"; Flags: uninsdeletevalue
+; The App Links box of the Tasks page: the switch (the launcher's browser_links_on) and the one-time offer.
+Root: HKCU; Subkey: "Software\Win.apk"; ValueType: dword; ValueName: "BrowserAppLinks"; ValueData: 1; Tasks: applinks
+Root: HKCU; Subkey: "Software\Win.apk"; ValueType: dword; ValueName: "BrowserAppLinksOffer"; ValueData: 1; Tasks: applinks
+; The browsers' entries for the extension's host (the launcher writes them while the switch is on) go with Win.apk.
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.winapk.applinks"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.winapk.applinks"; Flags: dontcreatekey uninsdeletekey
 ; A store ticked on the Tasks page: its switch in Settings > Stores (the launcher's extra_store_setting).
 Root: HKCU; Subkey: "Software\Win.apk"; ValueType: dword; ValueName: "StoreOgenPlay"; ValueData: 1; Tasks: storeogenplay
 
