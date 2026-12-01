@@ -3989,6 +3989,11 @@ every such change is listed here:
   deleted. The Mac's engine does not call it; upstream's `macapkMaterializeAssetPage` is as upstream had it.
 - `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`
   (`WINAPK_LOCALES`) first, when the host passes it; otherwise as before.
+- `runtime/java/android/telephony/TelephonyManager.java`: `getSimCountryIso()` and `getNetworkCountryIso()`
+  are Windows' "Country or region" (`-Dwinapk.country`, the host's `windows_country`:
+  `GetUserDefaultGeoName`), not the default locale's region, which the JDK takes from the display
+  language: Windows in English (United States) told apps a user in Israel was in the US. The locale's
+  region stays the fallback, then "us". Test: `windows/test/java/android/telephony/HostCountryTest.java` (CI).
 - `runtime/java/android/os/Handler.java`: the callback field is AOSP's `mCallback` (upstream named it
   `callback`). Apps and SDKs replace `ActivityThread.mH`'s by reflection to see each message first; AliExpress
   starts its SDKs from it on API 35 and up, and its first activity crashed with `TshellInitializedError` when
@@ -4028,6 +4033,14 @@ every such change is listed here:
   access check threw `IllegalAccessError` in a constructor ART runs. Found in
   the pass `InitRepointPlan` already makes over every method; Fossify
   Gallery has 2 such classes of 7237. Not Windows-specific.
+- `runtime/java/com/macapk/dex/ClassHierarchyOracle.java` (`constructorOwner`), `DexType.java`,
+  `Translator.java` (`emitInvoke`): a constructor call
+  naming a LIBRARY class that does not declare that constructor names the nearest library ancestor that
+  does, read from the framework's class files (`--classpath`), since ART resolves a constructor up the
+  superclass chain and runs the ancestor's where the JVM throws NoSuchMethodError. Code built against a
+  vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) calls MIUI's `MenuBuilder()`, which AOSP's
+  `MenuBuilder` does not have, and the welcome screen died with NoSuchMethodError. Test:
+  `windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java` (CI). Not Windows-specific.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeProcStatus`): the fixed
   part of `/proc/<pid>/status` (Name, Umask, State, the ids, Uid, Gid) beside
   `cmdline`; `windows/src/bionic/paths.cpp` adds VmSize, VmHWM, VmRSS and

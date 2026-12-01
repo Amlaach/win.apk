@@ -502,6 +502,16 @@ An app's window follows Windows' reading layout for right-to-left users: its
 title bar is mirrored, while the app draws its own layout as it would on a
 phone.
 
+## Language and country
+
+Apps see your Windows display language as the phone's language. The country
+an app is told you are in (the one a phone takes from its SIM card and mobile
+network) is Windows' **Settings > Time & language > Region > Country or
+region**, not the language's: Windows shown in English (United States) with
+Country or region set to Israel tells apps Israel, as a phone in English would.
+An app that pre-selects your country or allows sign-in only from some countries
+goes by it; change it there and open the app again.
+
 ## Screen readers
 
 Narrator, NVDA, JAWS and any other UI Automation tool can read an app's
