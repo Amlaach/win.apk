@@ -36,8 +36,8 @@
 // behind a splash that stays until the runtime says its window is up
 // (WINAPK_READY_EVENT); if the app ends first the splash says so, with the
 // log. The app window size and orientation picked in the settings reach the
-// runtime as WINAPK_PHONE_SIZE. Apps open in landscape, the shape of a PC
-// screen, unless the settings say portrait; an app's details page turns one
+// runtime as WINAPK_PHONE_SIZE. Apps open in portrait, the shape of a phone,
+// unless the settings say landscape; an app's details page turns one
 // app the other way (library\<name>.orientation), and an app whose manifest
 // fixes its launched activity's orientation always gets that one.
 //
@@ -998,14 +998,14 @@ const PhonePreset kPhonePresets[] = {
     {L"800 × 1280  (10\" tablet)", 800, 1280},
 };
 
-// The orientation apps open in. The settings' default is landscape, the
-// shape of a PC screen: `Landscape` absent means landscape (earlier versions
-// opened portrait, so an explicit 0 from them still means portrait). An app can be
+// The orientation apps open in. The settings' default is portrait, the shape
+// of a phone, which is what an app is laid out for: `Landscape` absent means
+// portrait (a 1 the settings wrote still means landscape). An app can be
 // turned the other way on its own, and an app whose manifest fixes the
 // orientation of its launched activity gets that whatever was picked.
 enum Orientation { kOrientUnset = -1, kPortrait = 0, kLandscape = 1 };
 
-bool landscape_default() { return setting(L"Landscape", 1) != 0; }
+bool landscape_default() { return setting(L"Landscape", 0) != 0; }
 
 std::vector<std::string> package_of(const std::wstring& name);
 

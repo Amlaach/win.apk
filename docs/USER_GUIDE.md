@@ -431,7 +431,7 @@ its own. Each setting takes effect the next time an app opens unless noted.
 | Appearance | **Theme** | Follow Windows (the default), Light or Dark. Applies at once |
 | Appearance | **Language** | Follow Windows (the default), Hebrew (עברית) or English. Applies at once; see [Hebrew and right-to-left](#hebrew-and-right-to-left) |
 | Apps | **App window size** | The size apps open at, in dp (density-independent pixels, as on a phone). **Auto** is 360 × 800 dp. Presets range from 320 × 480 to a 10-inch tablet. An app whose window you resized opens at its saved size |
-| Apps | **Default orientation** | Portrait or landscape, for every app that has no choice of its own. The default is landscape, the shape of a PC screen. Apps that require an orientation always open in it; an app's details page changes it for that app |
+| Apps | **Default orientation** | Portrait or landscape, for every app that has no choice of its own. The default is portrait, the shape of a phone, which is what apps are laid out for. Apps that require an orientation always open in it; an app's details page changes it for that app |
 | Apps | **Use my Windows folders** | On: apps' shared storage (Downloads, Pictures, Documents, Music, Movies) is your own Windows folders. Off: each is an empty folder of Win.apk's own, and your files stay where they are. See [Shared storage](#shared-storage) |
 | Apps | **Report Google Play as the installer** (on) | Apps you install are told Google Play installed them, as `adb install -i com.android.vending` does on a phone; some apps (banks such as bit and Bank Hapoalim) otherwise stop at "reinstall the app from the store". This holds for every app, whichever store installed it (Win.apk's Store, F-Droid, Aurora): some apps protected by Google Play close when another store installed them. Off: an app another store installed names that store, and the rest name no installer, as a sideloaded app. Takes effect the next time an app opens |
 | Apps | **Speed up ARM apps** (on) | Translates ARM code to your PC's code in the background, at low priority, so apps run faster. Off: no translation is started, one under way stops before its next part (and goes on where it was once this is on again), and translations already made are still used. See [ARM apps](arm-apps.md) |
@@ -457,7 +457,7 @@ An app opens in the orientation decided by these rules, first match wins:
 1. The orientation the app's manifest fixes for its first activity (a
    portrait-only game always opens portrait).
 2. The app's own choice on its details page (**Window > Orientation**).
-3. The **Default orientation** setting (landscape by default).
+3. The **Default orientation** setting (portrait by default).
 
 The **App window size** setting gives the phone's dimensions in dp; the
 orientation decides which is the width. The app's window opens at that size,

@@ -78,8 +78,8 @@ window with the app's icon shows until the app's window is up.
 | Resize, maximize or snap the window | A bigger or smaller screen; the app lays itself out again |
 | Close the window | The app quits |
 
-Apps open in landscape, the shape of a PC screen, unless the app requires
-portrait. Right-click an app in the library and choose **App details** to turn
+Apps open in portrait, the shape of a phone, unless the app requires
+landscape. Right-click an app in the library and choose **App details** to turn
 it the other way, see its permissions, its log and its files.
 
 When an app asks for a permission (the camera, your location, files), Win.apk
