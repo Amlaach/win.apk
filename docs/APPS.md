@@ -207,6 +207,7 @@ automated run; nobody has used it), *Does not start*, *Does not install*.
 | Privacy Friendly Sudoku | 101 (`org.secuso.privacyfriendlysudoku`) | F-Droid | Boots | Boots headless on every CI run: code conversion, `Application.onCreate`, the first activity and 30 frames | every CI run | |
 | Klooni | 860 (`dev.lonami.klooni`) | F-Droid | Works | libGDX: OpenGL ES from Java; draws and takes input | `windows/PORTING.md`, section 8 | |
 | Tensy | 2 (`se.voxelmanip.tensy`) | F-Droid | Works | SDL 3: OpenGL ES from native code through a SurfaceView; draws and takes input | `windows/PORTING.md`, section 8 | |
+| itsme | 4.29.1 (`be.bmid.itsme`) | Google Play | Does not start | Belgian government eID. A DexGuard-style native protector scans the call stack for an ART-only frame layout (Win.apk's Java engine is HotSpot, not ART), and above that the app requires hardware-backed Play Integrity / key attestation, which no emulator or translation layer can produce without forging Google's hardware signature. Not supportable | 2026-12-01 | [#359](https://github.com/israel2176/win.apk/issues/359) |
 
 ### Adding a row
 
