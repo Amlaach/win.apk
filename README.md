@@ -158,20 +158,7 @@ The most useful help right now is trying apps: report what fails with
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rules (behave like Android, no
 app-specific code). Reports in Hebrew are welcome.
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/),
-certificate by [SignPath Foundation](https://signpath.org/). (Applied for;
-releases are signed from the first release after the application is
-approved, and the ones before it are unsigned.)
-
-Only what GitHub Actions builds from this repository is signed, and every
-release is approved by hand before it is signed.
-
-- Committers and reviewers: [israel2176](https://github.com/israel2176)
-- Approvers: [israel2176](https://github.com/israel2176)
-
-### Privacy
+## Privacy
 
 Win.apk itself collects no personal data and sends none. It contacts other
 systems only for what you use: once a day it asks GitHub whether a newer
