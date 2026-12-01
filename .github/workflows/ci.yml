@@ -935,6 +935,21 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/textinput-test windows/test/java/com/macapk/loader/WindowsTextInputTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/textinput-test)" com.macapk.loader.WindowsTextInputTest
+      - name: Run the androidx.webkit glue test
+        run: |
+          # WEB_MESSAGE_LISTENER and DOCUMENT_START_SCRIPT (OgenPlay): androidx finds the glue
+          # (org.chromium.support_lib_glue) and both features, a listener's object and a start script
+          # go into the injected scripts with their origin rules, a message reaches the listener only
+          # from an allowed origin, a reply goes to the sending document. The page side needs WebView2.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/webkit-glue-test \
+            windows/test/java/android/webkit/SupportLibGlueTest.java \
+            windows/test/java/org/chromium/support_lib_boundary/WebMessageListenerBoundaryInterface.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/webkit-glue-test)" \
+            android.webkit.SupportLibGlueTest 2>&1 | tee webkit-glue-test.log
+          grep -q "ALL PASSED" webkit-glue-test.log
       - name: Run the framework stubs test
         run: |
           # Framework methods that were stubs (windows/test/apicheck/Completeness.java
