@@ -806,6 +806,16 @@ jobs:
             windows/test/java/android/webkit/AliExpressCompatTest.java
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/aliexpress-compat-test);$cp" android.webkit.AliExpressCompatTest 2>&1 | tee aliexpress-compat-test.log
           grep -q "ALL PASSED" aliexpress-compat-test.log
+      - name: Run the WebView support library test
+        run: |
+          # androidx.webkit's glue (org.chromium.support_lib_glue), from WebView.getWebViewClassLoader():
+          # without it a feature with a framework API, ALGORITHMIC_DARKENING, threw (Hebrew Calendar).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/webview-support-lib-test \
+            windows/test/java/android/webkit/WebViewSupportLibTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/webview-support-lib-test);$cp" android.webkit.WebViewSupportLibTest 2>&1 | tee webview-support-lib-test.log
+          grep -q "ALL PASSED" webview-support-lib-test.log
       - name: Run the ProcessBuilder test (an Android program run by winapk-runtime --exec)
         run: |
           # ProcessBuilder on an app's ELF program goes through winapk-runtime.exe --exec
