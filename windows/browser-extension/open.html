@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Win.apk</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --fg: #1d2025; --muted: #5d6470; --accent: #1a73e8; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1e1f22; --fg: #e8eaed; --muted: #a6acb5; --accent: #8ab4f8; } }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { text-align: center; padding: 24px; max-width: 420px; }
+  img { width: 64px; height: 64px; }
+  h1 { font-size: 19px; font-weight: 600; margin: 16px 0 4px; }
+  p { margin: 0; color: var(--muted); }
+  .spin { width: 22px; height: 22px; margin: 18px auto 0; border: 3px solid transparent; border-top-color: var(--accent);
+          border-radius: 50%; animation: s 0.9s linear infinite; }
+  .done .spin { display: none; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <img src="img/icon128.png" alt="">
+  <h1 id="title"></h1>
+  <p id="note"></p>
+  <div class="spin"></div>
+</main>
+<script src="open.js"></script>
+</body>
+</html>

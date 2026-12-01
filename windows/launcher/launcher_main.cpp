@@ -255,6 +255,15 @@ const wchar_t* tr(const wchar_t* en) {
          L"ממיר ברקע קוד ARM לקוד של המחשב, כדי שהאפליקציות ירוצו מהר יותר. פועל בעדיפות נמוכה."},
         {L"Report Google Play as the installer", L"דיווח על Google Play כמקור ההתקנה"},
         {L"Links", L"קישורים"},
+        {L"Open app links in the app", L"פתיחת קישורים של אפליקציות באפליקציה"},
+        {L"A link that belongs to an app you installed, such as a sign-in link in an e-mail, opens in the app instead "
+         L"of the browser, as on a phone. Needs Win.apk's extension in Chrome or Edge.",
+         L"קישור ששייך לאפליקציה שהתקנת, כמו קישור התחברות במייל, ייפתח באפליקציה במקום בדפדפן, כמו בטלפון. "
+         L"צריך את התוסף של Win.apk ב-Chrome או ב-Edge."},
+        {L"Win.apk's browser extension", L"התוסף של Win.apk לדפדפן"},
+        {L"Add it to your browser once. It sends Win.apk only links of your apps' sites.",
+         L"מוסיפים אותו לדפדפן פעם אחת. הוא שולח ל-Win.apk רק קישורים של האתרים של האפליקציות שלך."},
+        {L"Get the extension", L"להתקנת התוסף"},
         {L"Open a link in its app", L"פתיחת קישור באפליקציה שלו"},
         {L"A link that opened in the browser instead of its app: paste it here.",
          L"קישור שנפתח בדפדפן במקום באפליקציה: מדביקים אותו כאן."},
@@ -1559,6 +1568,182 @@ bool app_takes_link(const App& app, const std::wstring& url, bool* unreachable =
     CloseHandle(p);
     if (unreachable && code == 6) *unreachable = true;
     return code == 0;
+}
+
+// ---- The browser extension's native messaging host (app_links.h) ----
+
+// Settings > Links' switch (and the installer's Tasks page): off until turned on.
+bool browser_links_on() { return setting(L"BrowserAppLinks", 0) != 0; }
+
+// The links the extension holds: every app's, less those of a domain whose site said it does not vouch for
+// that app (al::refused_domains).
+std::vector<al::Link> browser_links() {
+    std::vector<al::Link> out;
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);  // 100 ns since 1601: the cache's epoch milliseconds
+    const int64_t now =
+        static_cast<int64_t>(((static_cast<uint64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ull) /
+                             10000);
+    for (const App& app : library()) {
+        const std::vector<std::string> pkg = package_of(app.name);
+        if (pkg.empty() || system_package(pkg[0])) continue;
+        const std::vector<std::string> refused =
+            al::refused_domains(read_text(outside_verdicts() / utf8_to_wide(pkg[0] + ".properties")), now);
+        for (const al::Link& l : al::parse_hosts_file(read_text(applinks_file(app.name)))) {
+            if (std::find(refused.begin(), refused.end(), al::verify_domain(l.host)) != refused.end()) continue;
+            if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
+        }
+    }
+    return out;
+}
+
+// Where the browser finds the host: its manifest, in the data folder (always writable), named in the
+// browsers' NativeMessagingHosts keys under HKCU.
+fs::path browser_host_manifest() { return data_dir() / L"browser" / L"com.winapk.applinks.json"; }
+const wchar_t* const kBrowserHostKeys[] = {
+    L"Software\\Google\\Chrome\\NativeMessagingHosts\\com.winapk.applinks",
+    L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.winapk.applinks",
+};
+
+// The browsers know the host while the switch is on, and only then. Written again at every start, so an
+// update or a moved install points them at this Win.apk.exe.
+void register_browser_host(bool on) {
+    std::error_code ec;
+    if (!on) {
+        for (const wchar_t* k : kBrowserHostKeys) RegDeleteKeyW(HKEY_CURRENT_USER, k);
+        fs::remove(browser_host_manifest(), ec);
+        return;
+    }
+    fs::create_directories(browser_host_manifest().parent_path(), ec);
+    const std::string text = al::host_manifest(wide_to_utf8(exe_path().wstring()),
+                                               al::allowed_origins(_wgetenv(L"WINAPK_APPLINKS_DEV") &&
+                                                                   wcscmp(_wgetenv(L"WINAPK_APPLINKS_DEV"), L"1") == 0));
+    {
+        std::ofstream f(browser_host_manifest(), std::ios::binary | std::ios::trunc);
+        f << text;
+    }
+    const std::wstring path = browser_host_manifest().wstring();
+    for (const wchar_t* k : kBrowserHostKeys) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, k, nullptr, REG_SZ, path.c_str(),
+                        static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t)));
+    }
+}
+
+// The extension's page in the store of the user's default browser (Edge Add-ons for Edge, else the Chrome
+// Web Store), where it is one "Add" away; the user guide's section while it is not published yet.
+void open_extension_page() {
+    wchar_t buf[128] = {};
+    DWORD size = sizeof(buf);
+    const bool edge =
+        RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+                     L"ProgId", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS &&
+        _wcsnicmp(buf, L"MSEdge", 6) == 0;
+    std::wstring url;
+    if (edge && *al::kEdgeStoreId) {
+        url = L"https://microsoftedge.microsoft.com/addons/detail/" + utf8_to_wide(al::kEdgeStoreId);
+    } else if (*al::kChromeStoreId) {
+        url = L"https://chromewebstore.google.com/detail/" + utf8_to_wide(al::kChromeStoreId);
+    } else if (*al::kEdgeStoreId) {
+        url = L"https://microsoftedge.microsoft.com/addons/detail/" + utf8_to_wide(al::kEdgeStoreId);
+    } else {
+        url = L"https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md#links-to-apps";
+    }
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// The apps installed before AppMeta wrote applinks.txt get it now (winapk-runtime --app-links <apk> hosts),
+// one at a time, at low priority, when the switch is on. One that fails is tried at the next start.
+DWORD WINAPI applinks_backfill_thread(void*) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    std::error_code ec;
+    for (const App& app : library()) {
+        if (fs::exists(applinks_file(app.name), ec) || system_app(app.name)) continue;
+        HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" hosts \"" + app_dir(app.name).wstring() +
+                                     L"\"",
+                                 logs_dir() / L"applinks-backfill.log");
+        if (p) wait_exit(p);
+    }
+    return 0;
+}
+
+// The browser's messages: a 32-bit length in the machine's order, then that much UTF-8 JSON.
+bool read_exact(HANDLE h, void* buf, DWORD n) {
+    auto* p = static_cast<char*>(buf);
+    while (n > 0) {
+        DWORD got = 0;
+        if (!ReadFile(h, p, n, &got, nullptr) || got == 0) return false;
+        p += got;
+        n -= got;
+    }
+    return true;
+}
+
+bool read_browser_message(std::string* msg) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    uint32_t len = 0;
+    if (!read_exact(in, &len, sizeof(len)) || len > al::kMaxMessage) return false;
+    msg->assign(len, '\0');
+    return len == 0 || read_exact(in, &(*msg)[0], len);
+}
+
+void write_browser_message(const std::string& json) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const uint32_t len = static_cast<uint32_t>(json.size());
+    DWORD n = 0;
+    WriteFile(out, &len, sizeof(len), &n, nullptr);
+    WriteFile(out, json.data(), len, &n, nullptr);
+}
+
+// Opens the app with the link: Win.apk.exe --run <app> --view <url>, which the library's process takes if
+// there is one (forward_to_running). A process of its own, out of the browser's job: the browser ends this
+// host once it has its answer, and must not end the app with it.
+bool open_app_with_link(const App& app, const std::wstring& url) {
+    std::wstring cmd = L"\"" + exe_path().wstring() + L"\" --run \"" + app.apk.wstring() + L"\" --view \"" + url + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_BREAKAWAY_FROM_JOB, nullptr,
+                             root().c_str(), &si, &pi);
+    if (!ok) ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, root().c_str(), &si, &pi);
+    if (!ok) return false;
+    AllowSetForegroundWindow(pi.dwProcessId);  // the browser had the foreground: the app takes it from here
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+std::string browser_reply(const std::string& msg) {
+    std::string type;
+    al::json_string_member(msg, "type", &type);
+    if (type == "hosts") {
+        const bool on = browser_links_on();
+        return al::hosts_reply(on, on ? browser_links() : std::vector<al::Link>{});
+    }
+    if (type == "open") {
+        std::string url;
+        if (!browser_links_on() || !al::json_string_member(msg, "url", &url)) return "{\"opened\":false}";
+        const std::string host = al::host_of(url);
+        // A URL the browser sends is percent-encoded: a quote or a control character in it is not one.
+        const bool plain = url.size() < 8192 && std::none_of(url.begin(), url.end(), [](char c) {
+                               return c == '"' || static_cast<unsigned char>(c) < 0x20;
+                           });
+        if (host.empty() || !plain) return "{\"opened\":false}";
+        const std::wstring wurl = utf8_to_wide(url);
+        for (const App& app : library()) {
+            if (system_app(app.name) || !al::any_covers(host, declared_links(app))) continue;
+            if (app_takes_link(app, wurl) && open_app_with_link(app, wurl))
+                return "{\"opened\":true,\"app\":" + al::json_quote(wide_to_utf8(app.label)) + "}";
+        }
+        return "{\"opened\":false}";
+    }
+    return "{\"error\":\"unknown message\"}";
+}
+
+// Win.apk.exe chrome-extension://<id>/: the browser's host, until the browser closes its end.
+int browser_host_main() {
+    std::string msg;
+    while (read_browser_message(&msg)) write_browser_message(browser_reply(msg));
+    return 0;
 }
 
 bool app_running(const std::wstring& name);
@@ -7992,10 +8177,32 @@ std::vector<Section> settings_sections() {
     }
     out.push_back({tr(L"Apps"), {size, orient, folders, aot, play, desktop, types}, L""});
 
-    // A link that opened in the browser instead of its app, pasted here (app_links.h).
-    std::vector<Row> link_rows{button_row(tr(L"Open a link in its app"),
-                                          tr(L"A link that opened in the browser instead of its app: paste it here."),
-                                          tr(L"Open a link…"), [] { open_link_dialog(); })};
+    // App Links opened in the browser go to the app they belong to (app_links.h).
+    Row links;
+    links.kind = Row::kToggle;
+    links.title = tr(L"Open app links in the app");
+    links.detail = tr(L"A link that belongs to an app you installed, such as a sign-in link in an e-mail, opens in "
+                      L"the app instead of the browser, as on a phone. Needs Win.apk's extension in Chrome or Edge.");
+    links.on = browser_links_on();
+    links.act = [](int on) {
+        set_setting(L"BrowserAppLinks", static_cast<DWORD>(on));
+        register_browser_host(on != 0);
+        if (on) {
+            if (HANDLE t = CreateThread(nullptr, 0, applinks_backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
+            open_extension_page();
+        }
+    };
+    std::vector<Row> link_rows{links};
+    if (browser_links_on()) {
+        link_rows.push_back(button_row(tr(L"Win.apk's browser extension"),
+                                       tr(L"Add it to your browser once. It sends Win.apk only links of your apps' "
+                                          L"sites."),
+                                       tr(L"Get the extension"), [] { open_extension_page(); }));
+    }
+    // Without the extension: the link pasted by hand.
+    link_rows.push_back(button_row(tr(L"Open a link in its app"),
+                                   tr(L"A link that opened in the browser instead of its app: paste it here."),
+                                   tr(L"Open a link…"), [] { open_link_dialog(); }));
     out.push_back({tr(L"Links"), std::move(link_rows), L""});
 
     g_account_section = out.size();
@@ -13974,6 +14181,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
+    // The browser extension's native messaging host (app_links.h): no window, no library process.
+    if (argc >= 2 && winapk::launcher::app_links::is_extension_origin(wide_to_utf8(argv[1]))) {
+        const int code = browser_host_main();
+        LocalFree(argv);
+        OleUninitialize();
+        return code;
+    }
+
     // The watchdog of an app on a device's Wi-Fi: nothing of the library's, no window.
     if (argc >= 2 && wcscmp(argv[1], L"wifi-guard") == 0) {
         const int code = wifi_guard_main(argc, argv);
@@ -14073,6 +14288,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         write_registry();  // apps installed before the registry existed, or by an older launcher
         if (HANDLE t = CreateThread(nullptr, 0, backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
         remove_maintenance_task();  // earlier builds' scheduled task: background updates are the launcher's now
+        // App Links from the browser (app_links.h): the browsers' host entry follows the switch; the apps
+        // installed before their host list existed get it; the installer's ticked box offers the extension once.
+        register_browser_host(browser_links_on());
+        if (browser_links_on()) {
+            if (HANDLE t = CreateThread(nullptr, 0, applinks_backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
+            if (setting(L"BrowserAppLinksOffer", 0)) {
+                set_setting(L"BrowserAppLinksOffer", 0);
+                open_extension_page();
+            }
+        }
     }
     seal_gms_tokens();  // an older install's plain Google token, sealed before an app opens
     theme_menus();

@@ -30,7 +30,8 @@
 // Which app a file is (launcher/installs.h, place_install): the app of its package, whatever the file's name; a
 // downgrade asked first; another package's file never over an app of the same name.
 // App Links opened outside the app (launcher/app_links.h): the host of a link, which declared hosts cover it (a
-// wildcard its domain and the names under it, never a name that only ends the same), and applinks.txt read.
+// wildcard its domain and the names under it, never a name that only ends the same), applinks.txt read, and the
+// browser's messages (a member found only at the top level, escapes undone) and the replies.
 // The choice settings (launcher/settings.h): a value the Settings page never writes is the default, 0, both for what
 // is drawn and for what the page shows chosen.
 
@@ -1250,6 +1251,47 @@ void test_app_links() {
           links == std::vector<L>{{"deeplinks.example.com", "/patient"}, {"*.example.org", ""}, {"a.example.com", "/maps"}});
     check("applinks.txt with no links", al::parse_hosts_file("# none\n").empty() && al::parse_hosts_file("").empty());
     check("a link's host covers", al::any_covers("x.example.org", links) && !al::any_covers("example.net", links));
+    const std::string verdicts = "#Win.apk\napk=1/2/AA\nd.wa.me=ok,1000\nd.example.org=no,1000\n"
+                                 "d.old.example.com=no,1\nd.down.example.com=fail,1000\nd.bad.example.com=no,12x\n";
+    check("a fresh no is refused; ok, fail, old and malformed are not",
+          al::refused_domains(verdicts, 2000 + al::kVerdictMs - 1500) == std::vector<std::string>{"example.org"});
+    check("a no from the future is not trusted", al::refused_domains("d.a.com=no,5000\n", 1000).empty());
+    check("a wildcard host is verified against its domain",
+          al::verify_domain("*.example.org") == "example.org" && al::verify_domain("a.com") == "a.com");
+    std::string v;
+    check("a message's type", al::json_string_member(R"({"type":"hosts"})", "type", &v) && v == "hosts");
+    check("a URL with escapes undone",
+          al::json_string_member(R"( { "type" : "open", "url" : "https:\/\/a.com\/p?x=\"1\"&h=\u05e9" } )", "url", &v) &&
+              v == "https://a.com/p?x=\"1\"&h=\xd7\xa9");
+    check("a surrogate pair", al::json_string_member(R"({"s":"\ud83d\ude00"})", "s", &v) && v == "\xf0\x9f\x98\x80");
+    check("a key nested deeper is not the member",
+          !al::json_string_member(R"({"x":{"url":"https://evil"},"type":"open"})", "url", &v) &&
+              al::json_string_member(R"({"x":{"url":"https://evil"},"type":"open"})", "type", &v) && v == "open");
+    check("a key spelt inside a string is not the member",
+          !al::json_string_member(R"({"note":"\"url\":\"https://evil\""})", "url", &v));
+    check("a member that is not a string", !al::json_string_member(R"({"url":5})", "url", &v));
+    check("not an object, or cut off", !al::json_string_member(R"(["url","x"])", "url", &v) &&
+                                           !al::json_string_member(R"({"url":"https://a)", "url", &v));
+    // Named, not a braced temporary: GCC's -Wdangling-pointer took one of those for a dangling pointer.
+    const std::vector<L> reply_links{{"a.com", "/p"}, {"*.b.org", ""}};
+    const std::vector<L> no_links;
+    check("the hosts reply",
+          al::hosts_reply(true, reply_links) == R"({"on":true,"links":[["a.com","/p"],["*.b.org",""]]})" &&
+              al::hosts_reply(false, no_links) == R"({"on":false,"links":[]})");
+    check("a quoted string escapes what JSON needs", al::json_quote("a\"b\\c\n\x01") == R"("a\"b\\c\n\u0001")");
+    const std::string m = al::host_manifest("C:\\Program Files\\Win.apk\\Win.apk.exe", al::allowed_origins(true));
+    check("the host manifest names the host, the program and the developer origin when asked",
+          m.find(R"("name": "com.winapk.applinks")") != std::string::npos &&
+              m.find(R"("path": "C:\\Program Files\\Win.apk\\Win.apk.exe")") != std::string::npos &&
+              m.find("chrome-extension://bcgllifpbjhfbgjihchlnfgildfmloop/") != std::string::npos);
+    check("no developer origin unless asked",
+          al::host_manifest("x", al::allowed_origins(false)).find(al::kDevId) == std::string::npos);
+    check("the Chrome Web Store's extension is always allowed",
+          al::allowed_origins(false) ==
+              std::vector<std::string>{std::string("chrome-extension://") + al::kChromeStoreId + "/"});
+    check("the browser's start is told apart", al::is_extension_origin("chrome-extension://abc/") &&
+                                                   !al::is_extension_origin("--run") &&
+                                                   !al::is_extension_origin("C:\\x\\chrome-extension://"));
 }
 
 int main() {
