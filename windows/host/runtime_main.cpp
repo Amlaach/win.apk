@@ -97,6 +97,7 @@
 #include "winapk/aot_files.h"
 #include "winapk/aot_stamp.h"
 #include "winapk/app_exit.h"
+#include "winapk/protector_compat.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/mini_bionic.h"
 
@@ -1754,6 +1755,22 @@ int display_density_dpi() {
 
 fs::path host_url_inbox(const fs::path& app_dir);
 
+// Where the user is, as Windows has it: Settings > Time & language > Region > "Country or region".
+// On a phone the country an app asks for (TelephonyManager.getSimCountryIso/getNetworkCountryIso)
+// comes from the SIM and the cell network, never from the device's language; this is the PC's
+// nearest answer. Taking it from the language told every app a user in Israel with Windows in English
+// (United States) was in the US. GetUserDefaultGeoName is Windows 10 1709 and later, so it is looked
+// up; without it the country stays the language's, as before. TelephonyManager checks the value.
+std::string windows_country() {
+    using GeoNameFn = int(WINAPI*)(LPWSTR, int);
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    auto fn = k ? reinterpret_cast<GeoNameFn>(reinterpret_cast<void*>(GetProcAddress(k, "GetUserDefaultGeoName")))
+                : nullptr;
+    wchar_t name[16] = {};
+    const int n = fn ? fn(name, 16) : 0;
+    return n > 1 ? utf8(std::wstring(name, n - 1)) : "";
+}
+
 std::vector<std::string> jvm_options(const BootArgs& b) {
     const Options& o = b.options;
     std::error_code ec;
@@ -1882,6 +1899,11 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
     // Win.apk's own language, for the screens it draws itself (the Google
     // account chooser): its setting can differ from the Windows locale the app sees.
     v.push_back(std::string("-Dwinapk.ui.lang=") + (winapk::host::ui_hebrew() ? "he" : "en"));
+    // The device's country: Windows' "Country or region" (TelephonyManager), not the language's region.
+    {
+        const std::string country = windows_country();
+        if (!country.empty()) v.push_back("-Dwinapk.country=" + country);
+    }
     // WINAPK_LOCALES=he-IL[,en-US]: the device's system languages, ranked, as a phone's Settings >
     // System > Languages sets them, instead of Windows' locale (headless runs and tests). The first is
     // the process's default locale (user.language/script/country: Locale.getDefault), as a device
@@ -2235,6 +2257,8 @@ DWORD WINAPI system_thread(void* param) {
 DWORD WINAPI boot_thread(void* param) {
     auto* b = static_cast<BootArgs*>(param);
     const Options& o = b->options;
+    // The VM's main thread runs the app's main Looper (Boot): a protector's exit there is not defused.
+    winapk::protector_compat_set_main_thread(GetCurrentThreadId());
 
     HMODULE jvm = load_jvm(o.jdk);
     if (!jvm) return 1;

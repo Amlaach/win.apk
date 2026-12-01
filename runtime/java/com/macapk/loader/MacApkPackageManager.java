@@ -4010,24 +4010,10 @@ public final class MacApkPackageManager extends PackageManager {
         } catch (Throwable t) {
             f.add("android.hardware.wifi");
         }
-        // FEATURE_BLUETOOTH: only when the host reports a radio, which is also
-        // when BluetoothAdapter.getDefaultAdapter() is non-null. LE only when
-        // the host scans and connects (HostBluetooth; Win.apk): an app that
-        // sees bluetooth_le goes looking for devices, and must find them.
-        if (HostRadios.bluetoothRadio() != null) f.add("android.hardware.bluetooth");
-        if (HostBluetooth.leAvailable()) f.add("android.hardware.bluetooth_le");
-        // FEATURE_NFC: while a contactless card reader is plugged into the PC
-        // (android.nfc.NfcService over PC/SC), which is when NfcAdapter.getDefaultAdapter() is
-        // non-null; hasSystemFeature asks again, for a reader plugged in later.
-        if (android.nfc.NfcAdapter.macapkHasNfc()) f.add("android.hardware.nfc");
-        // FEATURE_LOCATION and its network form: when the host's location is
-        // bridged (LocationBridge), which is when LocationManager's providers
-        // can deliver. Not .gps: a PC rarely has a GPS receiver, and Windows
-        // does not say which source a fix came from.
-        if (LocationBridge.available()) {
-            f.add("android.hardware.location");
-            f.add("android.hardware.location.network");
-        }
+        // Bluetooth, NFC and location are not in this set: they ask Windows services (the radio list, the
+        // Smart Card service, the location service) that can each take seconds to answer where the service
+        // is stopped or missing, and this set is built at every app's start. They are asked only when an app
+        // asks about them (HOST_FEATURES, hostFeature).
         // FEATURE_RAM_NORMAL ("android.hardware.ram.normal"). AOSP's doc
         // string ties it to exactly one call: "The device's
         // ActivityManager.isLowRamDevice() method returns false." That method
@@ -4047,6 +4033,42 @@ public final class MacApkPackageManager extends PackageManager {
         SYSTEM_FEATURES = java.util.Collections.unmodifiableSet(f);
     }
 
+    /** Features that follow the PC's hardware and services, answered when asked (hostFeature), never at
+     *  start: a stopped Smart Card service made every app's start wait 5 s for the NFC answer. */
+    private static final String[] HOST_FEATURES = {
+        "android.hardware.bluetooth", "android.hardware.bluetooth_le", "android.hardware.nfc",
+        "android.hardware.location", "android.hardware.location.network",
+    };
+
+    /** One of HOST_FEATURES, asked now.
+     *  FEATURE_BLUETOOTH: only when the host reports a radio, which is also when
+     *  BluetoothAdapter.getDefaultAdapter() is non-null. LE only when the host scans and connects
+     *  (HostBluetooth): an app that sees bluetooth_le goes looking for devices, and must find them.
+     *  FEATURE_NFC: while a contactless card reader is plugged into the PC (android.nfc.NfcService over
+     *  PC/SC), which is when NfcAdapter.getDefaultAdapter() is non-null.
+     *  FEATURE_LOCATION and its network form: when the host's location is bridged (LocationBridge), which
+     *  is when LocationManager's providers can deliver. Not .gps: a PC rarely has a GPS receiver, and
+     *  Windows does not say which source a fix came from. */
+    static boolean hostFeature(String name) {
+        try {
+            switch (name) {
+                case "android.hardware.bluetooth": return HostRadios.bluetoothRadio() != null;
+                case "android.hardware.bluetooth_le": return HostBluetooth.leAvailable();
+                case "android.hardware.nfc": return android.nfc.NfcAdapter.macapkHasNfc();
+                case "android.hardware.location":
+                case "android.hardware.location.network": return LocationBridge.available();
+                default: return false;
+            }
+        } catch (Throwable t) {
+            return false;  // no host bridge (an offline JVM): the hardware is absent
+        }
+    }
+
+    private static boolean isHostFeature(String name) {
+        for (String f : HOST_FEATURES) if (f.equals(name)) return true;
+        return false;
+    }
+
     /** AOSP ApplicationPackageManager.hasSystemFeature(String) delegates to the
      *  versioned form with version 0. */
     @Override public boolean hasSystemFeature(String name) {
@@ -4060,13 +4082,11 @@ public final class MacApkPackageManager extends PackageManager {
      *  version 0, so a request for any version above 0 is unmet. */
     @Override public boolean hasSystemFeature(String name, int version) {
         if (name == null) return false;
-        // bluetooth_le is in SYSTEM_FEATURES when the host scans and connects
-        // (HostBluetooth.leAvailable), the one answer getSystemAvailableFeatures
-        // gives too.
         boolean has = version <= 0 && SYSTEM_FEATURES.contains(name);
+        // Bluetooth, NFC, location: asked now (hostFeature), the answer getSystemAvailableFeatures gives too.
+        if (version <= 0 && isHostFeature(name)) has = hostFeature(name);
         // AOSP declares these from the device's camera HAL; here, only when a
         // webcam really autofocuses / has a torch (CameraBridge asks the driver).
-        if (version <= 0 && "android.hardware.nfc".equals(name)) has = android.nfc.NfcAdapter.macapkHasNfc();
         if (version <= 0 && FEATURE_CAMERA_AUTOFOCUS_NAME.equals(name)) {
             has = CameraBridge.anyCameraHasAutofocus();
         }
@@ -4110,6 +4130,12 @@ public final class MacApkPackageManager extends PackageManager {
         java.util.ArrayList<android.content.pm.FeatureInfo> res =
                 new java.util.ArrayList<>(SYSTEM_FEATURES.size() + 1);
         for (String name : SYSTEM_FEATURES) {
+            android.content.pm.FeatureInfo fi = new android.content.pm.FeatureInfo();
+            fi.name = name;
+            res.add(fi);
+        }
+        for (String name : HOST_FEATURES) {
+            if (!hostFeature(name)) continue;
             android.content.pm.FeatureInfo fi = new android.content.pm.FeatureInfo();
             fi.name = name;
             res.add(fi);

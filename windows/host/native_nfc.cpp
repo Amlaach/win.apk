@@ -41,11 +41,25 @@ bool lost(LONG rc) {
            rc == static_cast<LONG>(ERROR_INVALID_HANDLE);
 }
 
+// Whether the Smart Card service runs, asked without waiting. With the service stopped (it is
+// trigger-started when a reader is plugged in, so it is stopped on most PCs without one),
+// SCardEstablishContext waits ~5 s before it fails with SCARD_E_NO_SERVICE (measured on a clean
+// Windows 11), and every app asked at its start whether there is an NFC reader. The started event
+// is the documented way to ask: signaled while the service runs.
+bool service_running() {
+    HANDLE started = SCardAccessStartedEvent();
+    if (!started) return false;
+    const bool up = WaitForSingleObject(started, 0) == WAIT_OBJECT_0;
+    SCardReleaseStartedEvent();
+    return up;
+}
+
 // The context in `slot`, established when there is none. 0 when the Smart
 // Card service is not running (no reader has been plugged in since boot).
 SCARDCONTEXT context(SCARDCONTEXT* slot) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (*slot) return *slot;
+    if (!service_running()) return 0;  // no reader: answered now, not after the service's 5 s timeout
     SCARDCONTEXT c = 0;
     if (SCardEstablishContext(SCARD_SCOPE_USER, nullptr, nullptr, &c) != SCARD_S_SUCCESS) return 0;
     *slot = c;

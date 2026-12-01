@@ -51,6 +51,7 @@
 #include "../launcher/maintenance.h"
 #include "../launcher/settings.h"
 #include "../launcher/store_app.h"
+#include "../launcher/update_signer.h"
 #include "../launcher/updates.h"
 
 namespace {
@@ -561,9 +562,13 @@ void test_updates() {
 void test_update_integrity() {
     using namespace winapk::launcher;
     std::printf("the release and its installer\n");
-    check("versions: v0.10.0 > 0.9.1, 0.2 = 0.2.0, the suffix not counted",
+    check("versions: v0.10.0 > 0.9.1, 0.2 = 0.2.0, a suffix is a pre-release",
           compare_versions(L"v0.10.0", L"0.9.1") > 0 && compare_versions(L"0.2", L"0.2.0") == 0 &&
-              compare_versions(L"0.3.0-preview", L"0.3.0") == 0 && version_numbers(L"preview").empty());
+              compare_versions(L"0.3.0-preview", L"0.3.0") < 0 && version_numbers(L"preview").empty());
+    check("a pre-release is older than its release, and the same as another of its numbers",
+          compare_versions(L"v1.1.0", L"v1.1.0-beta.1") > 0 && compare_versions(L"1.1.0-beta.1", L"v1.1.0") < 0 &&
+              compare_versions(L"v1.1.0-beta.2", L"v1.1.0-beta.1") == 0 &&
+              compare_versions(L"v1.1.0-beta.1", L"v1.0.0") > 0 && compare_versions(L"1.0.0-dev.692", L"v1.0.0-beta") == 0);
 
     const std::string hex(64, 'a');
     check("a digest: sha256: and 64 hex digits, read in any case, given in lower case",
@@ -1055,6 +1060,20 @@ void test_library_files() {
 
 }  // namespace
 
+// update_signer.h: whether an update keeps its signer (PackageManagerService's rule).
+void test_update_signer() {
+    std::printf("an update's signer\n");
+    using namespace winapk::launcher;
+    check("split_list drops empty items", split_list(",aa,,bb,") == std::vector<std::string>{"aa", "bb"});
+    check("same signer: an update", signer_continues("aa", "", "aa", ""));
+    check("another signer: refused", !signer_continues("aa", "", "bb", ""));
+    check("one of several signers: an update", signer_continues("aa,bb", "", "bb", ""));
+    check("a key the new APK rotated from the installed one: an update", signer_continues("aa", "", "bb", "aa,bb"));
+    check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
+    check("unknown on either side is left to the caller",
+          signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+}
+
 void test_maintenance() {
     std::printf("background updates' maintenance window\n");
     namespace mw = winapk::launcher::maintenance;
@@ -1288,6 +1307,7 @@ int main() {
     test_debug_threads();
     test_library_files();
     test_maintenance();
+    test_update_signer();
     std::printf("%d failed\n", g_failures);
     return g_failures ? 1 : 0;
 }

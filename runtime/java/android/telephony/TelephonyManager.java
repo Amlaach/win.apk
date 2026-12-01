@@ -279,17 +279,28 @@ public class TelephonyManager {
     public String  getSimOperator()     { return ""; }
     public String  getSimOperatorName() { return ""; }
     public String  getSimCountryIso()   { return macapkHostCountryIso(); }
-    /** The host's region (the JVM default locale's country, which the JDK
-     *  takes from the system's region setting) as a lowercase ISO 3166 code,
-     *  so an app that pre-selects the user's country from the telephony layer
-     *  (a phone-number sign-up's country picker) sees where the user is, not a
-     *  fixed "us". "us" stays the answer when the locale names no country. */
+    /** Where the user is, as a lowercase ISO 3166 code: Windows' "Country or region"
+     *  (-Dwinapk.country, windows/host/runtime_main.cpp), as a phone's SIM and network tell it, not
+     *  the region of the Windows display language (Locale.getDefault()), which told apps a user in
+     *  Israel with Windows in English (United States) was in the US. The locale's region is the
+     *  fallback where the host passes none, then "us". */
     private static String macapkHostCountryIso() {
+        String c = macapkTwoLetters(System.getProperty("winapk.country"));
+        if (c != null) return c;
         try {
-            String c = java.util.Locale.getDefault().getCountry();
-            if (c != null && c.length() == 2) return c.toLowerCase(java.util.Locale.ROOT);
+            c = macapkTwoLetters(java.util.Locale.getDefault().getCountry());
+            if (c != null) return c;
         } catch (Throwable ignored) {}
         return "us";
+    }
+    /** `s` lowercased when it is two ASCII letters (Windows' "World" region is "001": no country). */
+    private static String macapkTwoLetters(String s) {
+        if (s == null || s.length() != 2) return null;
+        for (int i = 0; i < 2; i++) {
+            char ch = s.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) return null;
+        }
+        return s.toLowerCase(java.util.Locale.ROOT);
     }
     public int     getNetworkType()     { return NETWORK_TYPE_UNKNOWN; }
     public int     getDataNetworkType() { return NETWORK_TYPE_UNKNOWN; }

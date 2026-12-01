@@ -288,6 +288,14 @@ private:
 };
 
 // ---- the descriptor object ------------------------------------------------------------
+// The netlink route socket and SIOCGIFFLAGS (below, after the interface list).
+class NetlinkRoute;
+NetlinkRoute* netlink_of(FdObject* o);
+int netlink_socket(int type, int protocol);
+int64_t netlink_send(NetlinkRoute& s, const void* buf, size_t n);
+int64_t netlink_recv(NetlinkRoute& s, void* buf, size_t n, int flags);
+bool interface_ioctl(int request, void* arg, int* result);
+
 class Socket final : public FdObject {
 public:
     // `pair_type`: 0 for a socket the guest made, else the type of the socketpair() it is an end of
@@ -412,6 +420,8 @@ public:
             *static_cast<int*>(arg) = static_cast<int>(n);
             return 0;
         }
+        int r = 0;
+        if (interface_ioctl(request, arg, &r)) return r;
         return FdObject::ioctl(request, arg);
     }
     bool export_to(FdTransfer* out) override;
@@ -830,6 +840,7 @@ int install(SOCKET h, int type_flags, int pair_type = 0) {
 
 // ---- calls -------------------------------------------------------------------------------
 WINAPK_GUEST_ABI int g_socket(int family, int type, int protocol) {
+    if (family == 16) return netlink_socket(type, protocol);  // AF_NETLINK
     winsock_init();
     const SOCKET h = ::socket(host_family(family), type & ~(kSockNonblock | kSockCloexec), protocol);
     if (h == INVALID_SOCKET) return fail_wsa();
@@ -934,12 +945,20 @@ WINAPK_GUEST_ABI int g_shutdown(int fd, int how) {
 }
 
 WINAPK_GUEST_ABI int64_t g_send(int fd, const void* buf, size_t n, int flags) {
-    auto s = socket_of(fd);
-    return s ? s->send_flags(buf, n, flags) : -1;
+    // One lookup: the netlink socket is checked only when the descriptor is not a Socket, so a
+    // socket's send costs what it did before.
+    const auto o = fd_object(fd);
+    if (auto* s = dynamic_cast<Socket*>(o.get())) return s->send_flags(buf, n, flags);
+    if (auto* nl = netlink_of(o.get())) return netlink_send(*nl, buf, n);
+    *guest_errno() = o || fd < 0 ? 88 : kEBADF;  // ENOTSOCK
+    return -1;
 }
 WINAPK_GUEST_ABI int64_t g_recv(int fd, void* buf, size_t n, int flags) {
-    auto s = socket_of(fd);
-    return s ? s->recv_flags(buf, n, flags) : -1;
+    const auto o = fd_object(fd);
+    if (auto* s = dynamic_cast<Socket*>(o.get())) return s->recv_flags(buf, n, flags);
+    if (auto* nl = netlink_of(o.get())) return netlink_recv(*nl, buf, n, flags);
+    *guest_errno() = o || fd < 0 ? 88 : kEBADF;  // ENOTSOCK
+    return -1;
 }
 WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
     auto s = socket_of(fd);
@@ -1668,6 +1687,20 @@ struct IfaddrsNode {
 constexpr unsigned kIffUp = 0x1, kIffBroadcast = 0x2, kIffLoopback = 0x8, kIffPointToPoint = 0x10, kIffRunning = 0x40,
                    kIffMulticast = 0x1000;
 
+// An interface's IFF_* flags: up and running (only those are listed), and its kind.
+unsigned interface_flags(const IP_ADAPTER_ADDRESSES* a) {
+    unsigned flags = kIffUp | kIffRunning;
+    if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+        flags |= kIffLoopback;
+    } else if (a->IfType == IF_TYPE_PPP || a->IfType == IF_TYPE_TUNNEL) {
+        flags |= kIffPointToPoint;
+    } else {
+        flags |= kIffBroadcast;
+    }
+    if (!(a->Flags & IP_ADAPTER_NO_MULTICAST)) flags |= kIffMulticast;
+    return flags;
+}
+
 WINAPK_GUEST_ABI void g_freeifaddrs(GuestIfaddrs* p) {
     while (p) {
         auto* node = reinterpret_cast<IfaddrsNode*>(p);
@@ -1694,15 +1727,7 @@ WINAPK_GUEST_ABI int g_getifaddrs(GuestIfaddrs** out) {
         const char* name = iface.name;
         const bool loopback = a->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
         const bool p2p = a->IfType == IF_TYPE_PPP || a->IfType == IF_TYPE_TUNNEL;
-        unsigned flags = kIffUp | kIffRunning;
-        if (loopback) {
-            flags |= kIffLoopback;
-        } else if (p2p) {
-            flags |= kIffPointToPoint;
-        } else {
-            flags |= kIffBroadcast;
-        }
-        if (!(a->Flags & IP_ADAPTER_NO_MULTICAST)) flags |= kIffMulticast;
+        const unsigned flags = interface_flags(a);
         for (const IP_ADAPTER_UNICAST_ADDRESS* u = a->FirstUnicastAddress; u; u = u->Next) {
             const sockaddr* sa = u->Address.lpSockaddr;
             if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) continue;
@@ -1750,6 +1775,212 @@ WINAPK_GUEST_ABI int g_getifaddrs(GuestIfaddrs** out) {
     }
     *out = head;
     return 0;
+}
+
+// ---- netlink (NETLINK_ROUTE) ------------------------------------------------------------
+// Android code that lists interfaces without libc's getifaddrs asks the kernel over a
+// NETLINK_ROUTE socket: WebRTC's own rtc::getifaddrs (ifaddrs_android.cc) sends RTM_GETADDR, reads
+// the RTM_NEWADDR dump, then asks SIOCGIFFLAGS for each name. Winsock has no AF_NETLINK (16 is
+// AF_APPLETALK there), so socket() failed, WebRTC found no network, gathered no ICE candidate and
+// never sent a datagram (Provision Home's live view, #360). This socket answers the route dumps
+// (RTM_GETADDR) from the interface list above, in Linux's layout, with the attributes WebRTC reads
+// (IFA_LOCAL for IPv4, IFA_ADDRESS); any other request gets NLMSG_ERROR EOPNOTSUPP, so a reader
+// waiting for its answer does not wait forever. Only send() and recv() are taken, as WebRTC calls.
+constexpr int kNetlinkRoute = 0;
+constexpr uint16_t kNlmsgError = 2, kNlmsgDone = 3, kRtmNewAddr = 20, kRtmGetAddr = 22;
+constexpr uint16_t kNlmFRequest = 0x1, kNlmFMulti = 0x2, kNlmFDump = 0x300;
+constexpr size_t kNetlinkDatagram = 4096;  // a dump comes in datagrams of whole messages, about a page each
+
+struct NlMsgHdr {
+    uint32_t len;
+    uint16_t type, flags;
+    uint32_t seq, pid;
+};
+struct IfAddrMsg {
+    uint8_t family, prefixlen, flags, scope;
+    uint32_t index;
+};
+size_t nl_align(size_t n) { return (n + 3) & ~size_t{3}; }
+
+// One message being built: the header, the fixed part, then attributes (rtattr: len, type, data, padded).
+struct NlMessage {
+    std::string bytes;
+    NlMessage(uint16_t type, uint16_t flags, uint32_t seq, uint32_t pid, const void* body, size_t n) {
+        const NlMsgHdr h{0, type, flags, seq, pid};
+        bytes.assign(reinterpret_cast<const char*>(&h), sizeof h);
+        bytes.append(static_cast<const char*>(body), n);
+        bytes.resize(nl_align(bytes.size()), '\0');
+    }
+    void attr(uint16_t type, const void* data, size_t n) {
+        const uint16_t head[2] = {static_cast<uint16_t>(4 + n), type};
+        bytes.append(reinterpret_cast<const char*>(head), sizeof head);
+        bytes.append(static_cast<const char*>(data), n);
+        bytes.resize(nl_align(bytes.size()), '\0');
+    }
+    std::string done() {
+        const uint32_t len = static_cast<uint32_t>(bytes.size());
+        std::memcpy(&bytes[0], &len, sizeof len);
+        return bytes;
+    }
+};
+
+void netlink_addresses(std::vector<std::string>* out, int family, uint32_t seq, uint32_t pid) {
+    std::vector<char> buf;
+    std::vector<Interface> list;
+    if (!list_interfaces(&buf, &list)) return;
+    for (const Interface& i : list) {
+        const IP_ADAPTER_ADDRESSES* a = i.adapter;
+        for (const IP_ADAPTER_UNICAST_ADDRESS* u = a->FirstUnicastAddress; u; u = u->Next) {
+            const sockaddr* sa = u->Address.lpSockaddr;
+            if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) continue;
+            const bool v4 = sa->sa_family == AF_INET;
+            const int guest_family = v4 ? 2 : kLinuxAfInet6;
+            if (family && family != guest_family) continue;
+            IfAddrMsg m{};
+            m.family = static_cast<uint8_t>(guest_family);
+            m.prefixlen = u->OnLinkPrefixLength;
+            m.index = i.index;
+            NlMessage msg(kRtmNewAddr, kNlmFMulti, seq, pid, &m, sizeof m);
+            if (v4) {
+                const in_addr addr = reinterpret_cast<const sockaddr_in*>(sa)->sin_addr;
+                msg.attr(1, &addr, sizeof addr);  // IFA_ADDRESS
+                msg.attr(2, &addr, sizeof addr);  // IFA_LOCAL: what WebRTC takes for IPv4
+            } else {
+                msg.attr(1, reinterpret_cast<const sockaddr_in6*>(sa)->sin6_addr.s6_addr, 16);  // IFA_ADDRESS
+            }
+            out->push_back(msg.done());
+        }
+    }
+}
+
+class NetlinkRoute final : public FdObject {
+public:
+    // The port a reply names as its destination (nlmsg_pid): the process id, as the kernel gives a
+    // process's first netlink socket.
+    NetlinkRoute() : port_(static_cast<uint32_t>(GetCurrentProcessId())) {}
+    unsigned mode() const override { return 0140000; }  // S_IFSOCK
+    short ready(short events) override {
+        std::lock_guard<std::mutex> hold(lock_);
+        return static_cast<short>(events & ((queue_.empty() ? 0 : 0x1) | 0x4));
+    }
+
+    // Every message in `buf` is a request; the answers are queued in datagrams.
+    int64_t send(const void* buf, size_t n) {
+        std::vector<std::string> answers;
+        const char* p = static_cast<const char*>(buf);
+        for (size_t at = 0; at + sizeof(NlMsgHdr) <= n;) {
+            NlMsgHdr h;
+            std::memcpy(&h, p + at, sizeof h);
+            if (h.len < sizeof h || at + h.len > n) break;
+            const bool dump = (h.flags & kNlmFDump) != 0;
+            if (dump && h.type == kRtmGetAddr) {
+                // The family filter: ifaddrmsg's first byte (or rtgenmsg's, the same place).
+                const int family = h.len > sizeof h ? static_cast<uint8_t>(p[at + sizeof h]) : 0;
+                netlink_addresses(&answers, family, h.seq, port_);
+                const int32_t zero = 0;
+                answers.push_back(NlMessage(kNlmsgDone, kNlmFMulti, h.seq, port_, &zero, sizeof zero).done());
+            } else if (h.flags & kNlmFRequest) {
+                if (!said_.exchange(true)) {
+                    std::fprintf(stderr,
+                                 "[win.apk] netlink: request type %u (flags 0x%x) is not supported, answered "
+                                 "EOPNOTSUPP; only the RTM_GETADDR dump is\n",
+                                 h.type, h.flags);
+                }
+                answers.push_back(error(h, -kENOTSUP));
+            }
+            at += nl_align(h.len);
+        }
+        {
+            std::lock_guard<std::mutex> hold(lock_);
+            std::string datagram;
+            for (std::string& a : answers) {
+                if (!datagram.empty() && datagram.size() + a.size() > kNetlinkDatagram) {
+                    queue_.push_back(std::move(datagram));
+                    datagram.clear();
+                }
+                datagram += a;
+            }
+            if (!datagram.empty()) queue_.push_back(std::move(datagram));
+        }
+        ready_.notify_all();
+        fd_notify();
+        return static_cast<int64_t>(n);
+    }
+    // One datagram; MSG_DONTWAIT (0x40) or O_NONBLOCK make an empty queue EAGAIN.
+    int64_t recv(void* buf, size_t n, int flags) {
+        std::unique_lock<std::mutex> hold(lock_);
+        if (queue_.empty()) {
+            if (nonblocking || (flags & 0x40)) {
+                *guest_errno() = kEAGAIN;
+                return -1;
+            }
+            // Only an answer to this socket's own request can arrive (no change events are sent).
+            ready_.wait(hold, [&] { return !queue_.empty(); });
+        }
+        const std::string& d = queue_.front();
+        const size_t copied = std::min(n, d.size());
+        if (copied) std::memcpy(buf, d.data(), copied);
+        queue_.pop_front();
+        return static_cast<int64_t>(copied);
+    }
+
+private:
+    std::string error(const NlMsgHdr& req, int32_t err) {
+        char body[sizeof(int32_t) + sizeof(NlMsgHdr)];
+        std::memcpy(body, &err, sizeof err);
+        std::memcpy(body + sizeof err, &req, sizeof req);
+        return NlMessage(kNlmsgError, 0, req.seq, port_, body, sizeof body).done();
+    }
+    std::mutex lock_;
+    std::condition_variable ready_;
+    std::deque<std::string> queue_;
+    const uint32_t port_;
+    std::atomic<bool> said_{false};
+};
+
+NetlinkRoute* netlink_of(FdObject* o) { return dynamic_cast<NetlinkRoute*>(o); }
+
+int netlink_socket(int type, int protocol) {
+    if (protocol != kNetlinkRoute) {
+        *guest_errno() = 93;  // EPROTONOSUPPORT: NETLINK_ROUTE only
+        return -1;
+    }
+    if ((type & 0xf) != 3 && (type & 0xf) != 2) {  // SOCK_RAW or SOCK_DGRAM, as Linux takes either
+        *guest_errno() = 94;                      // ESOCKTNOSUPPORT
+        return -1;
+    }
+    auto s = std::make_shared<NetlinkRoute>();
+    if (type & kSockNonblock) s->set_nonblocking(true);
+    return fd_install(s);
+}
+int64_t netlink_send(NetlinkRoute& s, const void* buf, size_t n) { return s.send(buf, n); }
+int64_t netlink_recv(NetlinkRoute& s, void* buf, size_t n, int flags) { return s.recv(buf, n, flags); }
+
+// SIOCGIFFLAGS, on any socket, by the name in struct ifreq (name[16], then ifr_flags, a short): what
+// WebRTC asks for each interface its RTM_GETADDR dump named.
+bool interface_ioctl(int request, void* arg, int* result) {
+    if (static_cast<uint32_t>(request) != 0x8913) return false;
+    *result = -1;
+    char* ifr = static_cast<char*>(arg);
+    if (!ifr) {
+        *guest_errno() = kEFAULT;
+        return true;
+    }
+    std::vector<char> buf;
+    std::vector<Interface> list;
+    if (!list_interfaces(&buf, &list)) {
+        *guest_errno() = kEIO;
+        return true;
+    }
+    for (const Interface& i : list) {
+        if (std::strncmp(i.name, ifr, sizeof i.name)) continue;
+        const int16_t f = static_cast<int16_t>(interface_flags(i.adapter));
+        std::memcpy(ifr + 16, &f, sizeof f);
+        *result = 0;
+        return true;
+    }
+    *guest_errno() = 19;  // ENODEV
+    return true;
 }
 
 // ---- forms that were missing -----------------------------------------------------------
@@ -1870,6 +2101,15 @@ WINAPK_GUEST_ABI GuestHostent* g_gethostbyname2(const char* name, int af) {
     return lookup_hostent(name, af, &host, buf, sizeof buf, guest_h_errno()) == 0 ? &host : nullptr;
 }
 WINAPK_GUEST_ABI GuestHostent* g_gethostbyname(const char* name) { return g_gethostbyname2(name, 2); }
+// Bionic's per-network forms (netd), which libc exports for the framework and libraries that
+// hook them (Appdome's libloader.so). One network here: netid and mark are not looked at.
+WINAPK_GUEST_ABI int g_android_getaddrinfofornet(const char* node, const char* service, const GuestAddrinfo* hints,
+                                                 unsigned, unsigned, GuestAddrinfo** out) {
+    return g_getaddrinfo(node, service, hints, out);
+}
+WINAPK_GUEST_ABI GuestHostent* g_android_gethostbynamefornet(const char* name, int af, unsigned, unsigned) {
+    return g_gethostbyname2(name, af);
+}
 // By address: still no result, h_errno NO_RECOVERY (3), -1, as Bionic answers a lookup that
 // failed (getnameinfo is implemented). The fallback's 0 was "found" with *result never written.
 int no_hostent(void** result, int* h_errnop) {
@@ -1892,6 +2132,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("gethostbyname_r", g_gethostbyname_r),
     WINAPK_SHIM("gethostbyname", g_gethostbyname),
     WINAPK_SHIM("gethostbyname2", g_gethostbyname2),
+    WINAPK_SHIM("android_gethostbynamefornet", g_android_gethostbynamefornet),
     WINAPK_SHIM("__get_h_errno", g_get_h_errno),
     WINAPK_SHIM("gethostbyname2_r", g_gethostbyname2_r),
     WINAPK_SHIM("gethostbyaddr_r", g_gethostbyaddr_r),
@@ -1916,6 +2157,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("setsockopt", g_setsockopt),
     WINAPK_SHIM("getsockopt", g_getsockopt),
     WINAPK_SHIM("getaddrinfo", g_getaddrinfo),
+    WINAPK_SHIM("android_getaddrinfofornet", g_android_getaddrinfofornet),
     WINAPK_SHIM("freeaddrinfo", g_freeaddrinfo),
     WINAPK_SHIM("gai_strerror", g_gai_strerror),
     WINAPK_SHIM("getnameinfo", g_getnameinfo),

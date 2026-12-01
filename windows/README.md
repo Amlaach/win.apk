@@ -3121,6 +3121,18 @@ every such change is listed here:
   rounded to a page (`FixStackSize`), not the request alone; an app's executor
   asking for a small stack overflowed in its first class load (ColorNote, issue
   #180). Zero is still the VM's default.
+- `windows/java/java_base_patch/java/lang/StackTraceElement.java`: a stack
+  frame prints as Android's libcore prints it, `class.method(file:line)`, with
+  no `java.base/` module or class-loader prefix HotSpot adds. Code written for
+  Android parses these lines and takes the text before the method name for a
+  class name: Appdome's `libloader.so` passed `java.base/java.lang.Thread` to
+  `Class.forName` and the app (Clalit, #211) closed with `ClassNotFoundException`.
+  The module and class loader are still reported by their own getters.
+- `runtime/java/dalvik/system/VMDebug.java`: ART's debugging and profiling API,
+  which native code reaches from JNI (`android.os.Debug` is its public face),
+  answered as an app process with no debugger attached. Appdome's `libloader.so`
+  (Clalit) called its static methods with a null `jmethodID` when the class was
+  missing and the variadic `CallStatic*Method` aborted.
 - `runtime/java/android/graphics/Bitmap.java`: the host images are
   `transient`, so reflection over a model that holds a Bitmap (Gson) does not
   walk into `java.awt.image`.
@@ -3979,6 +3991,11 @@ every such change is listed here:
   deleted. The Mac's engine does not call it; upstream's `macapkMaterializeAssetPage` is as upstream had it.
 - `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`
   (`WINAPK_LOCALES`) first, when the host passes it; otherwise as before.
+- `runtime/java/android/telephony/TelephonyManager.java`: `getSimCountryIso()` and `getNetworkCountryIso()`
+  are Windows' "Country or region" (`-Dwinapk.country`, the host's `windows_country`:
+  `GetUserDefaultGeoName`), not the default locale's region, which the JDK takes from the display
+  language: Windows in English (United States) told apps a user in Israel was in the US. The locale's
+  region stays the fallback, then "us". Test: `windows/test/java/android/telephony/HostCountryTest.java` (CI).
 - `runtime/java/android/os/Handler.java`: the callback field is AOSP's `mCallback` (upstream named it
   `callback`). Apps and SDKs replace `ActivityThread.mH`'s by reflection to see each message first; AliExpress
   starts its SDKs from it on API 35 and up, and its first activity crashed with `TshellInitializedError` when
@@ -4018,6 +4035,14 @@ every such change is listed here:
   access check threw `IllegalAccessError` in a constructor ART runs. Found in
   the pass `InitRepointPlan` already makes over every method; Fossify
   Gallery has 2 such classes of 7237. Not Windows-specific.
+- `runtime/java/com/macapk/dex/ClassHierarchyOracle.java` (`constructorOwner`), `DexType.java`,
+  `Translator.java` (`emitInvoke`): a constructor call
+  naming a LIBRARY class that does not declare that constructor names the nearest library ancestor that
+  does, read from the framework's class files (`--classpath`), since ART resolves a constructor up the
+  superclass chain and runs the ancestor's where the JVM throws NoSuchMethodError. Code built against a
+  vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) calls MIUI's `MenuBuilder()`, which AOSP's
+  `MenuBuilder` does not have, and the welcome screen died with NoSuchMethodError. Test:
+  `windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java` (CI). Not Windows-specific.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeProcStatus`): the fixed
   part of `/proc/<pid>/status` (Name, Umask, State, the ids, Uid, Gid) beside
   `cmdline`; `windows/src/bionic/paths.cpp` adds VmSize, VmHWM, VmRSS and
@@ -4406,6 +4431,11 @@ every such change is listed here:
   TrustKit's `initializeWithNetworkSecurityConfiguration` parses that dump line, and without it threw
   `ConfigurationException` from Arlo Legacy's `Application.onCreate` (#347).
   `windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java` (CI).
+- `runtime/java/com/macapk/loader/MacApkPackageManager.java`: Bluetooth, NFC and location are no longer in the
+  feature set built at every app's start (`SYSTEM_FEATURES`); `hasSystemFeature` and `getSystemAvailableFeatures`
+  ask them when an app asks (`hostFeature`). With Windows' Smart Card service stopped (its usual state on a PC
+  without a card reader) the NFC answer took 5 s, measured in a clean Windows Sandbox, and every app's start waited
+  for it; `host/native_nfc.cpp` also asks `SCardAccessStartedEvent` first and treats a stopped service as no reader.
 
 ## License
 

@@ -809,6 +809,17 @@ const std::array<ProcessImage, 2>& process_images() {
     return images;
 }
 
+// The process image (the program or the linker) whose pages hold `addr`, or nullptr. They are
+// one page (the program) and two (the linker) as process_images maps them.
+const ProcessImage* process_image_at(const void* addr) {
+    const auto a = reinterpret_cast<uintptr_t>(addr);
+    for (const ProcessImage& image : process_images()) {
+        const uintptr_t size = image.path == kRuntimeLinkerPath ? 0x2000 : 0x1000;
+        if (image.at && a >= image.at && a - image.at < size) return &image;
+    }
+    return nullptr;
+}
+
 // r_map as bionic keeps it (insert_link_map_into_debug_map, remove_link_map_from_debug_map):
 // a library joins at the end once loaded and leaves as it is unloaded, r_state RT_ADD or
 // RT_DELETE while the list changes. The caller holds the linker's lock.
@@ -1150,6 +1161,18 @@ WINAPK_GUEST_ABI char* g_dlerror() {
 WINAPK_GUEST_ABI int g_dladdr(const void* addr, GuestDlInfo* info) {
     GuestLinker* linker = GuestLinker::process();
     GuestLinker::AddrInfo a;
+    // The program and the linker are in r_debug's r_map, and bionic's dladdr knows them as it
+    // knows any library (they have a soinfo each). Appdome's libloader.so (Clalit) walks r_map
+    // and asks dladdr for each entry's l_ld, then reads the ELF header at dli_fbase without
+    // looking at the result: with 0 for the program it read whatever its Dl_info held and
+    // faulted at address -1.
+    if (const ProcessImage* image = info ? process_image_at(addr) : nullptr) {
+        info->dli_fname = image->path;
+        info->dli_fbase = reinterpret_cast<void*>(image->at);
+        info->dli_sname = nullptr;
+        info->dli_saddr = nullptr;
+        return 1;
+    }
     if (!linker || !info || !linker->describe(addr, &a)) return 0;
     info->dli_fname = a.file;
     info->dli_fbase = const_cast<void*>(a.base);

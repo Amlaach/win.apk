@@ -13,11 +13,15 @@
 // back): art_load_class calls the handler for a class of a DEX, with ART's
 // argument layout, and what the handler writes into the DEX stays there.
 //
+// Then the libc.so stand-in (include/winapk/libc_stand_in.h): an arm64 image at the runtime APEX's
+// path, whose exports start as ordinary code and each forward through its table slot.
+//
 // Exit code: the number of failed checks.
 
 #include "winapk/art_stand_in.h"
 #include "winapk/elf64_defs.h"
 #include "winapk/guest_abi.h"
+#include "winapk/libc_stand_in.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
 
@@ -70,6 +74,85 @@ WINAPK_GUEST_ABI void hook(void* linker, void* self, const void* dex_file, const
 }
 
 void put32(std::vector<uint8_t>* d, size_t at, uint32_t v) { std::memcpy(d->data() + at, &v, 4); }
+
+// The libc.so stand-in (include/winapk/libc_stand_in.h): an arm64 ELF that loads as a platform
+// library at the runtime APEX's path, whose exports are ordinary code that jumps through a table
+// filled at load with what an arm64 import of each name binds to.
+const char* const kLibcExports[] = {"connect", "getaddrinfo", "gethostbyname", "gethostbyname2",
+                                    "android_getaddrinfofornet", "android_gethostbynamefornet", "sigaction"};
+
+// The 64-bit value the stub at `stub` jumps through: its `adrp x16; ldr x16, [x16, #off]` at +16.
+uint64_t libc_stub_target(const uint8_t* stub) {
+    uint32_t adrp, ldr;
+    std::memcpy(&adrp, stub + 16, 4);
+    std::memcpy(&ldr, stub + 20, 4);
+    if ((adrp & 0x9f00001f) != 0x90000010 || (ldr & 0xffc003ff) != 0xf9400210) return 0;
+    int64_t pages = static_cast<int64_t>(((adrp >> 5) & 0x7ffff) << 2 | ((adrp >> 29) & 3));
+    if (pages & (int64_t{1} << 20)) pages -= int64_t{1} << 21;
+    const uint64_t page = (reinterpret_cast<uint64_t>(stub + 16) & ~uint64_t{0xfff}) + (pages << 12);
+    uint64_t target = 0;
+    std::memcpy(&target, reinterpret_cast<const void*>(page + ((ldr >> 10) & 0xfff) * 8), 8);
+    return target;
+}
+
+void libc_stand_in_checks(winapk::GuestLinker* linker) {
+    std::printf("libc stand-in image\n");
+    const std::vector<uint8_t> image = winapk::libc_stand_in_image();
+    check("deterministic", image == winapk::libc_stand_in_image());
+    check("ELF64 aarch64 ET_DYN", image.size() > 64 && std::memcmp(image.data(), "\x7f" "ELF", 4) == 0 &&
+                                      image[4] == 2 && image[16] == 3 && image[18] == 183);
+    bool all_exported = true;
+    for (const char* name : kLibcExports) all_exported = winapk::libc_stand_in_symbol(name) != 0 && all_exported;
+    check("every hooked function exported", all_exported);
+    check("nothing else exported", winapk::libc_stand_in_symbol("malloc") == 0);
+    // A hooker moves a function's first instructions into its trampoline: they are a frame set up
+    // and torn down, not a branch, which is what an interceptor's hook looks like.
+    bool prologue = true;
+    for (const char* name : kLibcExports) {
+        uint32_t first = 0;
+        std::memcpy(&first, image.data() + winapk::libc_stand_in_symbol(name), 4);
+        prologue = first == 0xa9bf7bfd && prologue;  // stp x29, x30, [sp, #-16]!
+    }
+    check("each function starts with stp x29, x30", prologue);
+
+    std::printf("libc stand-in loaded\n");
+    winapk::libc_stand_in_load(linker);
+    const std::string maps = linker->proc_maps();
+    check("in /proc/self/maps", maps.find(" /apex/com.android.runtime/lib64/bionic/libc.so\n") != std::string::npos,
+          maps);
+    for (const char* path : {winapk::kLibcLibraryPath, winapk::kLibcSystemPath}) {
+        std::ifstream in(std::filesystem::path(winapk::android_host_path(path)), std::ios::binary);
+        std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(path, file == image, "the file there is the image");
+    }
+    uint64_t bias = 0;
+    for (const auto& v : linker->phdr_views()) {
+        if (std::strcmp(v.file, winapk::kLibcLibraryPath) == 0) bias = v.bias;
+    }
+    check("dl_iterate_phdr lists it", bias != 0);
+    if (!bias) return;
+    bool forwarded = true;
+    std::string unforwarded;
+    for (const char* name : kLibcExports) {
+        if (libc_stub_target(reinterpret_cast<const uint8_t*>(bias + winapk::libc_stand_in_symbol(name))) == 0) {
+            forwarded = false;
+            unforwarded += std::string(unforwarded.empty() ? "" : ", ") + name;
+        }
+    }
+    check("every function forwards somewhere", forwarded, unforwarded);
+    // dlopen("libc.so") is the shim's libc, as an app's dlopen of libc is the one it links against:
+    // its connect is not the stand-in's (Android's namespaces keep the platform copy private).
+    std::string error;
+    void* libc = linker->open("libc.so", winapk::GuestLinker::kRtldNow, &error);
+    const void* via_dlsym = libc ? linker->lookup(libc, "connect", nullptr, &error) : nullptr;
+    check("dlsym(dlopen(\"libc.so\"), \"connect\") is not the stand-in's",
+          via_dlsym != reinterpret_cast<const void*>(bias + winapk::libc_stand_in_symbol("connect")));
+    winapk::GuestLinker::AddrInfo info{};
+    const void* connect = reinterpret_cast<const void*>(bias + winapk::libc_stand_in_symbol("connect"));
+    check("dladdr names connect", linker->describe(connect, &info) && info.symbol &&
+                                      std::strcmp(info.symbol, "connect") == 0 &&
+                                      std::strcmp(info.file, winapk::kLibcLibraryPath) == 0);
+}
 
 }  // namespace
 
@@ -174,6 +257,8 @@ int main() {
     check("what the hook wrote stays", dex[0x200] == 0xA0 && dex[0x201] == 0xA1 && dex[0x202] == 0xA2);
     check("no such class: nothing called", !winapk::art_load_class(dex.data(), dex.size(), 3) && g_seen.calls == 3);
     check("not a DEX: nothing called", !winapk::art_load_class(dex.data() + 1, dex.size() - 1, 0) && g_seen.calls == 3);
+
+    libc_stand_in_checks(&linker);
 
     std::error_code ec;
     std::filesystem::remove_all(root, ec);

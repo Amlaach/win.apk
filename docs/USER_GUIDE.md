@@ -119,7 +119,13 @@ To update an app, open or drop a newer file of it: there is no separate
 update button. A file older than the installed version asks first (**Replace
 ... with an older version?**; Enter is **Cancel**), since what the app saved
 with the newer version may not work with the older one; **Cancel** keeps the
-installed version. An app open in a window has to be closed first; what runs of
+installed version. A file signed by another developer than the installed
+app asks too (**Replace ... with a copy from another developer?**; Enter is
+**Cancel**): it would get the app's data, sign-ins included, and a phone does
+not install it over the app. So does a file whose signature does not verify.
+An app that asks to install such an update (a store, an app's own updater)
+gets the same warning, naming the app that asks; an older version it asks
+for is refused. An app open in a window has to be closed first; what runs of
 it with no window (started in the background for another app, with Google
 services on, and Google's own apps) is stopped for the update, as Android
 stops an app it updates.
@@ -497,6 +503,16 @@ An app's window follows Windows' reading layout for right-to-left users: its
 title bar is mirrored, while the app draws its own layout as it would on a
 phone.
 
+## Language and country
+
+Apps see your Windows display language as the phone's language. The country
+an app is told you are in (the one a phone takes from its SIM card and mobile
+network) is Windows' **Settings > Time & language > Region > Country or
+region**, not the language's: Windows shown in English (United States) with
+Country or region set to Israel tells apps Israel, as a phone in English would.
+An app that pre-selects your country or allows sign-in only from some countries
+goes by it; change it there and open the app again.
+
 ## Screen readers
 
 Narrator, NVDA, JAWS and any other UI Automation tool can read an app's
@@ -658,10 +674,20 @@ camera or one that faces you. Every webcam is offered to apps both as the
 phone's back camera and as its front one, so an app that wants the rear
 camera finds one. An app sees the webcam's autofocus and light only when the
 webcam's driver offers them; otherwise it is a fixed-focus camera without a
-flash. **Cheque scanning** in the banks' apps (Hapoalim, Leumi, Mercantile)
-needs a webcam that autofocuses at short range and does 1280×720: the
-scanner rejects blurry pictures, and most fixed-focus webcams cannot focus
-on a cheque held close. Location comes from
+flash. A picture file can stand in for the camera, at the size and in the
+form the app asks for (a photo you took with your phone, upright as the phone
+saved it): while an app uses the back camera, a **Picture file** button hangs
+under its window (inside its corner when the window is maximized), and
+**Back to camera** then returns to the webcam. Nothing pops up for apps in
+general. **Cheque scanning** in the banks' apps (Hapoalim, Leumi, Mercantile)
+needs a sharp picture of the cheque: a webcam that autofocuses at short range
+and does 1280×720, or a photo of the cheque taken with a phone. When their scan
+screen starts the camera, Win.apk asks **PC camera** or **Picture file…** (most
+fixed-focus webcams cannot focus on a cheque held close, and the scanner
+rejects blurry pictures). The answer lasts for that scan: once the camera has
+been off for a few seconds, the next scan asks again, so a cheque's photo is
+never used for the next cheque.
+Location comes from
 Windows' location service; when Windows denies it, Win.apk opens the Windows
 location settings page once per run.
 

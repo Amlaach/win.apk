@@ -1712,8 +1712,90 @@ std::vector<uint8_t> encode_jpeg(const Picture& pic) {
     return out;
 }
 
-// A picture file the user chooses (any format WIC decodes), as BGRA.
-bool choose_picture(HWND owner, Picture* out) {
+// The EXIF orientation's turn as WIC's flip-rotator does it (DirectXTK's
+// table): 1 upright, 3 upside down, 6 needs a quarter turn clockwise, 8 one
+// anticlockwise, the even ones and 5/7 mirrored too.
+WICBitmapTransformOptions exif_transform(UINT orientation) {
+    switch (orientation) {
+        case 2: return WICBitmapTransformFlipHorizontal;
+        case 3: return WICBitmapTransformRotate180;
+        case 4: return WICBitmapTransformFlipVertical;
+        case 5: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+        case 6: return WICBitmapTransformRotate90;
+        case 7: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+        case 8: return WICBitmapTransformRotate270;
+        default: return WICBitmapTransformRotate0;
+    }
+}
+
+// A frame's EXIF orientation (1 when it has none): a phone's photo is stored
+// as the sensor saw it and says how to turn it upright.
+UINT exif_orientation(IWICBitmapFrameDecode* frame) {
+    Com<IWICMetadataQueryReader> q;
+    if (FAILED(frame->GetMetadataQueryReader(&q))) return 1;
+    for (const wchar_t* name : {L"System.Photo.Orientation", L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        UINT o = 0;
+        if (SUCCEEDED(q->GetMetadataByName(name, &v)) && v.vt == VT_UI2) o = v.uiVal;
+        PropVariantClear(&v);
+        if (o >= 1 && o <= 8) return o;
+    }
+    return 1;
+}
+
+// A picture file (any format WIC decodes), upright (its EXIF orientation
+// applied), as BGRA. COM must be initialized on the calling thread.
+// `max_side` > 0 shrinks a larger picture (WIC's Fant scaler, as it decodes) so
+// neither side passes it: a picture standing in for a camera is only ever fitted
+// into a capture size, and a 50-megapixel photo whole is 200 MB twice over (here
+// and in Java). 0 keeps the size (the capture screen hands the file on as is).
+bool load_picture(const wchar_t* path, Picture* out, UINT max_side = 0) {
+    Com<IWICImagingFactory> wic;
+    Com<IWICBitmapDecoder> decoder;
+    Com<IWICBitmapFrameDecode> frame;
+    Com<IWICBitmapFlipRotator> upright;
+    Com<IWICBitmapScaler> smaller;
+    Com<IWICFormatConverter> bgra;
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                              &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) {
+        return false;
+    }
+    IWICBitmapSource* src = frame.p;
+    const WICBitmapTransformOptions turn = exif_transform(exif_orientation(frame.p));
+    if (turn != WICBitmapTransformRotate0 && SUCCEEDED(wic->CreateBitmapFlipRotator(&upright)) &&
+        SUCCEEDED(upright->Initialize(frame.p, turn))) {
+        src = upright.p;
+    }
+    UINT sw = 0, sh = 0;
+    if (max_side && SUCCEEDED(src->GetSize(&sw, &sh)) && (sw > max_side || sh > max_side)) {
+        const double k = static_cast<double>(max_side) / (sw > sh ? sw : sh);
+        const UINT tw = sw > sh ? max_side : static_cast<UINT>(sw * k + 0.5);
+        const UINT th = sw > sh ? static_cast<UINT>(sh * k + 0.5) : max_side;
+        if (FAILED(wic->CreateBitmapScaler(&smaller)) ||
+            FAILED(smaller->Initialize(src, tw ? tw : 1, th ? th : 1, WICBitmapInterpolationModeFant))) {
+            return false;
+        }
+        src = smaller.p;
+    }
+    const bool ok = SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
+                    SUCCEEDED(bgra->Initialize(src, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr,
+                                               0, WICBitmapPaletteTypeCustom)) &&
+                    SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384;
+    if (!ok) return false;
+    out->width = static_cast<int>(w);
+    out->height = static_cast<int>(h);
+    out->px.assign(static_cast<size_t>(w) * h, 0);
+    if (FAILED(bgra->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(out->px.data())))) return false;
+    for (uint32_t& p : out->px) p |= 0xFF000000u;  // a JPEG has no alpha: transparency becomes the colour as is
+    return true;
+}
+
+// A picture file the user chooses (any format WIC decodes), as BGRA; `max_side` as load_picture's.
+bool choose_picture(HWND owner, Picture* out, UINT max_side = 0) {
     Com<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
         return false;
@@ -1728,27 +1810,9 @@ bool choose_picture(HWND owner, Picture* out) {
     Com<IShellItem> item;
     wchar_t* path = nullptr;
     if (FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return false;
-    Com<IWICImagingFactory> wic;
-    Com<IWICBitmapDecoder> decoder;
-    Com<IWICBitmapFrameDecode> frame;
-    Com<IWICFormatConverter> bgra;
-    UINT w = 0, h = 0;
-    const bool ok =
-        SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
-        SUCCEEDED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                 &decoder)) &&
-        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
-        SUCCEEDED(bgra->Initialize(frame.p, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0,
-                                   WICBitmapPaletteTypeCustom)) &&
-        SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384;
+    const bool ok = load_picture(path, out, max_side);
     CoTaskMemFree(path);
-    if (!ok) return false;
-    out->width = static_cast<int>(w);
-    out->height = static_cast<int>(h);
-    out->px.assign(static_cast<size_t>(w) * h, 0);
-    if (FAILED(bgra->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(out->px.data())))) return false;
-    for (uint32_t& p : out->px) p |= 0xFF000000u;  // a JPEG has no alpha: transparency becomes the colour as is
-    return true;
+    return ok;
 }
 
 void capture_command(CaptureUi& ui, int id) {
@@ -1998,6 +2062,306 @@ jboolean JNICALL Capture_capture(JNIEnv* env, jclass cls, jlong id) {
     return JNI_TRUE;
 }
 
+
+// ---- the picture button (CameraBridge.Pictures) ------------------------------------
+//
+// While an app captures from a back camera, a small button under its window (inside its corner when there is no
+// room under it) offers a picture file
+// instead ("Picture file"), and while a picture stands in for the camera, the way back ("Back to camera"). It
+// never asks anything by itself: the user who has a better picture than the webcam's presses it. A popup owned by
+// the app's window (above it, never activated, so the app keeps the keyboard), on a thread of its own that follows
+// the window every 250 ms and hides with it. A press calls CameraBridge.macapkPictureButton on a thread attached
+// for it; CameraBridge decides (a file dialog, or back to the camera) and sets the button's state.
+
+constexpr UINT_PTR kTimerFollow = 1;
+constexpr UINT kMsgButtonState = WM_APP + 21;
+constexpr int kButtonHeightDip = 32, kButtonMarginDip = 12, kButtonPadDip = 12;
+
+std::mutex g_button_lock;
+std::thread g_button_thread;
+HWND g_button = nullptr;
+std::atomic<int> g_button_state{0};  // 0 hidden, 1 "Picture file", 2 "Back to camera"
+JavaVM* g_button_vm = nullptr;
+jclass g_bridge_cls = nullptr;
+
+const wchar_t* button_text(int state) {
+    static const bool he = ui_hebrew();
+    if (state == 2) return he ? L"חזרה למצלמה" : L"Back to camera";
+    return he ? L"תמונה מקובץ" : L"Picture file";
+}
+
+bool apps_dark() {
+    DWORD v = 1, n = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS &&
+           v == 0;
+}
+
+HWND button_owner() {
+    const auto w = static_cast<HWND>(window_handle());
+    return w ? GetAncestor(w, GA_ROOT) : nullptr;
+}
+
+// The button's size and place, in screen pixels; false when the window is not on screen.
+bool button_rect(HWND self, RECT* out) {
+    const auto app = static_cast<HWND>(window_handle());
+    const HWND owner = button_owner();
+    if (!app || !owner || !IsWindowVisible(owner) || IsIconic(owner)) return false;
+    int px = 0, py = 0, pw = 0, ph = 0;
+    if (!window_phone_rect(&px, &py, &pw, &ph)) {
+        RECT c{};
+        GetClientRect(app, &c);
+        pw = c.right;
+        ph = c.bottom;
+    }
+    const int dpi = static_cast<int>(dpi_of(app));
+    auto dip_px = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    HDC dc = GetDC(self);
+    HFONT font = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ old = SelectObject(dc, font);
+    SIZE sz{};
+    const wchar_t* t = button_text(g_button_state.load());
+    GetTextExtentPoint32W(dc, t, static_cast<int>(wcslen(t)), &sz);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(self, dc);
+    const int h = dip_px(kButtonHeightDip);
+    const int w = sz.cx + h + dip_px(kButtonPadDip) * 2;  // the icon's square, then the text
+    // Under the window, centred, as a tab hanging from its bottom edge: nothing of the app is covered (a cheque
+    // scanner's preview has its code line along the bottom, and every corner holds some app's controls). Where
+    // there is no room under it (maximized, or at the screen's bottom), inside the phone area's bottom left corner.
+    RECT win{};
+    GetWindowRect(owner, &win);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi);
+    const int gap = dip_px(4);
+    if (!IsZoomed(owner) && win.bottom + gap + h <= mi.rcWork.bottom) {
+        const int x = (win.left + win.right - w) / 2;
+        *out = RECT{x, win.bottom + gap, x + w, win.bottom + gap + h};
+        return true;
+    }
+    // The phone area in screen pixels. Both corners: in a mirrored (Hebrew, WS_EX_LAYOUTRTL) window client x runs
+    // from the right edge, so one corner alone lands the button beyond the window's other side.
+    POINT a{px, py}, b{px + pw, py + ph};
+    ClientToScreen(app, &a);
+    ClientToScreen(app, &b);
+    const int left = std::min(a.x, b.x), bottom = std::max(a.y, b.y);
+    const int x = left + dip_px(kButtonMarginDip), y = bottom - dip_px(kButtonMarginDip) - h;
+    *out = RECT{x, y, x + w, y + h};
+    return true;
+}
+
+void button_place(HWND hwnd) {
+    RECT r{};
+    if (g_button_state.load() == 0 || !button_rect(hwnd, &r)) {
+        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
+        return;
+    }
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    if (!EqualRect(&now, &r)) {
+        SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        const HRGN rgn = CreateRoundRectRgn(0, 0, r.right - r.left + 1, r.bottom - r.top + 1, r.bottom - r.top,
+                                            r.bottom - r.top);
+        SetWindowRgn(hwnd, rgn, TRUE);
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+}
+
+void button_paint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT c{};
+    GetClientRect(hwnd, &c);
+    const bool dark = apps_dark();
+    const COLORREF bg = dark ? RGB(0x2B, 0x2B, 0x2B) : RGB(0xFF, 0xFF, 0xFF);
+    const COLORREF border = dark ? RGB(0x5A, 0x5A, 0x5A) : RGB(0xC8, 0xC8, 0xC8);
+    const COLORREF ink = dark ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x1A, 0x1A, 0x1A);
+    HBRUSH b = CreateSolidBrush(bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
+    RoundRect(dc, 0, 0, c.right, c.bottom, c.bottom, c.bottom);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(pen);
+    const int dpi = static_cast<int>(dpi_of(hwnd));
+    const int state = g_button_state.load();
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, ink);
+    // The icon: Windows' own glyphs (Segoe Fluent Icons on 11, Segoe MDL2 Assets on 10): a photo, or a camera.
+    HFONT icons = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                              L"Segoe MDL2 Assets");
+    HFONT text = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const int pad = MulDiv(kButtonPadDip, dpi, 96);
+    const bool he = ui_hebrew();
+    // Hebrew reads from the right: the icon on the right, the text to its left.
+    RECT icon_r = he ? RECT{c.right - pad - c.bottom * 3 / 4, 0, c.right - pad / 2, c.bottom}
+                     : RECT{pad / 2, 0, pad / 2 + c.bottom * 3 / 4, c.bottom};
+    RECT text_r = he ? RECT{pad, 0, icon_r.left, c.bottom} : RECT{icon_r.right, 0, c.right - pad, c.bottom};
+    HGDIOBJ of = SelectObject(dc, icons);
+    const wchar_t glyph[2] = {state == 2 ? L'' : L'', 0};
+    DrawTextW(dc, glyph, 1, &icon_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, text);
+    DrawTextW(dc, button_text(state), -1, &text_r,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | (he ? DT_RTLREADING : 0));
+    SelectObject(dc, of);
+    DeleteObject(icons);
+    DeleteObject(text);
+    EndPaint(hwnd, &ps);
+}
+
+// One press at a time: a second click while the first's file dialog is open (or its switch runs) does nothing,
+// rather than open a second dialog and switch twice.
+std::atomic<bool> g_button_busy{false};
+
+void button_pressed() {
+    JavaVM* vm = g_button_vm;
+    jclass cls = g_bridge_cls;
+    if (!vm || !cls) return;
+    if (g_button_busy.exchange(true)) return;
+    std::thread([vm, cls] {
+        JNIEnv* env = nullptr;
+        if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) == JNI_OK) {
+            jmethodID m = env->GetStaticMethodID(cls, "macapkPictureButton", "()V");
+            if (m) env->CallStaticVoidMethod(cls, m);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            vm->DetachCurrentThread();
+        }
+        g_button_busy = false;
+    }).detach();
+}
+
+LRESULT CALLBACK button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));  // IDC_HAND
+            return TRUE;
+        case WM_LBUTTONUP: button_pressed(); return 0;
+        case WM_TIMER:
+            if (wp == kTimerFollow) button_place(hwnd);
+            return 0;
+        case kMsgButtonState:  // a new text: its width, and a repaint
+            button_place(hwnd);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: button_paint(hwnd); return 0;
+        default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void button_thread(HWND owner) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = button_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"WinApkCameraPictureButton";
+    RegisterClassExW(&wc);
+    const HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"WinApkCameraPictureButton",
+                                      button_text(1), WS_POPUP, 0, 0, 1, 1, owner, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+    {
+        std::lock_guard<std::mutex> hold(g_button_lock);
+        g_button = hwnd;
+    }
+    if (!hwnd) return;
+    SetTimer(hwnd, kTimerFollow, 250, nullptr);
+    button_place(hwnd);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+// The button's state: 0 hidden, 1 "Picture file", 2 "Back to camera". Its window is made on first use, for the
+// app's window as it is then (nothing without one: headless).
+void set_picture_button(int state) {
+    g_button_state = state;
+    std::lock_guard<std::mutex> hold(g_button_lock);
+    if (g_button) {
+        PostMessageW(g_button, kMsgButtonState, 0, 0);
+        return;
+    }
+    if (state == 0 || g_button_thread.joinable()) return;
+    const HWND owner = button_owner();
+    if (!owner) return;
+    g_button_thread = std::thread(button_thread, owner);
+    g_button_thread.detach();
+}
+
+// A picture standing in for a camera: at most this on a side (a 4K capture size keeps every pixel; 64 MB at most).
+constexpr UINT kPictureMaxSide = 4096;
+
+jintArray picture_to_java(JNIEnv* env, const Picture& pic, jintArray dims) {
+    if (pic.empty() || !dims || env->GetArrayLength(dims) < 2) return nullptr;
+    const jsize n = static_cast<jsize>(pic.px.size());
+    jintArray out = env->NewIntArray(n);
+    if (!out) return nullptr;
+    // BGRA bytes are 0xAARRGGBB as a little-endian int: Java's ARGB.
+    env->SetIntArrayRegion(out, 0, n, reinterpret_cast<const jint*>(pic.px.data()));
+    const jint wh[2] = {pic.width, pic.height};
+    env->SetIntArrayRegion(dims, 0, 2, wh);
+    return out;
+}
+
+// A picture file the user chooses over the app's window (a file dialog on a single-threaded apartment thread of
+// its own, as the capture screen's), or null for a cancel or a file WIC cannot read.
+jintArray JNICALL Cam_pickPicture(JNIEnv* env, jclass, jintArray dims) {
+    const auto app = static_cast<HWND>(window_handle());
+    if (!app) return nullptr;
+    const HWND owner = GetAncestor(app, GA_ROOT);
+    Picture pic;
+    bool ok = false;
+    std::thread t([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ok = choose_picture(owner, &pic, kPictureMaxSide);
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    t.join();
+    std::fprintf(stderr, "[camera] picture button: %s\n",
+                 ok ? ("a picture, " + std::to_string(pic.width) + "x" + std::to_string(pic.height)).c_str()
+                    : "no picture chosen");
+    return ok ? picture_to_java(env, pic, dims) : nullptr;
+}
+
+void JNICALL Cam_setPictureButton(JNIEnv* env, jclass cls, jint state) {
+    if (!g_button_vm) {
+        JavaVM* vm = nullptr;
+        if (env->GetJavaVM(&vm) == JNI_OK) {
+            g_bridge_cls = static_cast<jclass>(env->NewGlobalRef(cls));
+            g_button_vm = vm;
+        }
+    }
+    set_picture_button(state);
+}
+
+jintArray JNICALL Cam_loadPicture(JNIEnv* env, jclass, jstring path, jintArray dims) {
+    if (!path) return nullptr;
+    const jchar* chars = env->GetStringChars(path, nullptr);
+    if (!chars) return nullptr;
+    std::wstring w(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(env->GetStringLength(path)));
+    env->ReleaseStringChars(path, chars);
+    Picture pic;
+    bool ok = false;
+    std::thread t([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ok = load_picture(w.c_str(), &pic, kPictureMaxSide);
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    t.join();
+    return ok ? picture_to_java(env, pic, dims) : nullptr;
+}
+
 constexpr const char* kCaptureCls = "com.macapk.loader.CameraCaptureHandler";
 
 constexpr const char* kCls = "com.macapk.loader.CameraBridge";
@@ -2039,6 +2403,9 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeLatestTimestamp", "(J)J", Cam_latestTimestamp),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestRgba", "(JLjava/nio/ByteBuffer;[I)J", Cam_copyLatestRgba),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestArgb", "(J[I[I)J", Cam_copyLatestArgb),
+    WINAPK_HOST_NATIVE(kCls, "nativePickPicture", "([I)[I", Cam_pickPicture),
+    WINAPK_HOST_NATIVE(kCls, "nativeSetPictureButton", "(I)V", Cam_setPictureButton),
+    WINAPK_HOST_NATIVE(kCls, "nativeLoadPicture", "(Ljava/lang/String;[I)[I", Cam_loadPicture),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeAvailable", "()Z", Capture_available),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeCapture", "(J)Z", Capture_capture),
 };
