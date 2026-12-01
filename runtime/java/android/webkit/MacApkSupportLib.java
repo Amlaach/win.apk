@@ -22,7 +22,7 @@ import java.util.function.Consumer;
  * Proxy over our handlers, and its objects come to us as handlers). Before this the class was not
  * there and androidx reported no feature at all.
  *
- * Two features, as Chromium names them in getSupportedFeatures:
+ * Three features, as Chromium names them in getSupportedFeatures:
  *
  *  - WEB_MESSAGE_LISTENER (WebViewCompat.addWebMessageListener): a {@code window.<name>} object with
  *    postMessage, onmessage and add/removeEventListener in every frame whose origin matches the
@@ -35,13 +35,18 @@ import java.util.function.Consumer;
  *    document creation, before the page's own, in every frame whose origin matches, each script
  *    on its own (a script that throws or does not parse stops only itself). It runs inside an
  *    {@code if} block, so its top-level let/const/class stay in that block.
+ *  - ALGORITHMIC_DARKENING (WebSettingsCompat.setAlgorithmicDarkeningAllowed): answered by the
+ *    WebView's own WebSettings, reached through getWebkitToCompatConverter().convertSettings.
+ *    The feature has a framework API on API 33+, so WebViewFeature.isFeatureSupported says yes,
+ *    but androidx sets it only through the glue: with no glue it threw "not supported by the
+ *    current version of the framework and the current WebView APK" (Hebrew Calendar's web screens).
  *
  * Origin rules are Android's: "*", or SCHEME://HOST[:PORT] where HOST may start with "*." for its
  * subdomains (not the domain itself); a default port may be left out; nothing else is accepted.
  */
 public final class MacApkSupportLib {
-    /** What a device's WebView answers for these two (androidx checks the ":1" one). */
-    static final String[] FEATURES = {"WEB_MESSAGE_LISTENER", "DOCUMENT_START_SCRIPT:1"};
+    /** What a device's WebView answers for these (androidx checks the ":1" one). */
+    static final String[] FEATURES = {"WEB_MESSAGE_LISTENER", "DOCUMENT_START_SCRIPT:1", "ALGORITHMIC_DARKENING"};
 
     /** WebView2's origin for file: pages (windows/host/webview_file_urls.h kFileOrigin). */
     static final String FILE_ORIGIN = "https://winapk-file.example";
@@ -54,6 +59,26 @@ public final class MacApkSupportLib {
             switch (name) {
                 case "getSupportedFeatures": return FEATURES.clone();
                 case "createWebView": return provider(((WebView) a[0]).macapkMessaging());
+                case "getWebkitToCompatConverter": return CONVERTER;
+                default: throw unsupported(name);
+            }
+        });
+    }
+
+    /** WebkitToCompatConverterBoundaryInterface: a framework object to its glue handler. */
+    private static final InvocationHandler CONVERTER = handler("WebkitToCompatConverter", (name, a) -> {
+        if (name.equals("convertSettings")) return settings((WebSettings) a[0]);
+        throw unsupported(name);
+    });
+
+    /** WebSettingsBoundaryInterface over one WebSettings: ALGORITHMIC_DARKENING. */
+    static InvocationHandler settings(WebSettings s) {
+        return handler("WebSettings", (name, a) -> {
+            switch (name) {
+                case "setAlgorithmicDarkeningAllowed":
+                    s.setAlgorithmicDarkeningAllowed((Boolean) a[0]);
+                    return null;
+                case "isAlgorithmicDarkeningAllowed": return s.isAlgorithmicDarkeningAllowed();
                 default: throw unsupported(name);
             }
         });
