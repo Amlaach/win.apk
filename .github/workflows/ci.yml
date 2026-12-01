@@ -811,7 +811,7 @@ jobs:
           # androidx.webkit's glue (org.chromium.support_lib_glue), from WebView.getWebViewClassLoader():
           # without it a feature with a framework API, ALGORITHMIC_DARKENING, threw (Hebrew Calendar).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-views.jar)"
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/webview-support-lib-test \
             windows/test/java/android/webkit/WebViewSupportLibTest.java
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/webview-support-lib-test);$cp" android.webkit.WebViewSupportLibTest 2>&1 | tee webview-support-lib-test.log
