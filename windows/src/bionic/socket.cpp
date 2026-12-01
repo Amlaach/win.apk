@@ -295,6 +295,7 @@ int netlink_socket(int type, int protocol);
 int64_t netlink_send(NetlinkRoute& s, const void* buf, size_t n);
 int64_t netlink_recv(NetlinkRoute& s, void* buf, size_t n, int flags);
 bool interface_ioctl(int request, void* arg, int* result);
+bool is_datagram(SOCKET s);  // below, with the socket options
 
 class Socket final : public FdObject {
 public:
@@ -388,6 +389,28 @@ public:
         fd_notify();
         return r;
     }
+    // A read of a datagram longer than the buffer. Winsock fails it with WSAEMSGSIZE, having filled the
+    // buffer with the datagram's first bytes (and, unless peeking, dropped the rest). Linux returns those
+    // bytes, or with MSG_TRUNC (0x20) the datagram's whole length, and recvmsg sets MSG_TRUNC in its flags.
+    // Dart's RawDatagramSocket asks whether a datagram is waiting with a 1-byte MSG_PEEK recvfrom: the
+    // error said "none", and its read event never came (an NTP answer never arrived, issue #375).
+    // `whole`: datagram_length(), the length MSG_TRUNC asks for (-1 otherwise); `*cut`: the datagram was.
+    int64_t received_datagram(int r, size_t n, int flags, int whole, bool* cut = nullptr) {
+        if (r == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE) {
+            r = static_cast<int>(std::min<size_t>(n, INT_MAX));
+            if (cut) *cut = true;
+        }
+        if (r != SOCKET_ERROR && (flags & 0x20) && whole > r) r = whole;
+        return received(r);
+    }
+    // The length of the datagram waiting, looked at before a read that asks for it with MSG_TRUNC; -1
+    // when it is not asked for, on a stream socket (where MSG_TRUNC means something else), or when none
+    // is waiting (a blocking socket waits for one here, as its read would).
+    int datagram_length(int flags) {
+        if (!(flags & 0x20) || pair_type_ || !is_datagram(s_)) return -1;
+        static thread_local std::vector<char> scratch(65536);  // the largest UDP datagram
+        return ::recv(s_, scratch.data(), static_cast<int>(scratch.size()), MSG_PEEK);
+    }
     // `broken_pipe`: send's own errors for a connection that is gone are EPIPE.
     int64_t sent(int r, bool broken_pipe = false) {
         if (r != SOCKET_ERROR) {
@@ -445,8 +468,10 @@ public:
             return framed_recv(&v, 1, flags, nullptr, nullptr);
         }
         if (would_block(flags, 0x1)) return -1;
-        return received(::recv(s_, static_cast<char*>(buf), static_cast<int>(std::min<size_t>(n, INT_MAX)),
-                               host_msg_flags(flags)));
+        const int whole = datagram_length(flags);
+        return received_datagram(::recv(s_, static_cast<char*>(buf), static_cast<int>(std::min<size_t>(n, INT_MAX)),
+                                        host_msg_flags(flags)),
+                                 n, flags, whole);
     }
     int64_t send_flags(const void* buf, size_t n, int flags) {
         if (pair_type_) {
@@ -982,13 +1007,14 @@ WINAPK_GUEST_ABI int64_t g_recvfrom(int fd, void* buf, size_t n, int flags, void
         return s->recv_flags(buf, n, flags);
     }
     if (s->would_block(flags, 0x1)) return -1;
+    const int whole = s->datagram_length(flags);
     sockaddr_storage h{};
     int hl = sizeof(h);
-    const int r = ::recvfrom(s->handle(), static_cast<char*>(buf), static_cast<int>(n), Socket::host_msg_flags(flags),
-                             reinterpret_cast<sockaddr*>(&h), &hl);
-    if (r == SOCKET_ERROR) return fail_wsa();
-    if (addr && len) to_guest(h, hl, addr, len);
-    return s->received(r);
+    const int r = ::recvfrom(s->handle(), static_cast<char*>(buf), static_cast<int>(std::min<size_t>(n, INT_MAX)),
+                             Socket::host_msg_flags(flags), reinterpret_cast<sockaddr*>(&h), &hl);
+    const int64_t got = s->received_datagram(r, n, flags, whole);
+    if (got >= 0 && addr && len) to_guest(h, hl, addr, len);
+    return got;
 }
 
 // struct cmsghdr (x86_64): len (size_t), level, type, then the data, each header 8-aligned.
@@ -1080,18 +1106,24 @@ WINAPK_GUEST_ABI int64_t g_recvmsg(int fd, GuestMsghdr* m, int flags) {
     if (s->would_block(flags, 0x1)) return -1;
     std::vector<WSABUF> bufs(m->iovlen);
     for (size_t i = 0; i < m->iovlen; ++i) bufs[i] = {static_cast<ULONG>(m->iov[i].len), static_cast<char*>(m->iov[i].base)};
+    const int whole = s->datagram_length(flags);
+    size_t room = 0;  // what the iovecs hold: a cut datagram fills them
+    for (size_t i = 0; i < m->iovlen; ++i) room += m->iov[i].len;
     sockaddr_storage h{};
     INT hl = sizeof(h);
     DWORD got = 0, wflags = static_cast<DWORD>(Socket::host_msg_flags(flags));
-    if (WSARecvFrom(s->handle(), bufs.data(), static_cast<DWORD>(bufs.size()), &got, &wflags,
-                    m->name ? reinterpret_cast<sockaddr*>(&h) : nullptr, m->name ? &hl : nullptr, nullptr,
-                    nullptr) != 0) {
-        return fail_wsa();
-    }
+    const int r = WSARecvFrom(s->handle(), bufs.data(), static_cast<DWORD>(bufs.size()), &got, &wflags,
+                              m->name ? reinterpret_cast<sockaddr*>(&h) : nullptr, m->name ? &hl : nullptr, nullptr,
+                              nullptr) != 0
+                      ? SOCKET_ERROR
+                      : static_cast<int>(got);
+    bool cut = (wflags & MSG_PARTIAL) != 0;
+    const int64_t n = s->received_datagram(r, room, flags, whole, &cut);
+    if (n < 0) return n;
     if (m->name) to_guest(h, hl, m->name, &m->namelen);
     m->controllen = 0;  // no ancillary data on a Winsock socket
-    m->flags = (wflags & MSG_PARTIAL) ? 0x20 : 0;  // MSG_TRUNC
-    return s->received(static_cast<int>(got));
+    m->flags = cut ? 0x20 : 0;  // MSG_TRUNC
+    return n;
 }
 
 WINAPK_GUEST_ABI int g_getsockname(int fd, void* addr, uint32_t* len) {
