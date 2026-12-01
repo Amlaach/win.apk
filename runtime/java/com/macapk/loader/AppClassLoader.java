@@ -975,6 +975,9 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
      *  {@link #GMS_CHILD_FIRST} gate below since it is the identical mechanism
      *  (app's bundled copy wins; our shadow is the fallback for an app that
      *  bundled nothing, via the existing ClassNotFoundException catch).
+     *  Not for the org.apache.http classes Android itself answers first, the
+     *  boot class path's and the legacy library's (whose classes do take each
+     *  other across the boundary): {@link #apacheHttpFromPlatform}.
      *
      *  Also reflected by name from debug/dexconv_verify/VerifyCheck.java --
      *  same rename caveat as GMS_CHILD_FIRST_PREFIXES above. This is the
@@ -1011,6 +1014,76 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         // provider at LOWEST preference either way.
         "org.bouncycastle.",
     };
+
+    /** The org.apache.http classes Android keeps on its BOOT class path
+     *  (frameworks/base/core/java/org/apache/http, runtime/java here): the boot
+     *  loader answers them before any app's dex, so an app bundling httpcore
+     *  links its own classes against these. Child-first, an app's HttpParams
+     *  and the legacy library's ConnManagerParams (which takes the boot one)
+     *  met as two HttpParams: LinkageError (Hebrew Calendar, GitHub #266). */
+    private static final java.util.Set<String> APACHE_HTTP_BOOT = java.util.Set.of(
+        "org.apache.http.conn.ConnectTimeoutException",
+        "org.apache.http.conn.scheme.HostNameResolver",
+        "org.apache.http.conn.scheme.LayeredSocketFactory",
+        "org.apache.http.conn.scheme.SocketFactory",
+        "org.apache.http.conn.ssl.AbstractVerifier",
+        "org.apache.http.conn.ssl.AllowAllHostnameVerifier",
+        "org.apache.http.conn.ssl.BrowserCompatHostnameVerifier",
+        "org.apache.http.conn.ssl.SSLSocketFactory",
+        "org.apache.http.conn.ssl.StrictHostnameVerifier",
+        "org.apache.http.conn.ssl.X509HostnameVerifier",
+        "org.apache.http.params.CoreConnectionPNames",
+        "org.apache.http.params.HttpConnectionParams",
+        "org.apache.http.params.HttpParams");
+
+    /** The org.apache.http classes of the org.apache.http.legacy library
+     *  (thirdparty/apache-http-legacy), listed by build_java.sh beside this
+     *  class; empty when the build had no library. */
+    private static volatile java.util.Set<String> apacheHttpLegacy;
+    private static java.util.Set<String> apacheHttpLegacyClasses() {
+        java.util.Set<String> s = apacheHttpLegacy;
+        if (s != null) return s;
+        s = new java.util.HashSet<>();
+        try (java.io.InputStream in = AppClassLoader.class.getResourceAsStream("apache-http-legacy.txt")) {
+            if (in != null) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
+                for (String line; (line = r.readLine()) != null; ) {
+                    line = line.trim();
+                    if (!line.isEmpty()) s.add(line);
+                }
+            }
+        } catch (IOException e) {
+            NativeLog.w(TAG, "apache-http-legacy.txt: " + e);
+        }
+        apacheHttpLegacy = s;
+        return s;
+    }
+
+    /** -1 = not known yet, 0 = no, 1 = the app has org.apache.http.legacy on its
+     *  class path: it declares it (<uses-library>, required or not), or targets
+     *  API 27 or lower, which PackageManager gives it to unasked
+     *  (OrgApacheHttpLegacyUpdater). */
+    private volatile int apacheHttpLegacyApp = -1;
+    private boolean appUsesApacheHttpLegacy() {
+        int v = apacheHttpLegacyApp;
+        if (v >= 0) return v == 1;
+        Manifest m = Boot.macapkManifest();
+        if (m == null) return false;  // not booting an app (the install's loader): not cached
+        boolean uses = m.targetSdk <= 27 || m.usesLibraries.contains("org.apache.http.legacy");
+        apacheHttpLegacyApp = uses ? 1 : 0;
+        return uses;
+    }
+
+    /** Whether Android answers an org.apache.http class before the app's dex:
+     *  the boot class path's, and, for an app with the legacy library, the
+     *  library's (a shared library's loader comes before the app's own dex,
+     *  BaseDexClassLoader.findClass). Every other one, Win.apk's 4.3-API
+     *  stand-ins included, is the app's own copy first. */
+    private boolean apacheHttpFromPlatform(String dotted) {
+        return APACHE_HTTP_BOOT.contains(dotted)
+            || (appUsesApacheHttpLegacy() && apacheHttpLegacyClasses().contains(dotted));
+    }
 
     /** -1 = not yet probed, 0 = app does NOT use Play Asset Delivery against
      *  our shadow, 1 = it does. Cached: the probe (findResource) is done once. */
@@ -1086,6 +1159,7 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         for (String p : GMS_CHILD_FIRST_PREFIXES) {
             if (dotted.startsWith(p)) return true;
         }
+        if (dotted.startsWith("org.apache.http.") && apacheHttpFromPlatform(dotted)) return false;
         for (String p : CHILD_FIRST_MISC_PREFIXES) {
             if (dotted.startsWith(p)) return true;
         }
