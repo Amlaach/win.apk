@@ -970,6 +970,16 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/alias-test windows/test/java/com/macapk/loader/ActivityAliasTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/alias-test)" com.macapk.loader.ActivityAliasTest
+      - name: Run the Apache HTTP legacy test
+        run: |
+          # The org.apache.http classes of the boot class path, and of org.apache.http.legacy for an
+          # app that has it, before an app's own copy: Hebrew Calendar died with a LinkageError (#266).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/apache-http-test windows/test/java/com/macapk/loader/ApacheHttpLegacyTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
+            com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
+          grep -q "ALL PASSED" apache-http-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as

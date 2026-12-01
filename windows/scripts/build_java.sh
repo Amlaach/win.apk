@@ -147,6 +147,10 @@ fi
 if [[ -f "$APACHE_LEGACY" ]]; then
     # unzip -n: never overwrite a class compiled above.
     ( cd "$TMP" && unzip -qn "$APACHE_LEGACY" -x 'META-INF/*' )
+    # Its org.apache.http classes, which the app loader answers before an app's
+    # own copy when the app has the library (AppClassLoader.apacheHttpFromPlatform).
+    unzip -Z1 "$APACHE_LEGACY" | grep '^org/apache/http/.*\.class$' | sed -e 's/\.class$//' -e 's#/#.#g' \
+        > "$TMP/com/macapk/loader/apache-http-legacy.txt"
 fi
 ( cd "$TMP" && unzip -qn "$APKSIG" 'com/android/apksig/*' && mkdir -p apksig-legal && unzip -qo -d apksig-legal "$APKSIG" LICENSE )
 

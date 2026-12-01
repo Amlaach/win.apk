@@ -23,7 +23,10 @@ the framework against the JVM jar and unpack its classes into
 org.apache.http that Android keeps in its BOOT classpath (conn.ssl.*,
 conn.scheme.SocketFactory / LayeredSocketFactory / HostNameResolver,
 ConnectTimeoutException, ...) stays ours in runtime/java, as on a device. The 88
-hand-written classes this replaced were deleted.
+hand-written classes this replaced were deleted. `windows/scripts/build_java.sh`
+also lists the library's org.apache.http classes in `macapk-loader.jar`
+(`com/macapk/loader/apache-http-legacy.txt`): for an app that has the library,
+AppClassLoader answers them before the app's own copy, as a device does.
 
 Why: the Play Store's Phenotype path SUBCLASSES this library's connection-pool
 internals (tsccm.ConnPoolByRoute, DefaultRequestDirector, ...); only the real
