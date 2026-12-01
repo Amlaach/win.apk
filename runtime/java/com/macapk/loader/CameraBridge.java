@@ -429,7 +429,7 @@ public final class CameraBridge {
      */
     public static long open(int index) {
         long session = nat() ? nativeOpen(index) : Virtual.Open(index);
-        Pictures.opened(session);
+        Pictures.opened(session, index);
         return session;
     }
 
@@ -471,6 +471,7 @@ public final class CameraBridge {
     }
 
     public static void stop(long session) {
+        Pictures.stopped(session);
         session = Pictures.route(session);
         if (session < 0) Virtual.Stop(session); else if (session != NO_SESSION) nativeStop(session);
     }
@@ -837,27 +838,27 @@ public final class CameraBridge {
     //
     // A PC's webcam is often a poor stand-in for a phone's back camera: a
     // fixed-focus 640x480 webcam never gives a cheque scanner a picture sharp
-    // enough to read, and many PCs have no camera at all. So when an app opens a
-    // camera in a window, Win.apk asks which to give it: the PC's camera or a
-    // picture file (say, a photo of the cheque taken with a phone). A picture is
-    // then served as that camera: the sizes a phone's camera offers, and 30
-    // frames a second of the picture fitted into the size the app chose, down
-    // every path a webcam frame takes (YUV for an ImageReader or a preview
-    // callback, RGBA for a preview, a still).
+    // enough to read, and many PCs have no camera at all. So a picture file
+    // can be the camera: 30 frames a second of the picture, upright, fitted
+    // into the size the app chose, down every path a webcam frame takes (YUV
+    // for an ImageReader or a preview callback, RGBA for a preview, a still).
     //
-    // It is asked when a camera starts capturing, the moment an app shows it:
-    // an open alone is often a probe (an anti-fraud SDK opens every camera at
-    // the app's start to read its sizes). An app restarts its camera several
-    // times in a row (a screen that turns, a scanner that reopens it), so an
-    // answer holds while any camera of the app is open and for GRACE after the
-    // last one closes, and while it holds a picture answer the cameras offer a
-    // picture's sizes (an app that reopens then gets 1920x1080 even from a
-    // 640x480 webcam). A session already set to the webcam's size gets the
-    // picture at that size.
+    // Nothing pops up for an app in general. While an app captures from a back
+    // camera, a small button over its window offers "Picture file" (and then
+    // "Back to camera"); a picture chosen there stands in for the capturing
+    // sessions at the sizes they were set to. Only the cheque scanners Win.apk
+    // knows (KNOWN_SCANNERS, by their screen's class) are asked, in Win.apk's
+    // own dialog (Win.apk.exe camera-source), when they start the camera and
+    // before the size is fixed. An open alone asks nothing: an anti-fraud SDK
+    // opens every camera at a bank app's start to read its sizes. An answer
+    // holds while any camera of the app is open and for GRACE after the last
+    // closes (a scanner restarts its camera several times), and while a picture
+    // answer holds the cameras offer a picture's sizes (1920x1080 even from a
+    // 640x480 webcam).
     //
-    // WINAPK_CAMERA_PICTURE (or -Dwinapk.camera.picture): a picture file to use
-    // without asking (tests; a PC with no camera), or "off" never to ask.
-    // Nothing is asked without a window (a headless run gets the camera).
+    // WINAPK_CAMERA_PICTURE (or -Dwinapk.camera.picture): a picture file that
+    // answers for every app when its camera starts (tests; a PC with no
+    // camera), or "off". The torch's own open never gets a picture.
 
     /** A picture as 0xAARRGGBB pixels, rows top first. */
     public static final class Picture {
@@ -885,7 +886,7 @@ public final class CameraBridge {
         static final long GRACE_NS = 5_000_000_000L;
 
         private static final Object LOCK = new Object();
-        private static volatile boolean sDecided;    // an answer holds (asked at a start)
+        private static volatile boolean sDecided;    // an answer holds
         private static volatile Picture sAnswer;     // its picture; null: the camera itself
         private static volatile int sOpen;           // sessions open now
         private static volatile long sUntilNs;       // once none is open, the answer holds until then
@@ -893,9 +894,18 @@ public final class CameraBridge {
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
         private static final java.util.Set<Long> NEVER =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
-        /** A session started under a picture answer -> the picture session standing in for it. */
+        /** A session capturing now -> the facing of its camera. */
+        private static final java.util.Map<Long, Integer> STARTED =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        private static final java.util.Map<Long, Integer> FACING =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        /** A session under a picture answer -> the picture session standing in for it. */
         private static final java.util.Map<Long, Long> STAND_IN =
                 new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** The screens of the cheque scanners Win.apk knows, by their class's package: asked about when they
+         *  start the camera (Scanovate: Bank Hapoalim, Leumi, Mercantile). */
+        static final String[] KNOWN_SCANNERS = { "scanovatecheque.", "scanovate." };
 
         /** Whether the answer still holds: a session is open, or the last closed less than GRACE ago. */
         private static boolean holds() {
@@ -917,8 +927,9 @@ public final class CameraBridge {
             return stand != null ? stand : session;
         }
 
-        static void opened(long session) {
+        static void opened(long session, int index) {
             if (session == NO_SESSION) return;
+            FACING.put(session, getDeviceFacing(index));
             synchronized (LOCK) {
                 if (SESSIONS.add(session)) sOpen++;
             }
@@ -928,26 +939,47 @@ public final class CameraBridge {
             if (session != NO_SESSION) NEVER.add(session);
         }
 
+        /** A session stops capturing. */
+        static void stopped(long session) {
+            if (STARTED.remove(session) != null) button();
+        }
+
         /** A session closes: returns its stand-in (to close too), or itself. */
         static long closed(long session) {
             Long stand = STAND_IN.remove(session);
             NEVER.remove(session);
+            FACING.remove(session);
+            boolean was = STARTED.remove(session) != null;
             synchronized (LOCK) {
                 if (SESSIONS.remove(session) && --sOpen <= 0) {
                     sOpen = 0;
                     sUntilNs = System.nanoTime() + GRACE_NS;
                 }
             }
+            if (was || stand != null) button();
             return stand != null ? stand : session;
         }
 
+        /** The class of the app's top screen starts with one of KNOWN_SCANNERS. */
+        static boolean knownScanner() {
+            try {
+                Object top = ActivityHost.peek();
+                if (top == null) return false;
+                String name = top.getClass().getName();
+                for (String prefix : KNOWN_SCANNERS) if (name.startsWith(prefix)) return true;
+            } catch (Throwable t) {
+                // no activity host (a plain JVM)
+            }
+            return false;
+        }
+
         /**
-         * A session starts capturing: the moment an app shows the camera (an open
-         * alone is often a probe: Trusteer's opens every camera at the app's start to
-         * read its megapixels; Scanovate opens it to see that one opens). Asks when
-         * no answer holds; under a picture answer a picture session of the size this
-         * one was configured to stands in for it from here on (the webcam itself is
-         * never started). Returns the session to start.
+         * A session starts capturing: the moment an app shows the camera (an open alone is often a probe:
+         * Trusteer's opens every camera at the app's start to read its sizes). Nothing is asked unless the top
+         * screen is a cheque scanner Win.apk knows (KNOWN_SCANNERS), before it has chosen a size it could not
+         * change; any other app gets the camera and the picture button (button). Under a picture answer a
+         * picture session of the size this one was set to stands in for it (the webcam is never started).
+         * Returns the session to start.
          */
         static long atStart(long session) {
             if (session == NO_SESSION || NEVER.contains(session)) return route(session);
@@ -957,44 +989,182 @@ public final class CameraBridge {
             Picture p;
             synchronized (LOCK) {
                 if (!holds()) {
-                    sAnswer = ask(session);
-                    sDecided = true;
-                    sUntilNs = System.nanoTime() + GRACE_NS;
+                    String fixed = fixedAnswer();
+                    if (fixed != null) {
+                        sAnswer = fixed.equalsIgnoreCase("off") || fixed.equals("0") ? null : loadLogged(fixed);
+                        sDecided = true;
+                    } else if (knownScanner()) {
+                        sAnswer = ask();
+                        sDecided = true;
+                    }
+                    if (sDecided) sUntilNs = System.nanoTime() + GRACE_NS;
                 }
-                p = sAnswer;
+                p = holds() ? sAnswer : null;
             }
-            if (p == null) return session;
+            Integer facing = FACING.get(session);
+            STARTED.put(session, facing != null ? facing : FACING_BACK);
+            if (p != null) {
+                long pic = standIn(session, p);
+                button();
+                return pic;
+            }
+            button();
+            return session;
+        }
+
+        /** A picture session at `session`'s size, started, in its stead. */
+        private static long standIn(long session, Picture p) {
             int w = session < 0 ? Virtual.Width(session) : nativeWidth(session);
             int h = session < 0 ? Virtual.Height(session) : nativeHeight(session);
             long pic = Virtual.OpenPicture(p);
             Virtual.ConfigureExact(pic, w, h);
+            Virtual.Start(pic);
             STAND_IN.put(session, pic);
             System.err.println("[camera] a picture stands in for the camera, at the " + w + "x" + h + " it was set to");
             return pic;
         }
 
-        private static Picture ask(long session) {
-            String fixed = System.getenv("WINAPK_CAMERA_PICTURE");
-            if (fixed == null || fixed.isEmpty()) fixed = System.getProperty("winapk.camera.picture");
-            if (fixed != null && !fixed.isEmpty()) {
-                if (fixed.equalsIgnoreCase("off") || fixed.equals("0")) return null;
-                Picture p = load(fixed);
-                System.err.println("[camera] " + (p != null
-                        ? "picture " + p.width + "x" + p.height + " as the camera (WINAPK_CAMERA_PICTURE)"
-                        : "WINAPK_CAMERA_PICTURE: the picture could not be read, the camera is used"));
-                return p;
+        /** The button over the app's window: "Back to camera" while a picture stands in, "Picture file" while a
+         *  back camera captures, else none. */
+        static void button() {
+            int state = 0;
+            if (!STAND_IN.isEmpty()) state = 2;
+            else for (Integer f : STARTED.values()) if (f != null && f != FACING_FRONT) state = 1;
+            if (!isAvailable()) return;
+            try {
+                nativeSetPictureButton(state);
+            } catch (UnsatisfiedLinkError e) {
+                // a runtime without the button
             }
-            if (!isAvailable()) return null;
+        }
+
+        /** The button was pressed: a file for the cameras capturing now, or back to the camera. */
+        static void pressed() {
+            if (!STAND_IN.isEmpty()) {
+                toCamera();
+                return;
+            }
+            Picture p = null;
             try {
                 int[] dims = new int[2];
-                int[] px = nativeAskPicture(nat(), dims);
-                if (px == null) return null;
-                Picture p = new Picture(px, dims[0], dims[1]);
-                System.err.println("[camera] picture " + p.width + "x" + p.height + " as the camera");
-                return p;
+                int[] px = nativePickPicture(dims);
+                if (px != null) p = new Picture(px, dims[0], dims[1]);
             } catch (UnsatisfiedLinkError | IllegalArgumentException e) {
+                return;
+            }
+            if (p != null) toPicture(p);
+        }
+
+        /** Every capturing session gets `p` in its stead, at its own size, now; the webcams stop. */
+        static void toPicture(Picture p) {
+            synchronized (LOCK) {
+                sAnswer = p;
+                sDecided = true;
+                sUntilNs = System.nanoTime() + GRACE_NS;
+            }
+            for (Long session : new java.util.ArrayList<>(STARTED.keySet())) {
+                if (NEVER.contains(session) || STAND_IN.containsKey(session)) continue;
+                standIn(session, p);
+                if (session > 0) {
+                    nativeRelease(session);  // a frame the app held is the picture's to release now
+                    nativeStop(session);
+                } else {
+                    Virtual.Release(session);
+                    Virtual.Stop(session);
+                }
+            }
+            button();
+        }
+
+        /** Back to the cameras themselves, started again where a picture stood in. */
+        static void toCamera() {
+            synchronized (LOCK) {
+                sAnswer = null;
+                sDecided = true;
+                sUntilNs = System.nanoTime() + GRACE_NS;
+            }
+            for (java.util.Map.Entry<Long, Long> e : new java.util.ArrayList<>(STAND_IN.entrySet())) {
+                long session = e.getKey();
+                STAND_IN.remove(session);
+                Virtual.Close(e.getValue());
+                if (STARTED.containsKey(session)) {
+                    if (session > 0) nativeStart(session);
+                    else Virtual.Start(session);
+                }
+            }
+            System.err.println("[camera] back to the camera");
+            button();
+        }
+
+        /** WINAPK_CAMERA_PICTURE (or -Dwinapk.camera.picture): a picture file answering for every app, or "off". */
+        private static String fixedAnswer() {
+            String fixed = System.getenv("WINAPK_CAMERA_PICTURE");
+            if (fixed == null || fixed.isEmpty()) fixed = System.getProperty("winapk.camera.picture");
+            return fixed == null || fixed.isEmpty() ? null : fixed;
+        }
+
+        private static Picture loadLogged(String path) {
+            Picture p = load(path);
+            System.err.println("[camera] " + (p != null
+                    ? "picture " + p.width + "x" + p.height + " as the camera (WINAPK_CAMERA_PICTURE)"
+                    : "WINAPK_CAMERA_PICTURE: the picture could not be read, the camera is used"));
+            return p;
+        }
+
+        /** The question, in Win.apk's own dialog over the app's window (Win.apk.exe camera-source): the
+         *  PC's camera (null) or a picture file. */
+        private static Picture ask() {
+            java.io.File helper = PackageInstallerBackend.locateHelper();
+            if (helper == null) return null;
+            try {
+                java.util.List<String> argv = java.util.Arrays.asList(helper.getPath(), "camera-source",
+                        "--webcam", nat() ? "1" : "0", "--source", "android", "--json");
+                SpecialAccessHandler.HelperRun run = SpecialAccessHandler.runHelperVerb(argv);
+                String line = run.lastLine();
+                String status = jsonString(line, "status");
+                System.err.println("[camera] which camera: " + (status != null ? status : line));
+                if (!"picture".equals(status)) return null;
+                String path = jsonString(line, "path");
+                Picture p = path != null ? load(path) : null;
+                if (p != null) System.err.println("[camera] picture " + p.width + "x" + p.height + " as the camera");
+                return p;
+            } catch (Exception e) {
+                System.err.println("[camera] the camera question failed: " + e);
                 return null;
             }
+        }
+
+        /** A string field of a one-line JSON object (the helper's), unescaped; null when absent. */
+        static String jsonString(String json, String key) {
+            if (json == null) return null;
+            String k = "\"" + key + "\":\"";
+            int i = json.indexOf(k);
+            if (i < 0) return null;
+            StringBuilder sb = new StringBuilder();
+            for (int j = i + k.length(); j < json.length(); j++) {
+                char c = json.charAt(j);
+                if (c == '"') return sb.toString();
+                if (c == '\\' && j + 1 < json.length()) {
+                    char n = json.charAt(++j);
+                    switch (n) {
+                        case 'n': sb.append('\n'); break;
+                        case 't': sb.append('\t'); break;
+                        case 'r': sb.append('\r'); break;
+                        case 'b': sb.append('\b'); break;
+                        case 'f': sb.append('\f'); break;
+                        case 'u':
+                            if (j + 4 < json.length()) {
+                                sb.append((char) Integer.parseInt(json.substring(j + 1, j + 5), 16));
+                                j += 4;
+                            }
+                            break;
+                        default: sb.append(n);
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            return null;
         }
 
         /** A picture file: Windows' decoders (WIC, EXIF orientation applied)
@@ -1152,10 +1322,17 @@ public final class CameraBridge {
     private static native long nativeCopyLatestRgba(long session, ByteBuffer dst, int[] dims);
     private static native long nativeCopyLatestArgb(long session, int[] dst, int[] dims);
 
-    /** Asks, over the app's window, whether to give the app the PC's camera
-     *  (null) or a picture file (its pixels, dims set to its size). Null at
-     *  once without a window. `webcam`: whether the PC has a camera. */
-    private static native int[] nativeAskPicture(boolean webcam, int[] dims);
+    /** A picture file the user chooses over the app's window (its pixels,
+     *  dims set to its size), or null for a cancel; null at once headless. */
+    private static native int[] nativePickPicture(int[] dims);
+    /** The picture button over the app's window: 0 hidden, 1 "Picture file",
+     *  2 "Back to camera" (native_camera.cpp). A press calls macapkPictureButton. */
+    private static native void nativeSetPictureButton(int state);
+
+    /** The picture button was pressed (from the button's thread, attached for it). */
+    public static void macapkPictureButton() {
+        Pictures.pressed();
+    }
     /** A picture file decoded (EXIF orientation applied), or null. */
     private static native int[] nativeLoadPicture(String path, int[] dims);
 }

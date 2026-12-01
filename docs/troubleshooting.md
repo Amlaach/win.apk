@@ -122,9 +122,10 @@ Android.
 
 **A cheque scanner never takes the picture, or the camera is blurry.** Most
 webcams cannot focus on a cheque held close. Take a photo of the cheque with
-your phone, copy it to the PC, and when the app starts the camera choose
-**Picture file…** in Win.apk's question: the photo is then the camera for the
-scanner ([User guide](USER_GUIDE.md#permissions)).
+your phone, copy it to the PC, and choose it: **Picture file…** in the question
+Win.apk asks when a bank's scan screen starts the camera, or the **Picture
+file** button under the window of any app using the camera. The photo is then
+the camera for the app ([User guide](USER_GUIDE.md#permissions)).
 
 **The layout is wrong, or the app is sideways.** Try another **App window size** in
 Settings, or turn the app the other way on its details page (**Window >

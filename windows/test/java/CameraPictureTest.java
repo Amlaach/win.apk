@@ -1,9 +1,9 @@
 // CameraPictureTest -- a picture file served as the camera (CameraBridge.Pictures),
 // and the camera's orientation following the rotation the app's Display reports.
 // Runs on a plain JVM: no webcam natives, so the camera is CameraBridge's virtual
-// one, and the picture is decoded by the JDK (the runtime decodes with WIC and
-// asks in a window which camera to give the app; here winapk.camera.picture
-// answers instead).
+// one, and the picture is decoded by the JDK (the runtime decodes with WIC; a
+// known cheque scanner is asked in Win.apk's dialog and any app has the picture
+// button; here winapk.camera.picture answers when a camera starts).
 //
 //   javac -cp "<runtime>/lib/aosp-graphics.jar;<runtime>/lib/android-framework.jar;<runtime>/lib/macapk-loader.jar" -d out \
 //         windows/test/java/CameraPictureTest.java

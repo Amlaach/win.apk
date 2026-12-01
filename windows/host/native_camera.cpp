@@ -2047,203 +2047,233 @@ jboolean JNICALL Capture_capture(JNIEnv* env, jclass cls, jlong id) {
 }
 
 
-// ---- the question when an app opens a camera (CameraBridge.Pictures) ---------
+// ---- the picture button (CameraBridge.Pictures) ------------------------------------
 //
-// Which camera to give an app that opens one: the PC's, or a picture file the
-// user chooses, which CameraBridge then serves as that camera (a photo of a
-// cheque taken with a phone, for a scanner a fixed-focus webcam cannot
-// satisfy; or any picture, on a PC with no camera). A small window owned by
-// the app's window, which is disabled while it is up as under a modal dialog;
-// Esc and the close box are the first answer that is not a file.
+// While an app captures from a back camera, a small button under its window (inside its corner when there is no
+// room under it) offers a picture file
+// instead ("Picture file"), and while a picture stands in for the camera, the way back ("Back to camera"). It
+// never asks anything by itself: the user who has a better picture than the webcam's presses it. A popup owned by
+// the app's window (above it, never activated, so the app keeps the keyboard), on a thread of its own that follows
+// the window every 250 ms and hides with it. A press calls CameraBridge.macapkPictureButton on a thread attached
+// for it; CameraBridge decides (a file dialog, or back to the camera) and sets the button's state.
 
-enum SourceText { kSrcTitle, kSrcBody, kSrcBodyNone, kSrcCamera, kSrcFile, kSrcWithout, kSrcBadFile };
+constexpr UINT_PTR kTimerFollow = 1;
+constexpr UINT kMsgButtonState = WM_APP + 21;
+constexpr int kButtonHeightDip = 32, kButtonMarginDip = 12, kButtonPadDip = 12;
 
-const wchar_t* source_text(int key) {
+std::mutex g_button_lock;
+std::thread g_button_thread;
+HWND g_button = nullptr;
+std::atomic<int> g_button_state{0};  // 0 hidden, 1 "Picture file", 2 "Back to camera"
+JavaVM* g_button_vm = nullptr;
+jclass g_bridge_cls = nullptr;
+
+const wchar_t* button_text(int state) {
     static const bool he = ui_hebrew();
-    static const wchar_t* const kEn[] = {
-        L"Camera",
-        (L"The app is opening the camera. Give it this PC's camera, or a picture file: a photo you took with "
-         L"your phone, of a cheque for example."),
-        (L"The app is opening the camera, and this PC has none. You can give it a picture file instead: a photo "
-         L"you took with your phone, of a cheque for example."),
-        L"PC camera",
-        L"Picture file…",
-        L"Continue without",
-        L"The picture could not be opened. Choose another file.",
-    };
-    static const wchar_t* const kHe[] = {
-        L"מצלמה",
-        (L"האפליקציה פותחת את המצלמה. אפשר לתת לה את המצלמה של המחשב, או קובץ תמונה: למשל צילום של צ'ק "
-         L"שצילמת בטלפון."),
-        (L"האפליקציה פותחת את המצלמה, ולמחשב הזה אין מצלמה. אפשר לתת לה במקום קובץ תמונה: למשל צילום של "
-         L"צ'ק שצילמת בטלפון."),
-        L"מצלמת המחשב",
-        L"קובץ תמונה…",
-        L"המשך בלי",
-        L"לא ניתן לפתוח את התמונה. אפשר לבחור קובץ אחר.",
-    };
-    return (he ? kHe : kEn)[key];
+    if (state == 2) return he ? L"חזרה למצלמה" : L"Back to camera";
+    return he ? L"תמונה מקובץ" : L"Picture file";
 }
 
-constexpr int kSrcBtnCamera = 201, kSrcBtnFile = 202;
+bool apps_dark() {
+    DWORD v = 1, n = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS &&
+           v == 0;
+}
 
-struct SourceUi {
-    HWND hwnd = nullptr;
-    HFONT font = nullptr;
-    int answer = 0;  // kSrcBtnCamera, kSrcBtnFile; 0 dismissed
-};
+HWND button_owner() {
+    const auto w = static_cast<HWND>(window_handle());
+    return w ? GetAncestor(w, GA_ROOT) : nullptr;
+}
 
-LRESULT CALLBACK source_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    auto* ui = reinterpret_cast<SourceUi*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+// The button's size and place, in screen pixels; false when the window is not on screen.
+bool button_rect(HWND self, RECT* out) {
+    const auto app = static_cast<HWND>(window_handle());
+    const HWND owner = button_owner();
+    if (!app || !owner || !IsWindowVisible(owner) || IsIconic(owner)) return false;
+    int px = 0, py = 0, pw = 0, ph = 0;
+    if (!window_phone_rect(&px, &py, &pw, &ph)) {
+        RECT c{};
+        GetClientRect(app, &c);
+        pw = c.right;
+        ph = c.bottom;
+    }
+    const int dpi = static_cast<int>(dpi_of(app));
+    auto dip_px = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    HDC dc = GetDC(self);
+    HFONT font = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ old = SelectObject(dc, font);
+    SIZE sz{};
+    const wchar_t* t = button_text(g_button_state.load());
+    GetTextExtentPoint32W(dc, t, static_cast<int>(wcslen(t)), &sz);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(self, dc);
+    const int h = dip_px(kButtonHeightDip);
+    const int w = sz.cx + h + dip_px(kButtonPadDip) * 2;  // the icon's square, then the text
+    // Under the window, centred, as a tab hanging from its bottom edge: nothing of the app is covered (a cheque
+    // scanner's preview has its code line along the bottom, and every corner holds some app's controls). Where
+    // there is no room under it (maximized, or at the screen's bottom), inside the phone area's bottom left corner.
+    RECT win{};
+    GetWindowRect(owner, &win);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi);
+    const int gap = dip_px(4);
+    if (!IsZoomed(owner) && win.bottom + gap + h <= mi.rcWork.bottom) {
+        const int x = (win.left + win.right - w) / 2;
+        *out = RECT{x, win.bottom + gap, x + w, win.bottom + gap + h};
+        return true;
+    }
+    // The phone area in screen pixels. Both corners: in a mirrored (Hebrew, WS_EX_LAYOUTRTL) window client x runs
+    // from the right edge, so one corner alone lands the button beyond the window's other side.
+    POINT a{px, py}, b{px + pw, py + ph};
+    ClientToScreen(app, &a);
+    ClientToScreen(app, &b);
+    const int left = std::min(a.x, b.x), bottom = std::max(a.y, b.y);
+    const int x = left + dip_px(kButtonMarginDip), y = bottom - dip_px(kButtonMarginDip) - h;
+    *out = RECT{x, y, x + w, y + h};
+    return true;
+}
+
+void button_place(HWND hwnd) {
+    RECT r{};
+    if (g_button_state.load() == 0 || !button_rect(hwnd, &r)) {
+        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
+        return;
+    }
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    if (!EqualRect(&now, &r)) {
+        SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        const HRGN rgn = CreateRoundRectRgn(0, 0, r.right - r.left + 1, r.bottom - r.top + 1, r.bottom - r.top,
+                                            r.bottom - r.top);
+        SetWindowRgn(hwnd, rgn, TRUE);
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+}
+
+void button_paint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT c{};
+    GetClientRect(hwnd, &c);
+    const bool dark = apps_dark();
+    const COLORREF bg = dark ? RGB(0x2B, 0x2B, 0x2B) : RGB(0xFF, 0xFF, 0xFF);
+    const COLORREF border = dark ? RGB(0x5A, 0x5A, 0x5A) : RGB(0xC8, 0xC8, 0xC8);
+    const COLORREF ink = dark ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x1A, 0x1A, 0x1A);
+    HBRUSH b = CreateSolidBrush(bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
+    RoundRect(dc, 0, 0, c.right, c.bottom, c.bottom, c.bottom);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(pen);
+    const int dpi = static_cast<int>(dpi_of(hwnd));
+    const int state = g_button_state.load();
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, ink);
+    // The icon: Windows' own glyphs (Segoe Fluent Icons on 11, Segoe MDL2 Assets on 10): a photo, or a camera.
+    HFONT icons = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                              L"Segoe MDL2 Assets");
+    HFONT text = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const int pad = MulDiv(kButtonPadDip, dpi, 96);
+    const bool he = ui_hebrew();
+    // Hebrew reads from the right: the icon on the right, the text to its left.
+    RECT icon_r = he ? RECT{c.right - pad - c.bottom * 3 / 4, 0, c.right - pad / 2, c.bottom}
+                     : RECT{pad / 2, 0, pad / 2 + c.bottom * 3 / 4, c.bottom};
+    RECT text_r = he ? RECT{pad, 0, icon_r.left, c.bottom} : RECT{icon_r.right, 0, c.right - pad, c.bottom};
+    HGDIOBJ of = SelectObject(dc, icons);
+    const wchar_t glyph[2] = {state == 2 ? L'' : L'', 0};
+    DrawTextW(dc, glyph, 1, &icon_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, text);
+    DrawTextW(dc, button_text(state), -1, &text_r,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | (he ? DT_RTLREADING : 0));
+    SelectObject(dc, of);
+    DeleteObject(icons);
+    DeleteObject(text);
+    EndPaint(hwnd, &ps);
+}
+
+void button_pressed() {
+    JavaVM* vm = g_button_vm;
+    jclass cls = g_bridge_cls;
+    if (!vm || !cls) return;
+    std::thread([vm, cls] {
+        JNIEnv* env = nullptr;
+        if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) return;
+        jmethodID m = env->GetStaticMethodID(cls, "macapkPictureButton", "()V");
+        if (m) env->CallStaticVoidMethod(cls, m);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        vm->DetachCurrentThread();
+    }).detach();
+}
+
+LRESULT CALLBACK button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-        case WM_NCCREATE: {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
-            break;
-        }
-        case WM_COMMAND:
-            if (ui && HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == kSrcBtnCamera || LOWORD(wp) == kSrcBtnFile)) {
-                ui->answer = LOWORD(wp);
-                DestroyWindow(hwnd);
-            }
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));  // IDC_HAND
+            return TRUE;
+        case WM_LBUTTONUP: button_pressed(); return 0;
+        case WM_TIMER:
+            if (wp == kTimerFollow) button_place(hwnd);
             return 0;
-        case WM_CTLCOLORSTATIC:
-            SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
-            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
-        case WM_CLOSE: DestroyWindow(hwnd); return 0;
-        case WM_DESTROY: PostQuitMessage(0); return 0;
+        case kMsgButtonState:  // a new text: its width, and a repaint
+            button_place(hwnd);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: button_paint(hwnd); return 0;
         default: break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// Runs the question over `owner` on the calling thread: kSrcBtnCamera,
-// kSrcBtnFile, or 0 for Esc / the close box.
-int run_source_question(HWND owner, bool webcam) {
-    static std::once_flag registered;
-    std::call_once(registered, [] {
-        WNDCLASSEXW wc{};
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = source_proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-        wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
-        wc.lpszClassName = L"WinApkCameraSource";
-        RegisterClassExW(&wc);
-    });
-    const bool rtl = ui_hebrew();
-    const int dpi = static_cast<int>(dpi_of(owner));
-    auto px = [dpi](int v) { return MulDiv(v, dpi, 96); };
-    SourceUi ui;
-    ui.font = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-
-    const int cw = px(400), pad = px(20), bh = px(kBtnHeightDip), gap = px(kBtnGapDip);
-    // The body's height for that width.
-    const wchar_t* body = source_text(webcam ? kSrcBody : kSrcBodyNone);
-    HDC dc = GetDC(owner);
-    HGDIOBJ old = SelectObject(dc, ui.font);
-    RECT tr{0, 0, cw - 2 * pad, 0};
-    DrawTextW(dc, body, -1, &tr, DT_CALCRECT | DT_WORDBREAK | (rtl ? DT_RTLREADING : 0));
-    // The buttons: the default first in reading order.
-    const int first = webcam ? kSrcBtnCamera : kSrcBtnFile;
-    const int second = webcam ? kSrcBtnFile : kSrcBtnCamera;
-    const wchar_t* label_first = source_text(webcam ? kSrcCamera : kSrcFile);
-    const wchar_t* label_second = source_text(webcam ? kSrcFile : kSrcWithout);
-    SIZE s1{}, s2{};
-    GetTextExtentPoint32W(dc, label_first, static_cast<int>(wcslen(label_first)), &s1);
-    GetTextExtentPoint32W(dc, label_second, static_cast<int>(wcslen(label_second)), &s2);
-    SelectObject(dc, old);
-    ReleaseDC(owner, dc);
-    const int w1 = std::max(static_cast<int>(s1.cx) + 2 * px(kBtnPadDip), px(96));
-    const int w2 = std::max(static_cast<int>(s2.cx) + 2 * px(kBtnPadDip), px(96));
-    const int body_h = static_cast<int>(tr.bottom - tr.top);
-    const int ch = pad + body_h + pad + bh + pad;
-
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD ex = WS_EX_DLGMODALFRAME | (rtl ? WS_EX_LAYOUTRTL : 0);
-    RECT r{0, 0, cw, ch};
-    AdjustWindowRectEx(&r, style, FALSE, ex);
-    const int ww = r.right - r.left, wh = r.bottom - r.top;
-    RECT owner_rect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    if (owner) GetWindowRect(owner, &owner_rect);
-    int x = (owner_rect.left + owner_rect.right - ww) / 2, y = (owner_rect.top + owner_rect.bottom - wh) / 2;
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(MonitorFromRect(&owner_rect, MONITOR_DEFAULTTONEAREST), &mi)) {
-        x = std::clamp(x, static_cast<int>(mi.rcWork.left),
-                       std::max(static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right) - ww));
-        y = std::clamp(y, static_cast<int>(mi.rcWork.top),
-                       std::max(static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom) - wh));
+void button_thread(HWND owner) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = button_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"WinApkCameraPictureButton";
+    RegisterClassExW(&wc);
+    const HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"WinApkCameraPictureButton",
+                                      button_text(1), WS_POPUP, 0, 0, 1, 1, owner, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+    {
+        std::lock_guard<std::mutex> hold(g_button_lock);
+        g_button = hwnd;
     }
-    ui.hwnd = CreateWindowExW(ex, L"WinApkCameraSource", source_text(kSrcTitle), style, x, y, ww, wh, owner, nullptr,
-                              GetModuleHandleW(nullptr), &ui);
-    if (!ui.hwnd) {
-        DeleteObject(ui.font);
-        return 0;
-    }
-    // In a mirrored (RTL) window x runs from the right edge, so the same
-    // coordinates put the default button at the reading start either way.
-    HWND text = CreateWindowExW(rtl ? WS_EX_RTLREADING : 0, L"STATIC", body, WS_CHILD | WS_VISIBLE | SS_LEFT, pad, pad, cw - 2 * pad, body_h,
-                                ui.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(text, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
-    const int by = pad + body_h + pad;
-    const int bx2 = cw - pad - w2, bx1 = bx2 - gap - w1;
-    HWND b1 = CreateWindowExW(0, L"BUTTON", label_first, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, bx1,
-                              by, w1, bh, ui.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(first)),
-                              GetModuleHandleW(nullptr), nullptr);
-    HWND b2 = CreateWindowExW(0, L"BUTTON", label_second, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, bx2,
-                              by, w2, bh, ui.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(second)),
-                              GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(b1, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
-    SendMessageW(b2, WM_SETFONT, reinterpret_cast<WPARAM>(ui.font), TRUE);
-    if (owner) EnableWindow(owner, FALSE);
-    ShowWindow(ui.hwnd, SW_SHOWNORMAL);
-    SetForegroundWindow(ui.hwnd);
-    SetFocus(b1);
+    if (!hwnd) return;
+    SetTimer(hwnd, kTimerFollow, 250, nullptr);
+    button_place(hwnd);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            DestroyWindow(ui.hwnd);
-            continue;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-            ui.answer = GetFocus() == b2 ? second : first;
-            DestroyWindow(ui.hwnd);
-            continue;
-        }
-        if (IsDialogMessageW(ui.hwnd, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (owner) {
-        EnableWindow(owner, TRUE);
-        SetForegroundWindow(owner);
-    }
-    DeleteObject(ui.font);
-    return ui.answer;
 }
 
-// The question, then the file, on a thread of its own (a single-threaded
-// apartment, the file dialog's): a picture, or none for the camera.
-bool ask_for_picture(HWND owner, bool webcam, Picture* out) {
-    bool chosen = false;
-    std::thread t([&] {
-        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        for (;;) {
-            const int answer = run_source_question(owner, webcam);
-            if (answer != kSrcBtnFile) break;
-            if (choose_picture(owner, out)) {
-                chosen = true;
-                break;
-            }
-            // Cancelled, or a file WIC cannot read: back to the question.
-            if (!out->empty()) *out = Picture{};
-        }
-        if (SUCCEEDED(co)) CoUninitialize();
-    });
-    t.join();
-    return chosen;
+// The button's state: 0 hidden, 1 "Picture file", 2 "Back to camera". Its window is made on first use, for the
+// app's window as it is then (nothing without one: headless).
+void set_picture_button(int state) {
+    g_button_state = state;
+    std::lock_guard<std::mutex> hold(g_button_lock);
+    if (g_button) {
+        PostMessageW(g_button, kMsgButtonState, 0, 0);
+        return;
+    }
+    if (state == 0 || g_button_thread.joinable()) return;
+    const HWND owner = button_owner();
+    if (!owner) return;
+    g_button_thread = std::thread(button_thread, owner);
+    g_button_thread.detach();
 }
 
 jintArray picture_to_java(JNIEnv* env, const Picture& pic, jintArray dims) {
@@ -2258,15 +2288,35 @@ jintArray picture_to_java(JNIEnv* env, const Picture& pic, jintArray dims) {
     return out;
 }
 
-jintArray JNICALL Cam_askPicture(JNIEnv* env, jclass, jboolean webcam, jintArray dims) {
-    const auto owner = static_cast<HWND>(window_handle());
-    if (!owner) return nullptr;  // headless: the camera, unasked
+// A picture file the user chooses over the app's window (a file dialog on a single-threaded apartment thread of
+// its own, as the capture screen's), or null for a cancel or a file WIC cannot read.
+jintArray JNICALL Cam_pickPicture(JNIEnv* env, jclass, jintArray dims) {
+    const auto app = static_cast<HWND>(window_handle());
+    if (!app) return nullptr;
+    const HWND owner = GetAncestor(app, GA_ROOT);
     Picture pic;
-    const bool chosen = ask_for_picture(owner, webcam == JNI_TRUE, &pic);
-    std::fprintf(stderr, "[camera] which camera: %s\n",
-                 chosen ? ("a picture, " + std::to_string(pic.width) + "x" + std::to_string(pic.height)).c_str()
-                        : "the camera");
-    return chosen ? picture_to_java(env, pic, dims) : nullptr;
+    bool ok = false;
+    std::thread t([&] {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ok = choose_picture(owner, &pic);
+        if (SUCCEEDED(co)) CoUninitialize();
+    });
+    t.join();
+    std::fprintf(stderr, "[camera] picture button: %s\n",
+                 ok ? ("a picture, " + std::to_string(pic.width) + "x" + std::to_string(pic.height)).c_str()
+                    : "no picture chosen");
+    return ok ? picture_to_java(env, pic, dims) : nullptr;
+}
+
+void JNICALL Cam_setPictureButton(JNIEnv* env, jclass cls, jint state) {
+    if (!g_button_vm) {
+        JavaVM* vm = nullptr;
+        if (env->GetJavaVM(&vm) == JNI_OK) {
+            g_bridge_cls = static_cast<jclass>(env->NewGlobalRef(cls));
+            g_button_vm = vm;
+        }
+    }
+    set_picture_button(state);
 }
 
 jintArray JNICALL Cam_loadPicture(JNIEnv* env, jclass, jstring path, jintArray dims) {
@@ -2327,7 +2377,8 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeLatestTimestamp", "(J)J", Cam_latestTimestamp),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestRgba", "(JLjava/nio/ByteBuffer;[I)J", Cam_copyLatestRgba),
     WINAPK_HOST_NATIVE(kCls, "nativeCopyLatestArgb", "(J[I[I)J", Cam_copyLatestArgb),
-    WINAPK_HOST_NATIVE(kCls, "nativeAskPicture", "(Z[I)[I", Cam_askPicture),
+    WINAPK_HOST_NATIVE(kCls, "nativePickPicture", "([I)[I", Cam_pickPicture),
+    WINAPK_HOST_NATIVE(kCls, "nativeSetPictureButton", "(I)V", Cam_setPictureButton),
     WINAPK_HOST_NATIVE(kCls, "nativeLoadPicture", "(Ljava/lang/String;[I)[I", Cam_loadPicture),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeAvailable", "()Z", Capture_available),
     WINAPK_HOST_NATIVE(kCaptureCls, "nativeCapture", "(J)Z", Capture_capture),
