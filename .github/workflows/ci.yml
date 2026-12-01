@@ -652,6 +652,16 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/appinstall-test)" com.winapk.tools.AppInstallTest \
             "$(cygpath -w "$RUNNER_TEMP/appinstall")" | tee appinstall-test.log
           grep -q "ALL PASSED" appinstall-test.log
+      - name: Run the VMDebug test
+        run: |
+          # dalvik.system.VMDebug has ART's static methods under AOSP's names and descriptors, as
+          # native code finds them with GetStaticMethodID, and reports no debugger attached
+          # (runtime/java/dalvik/system/VMDebug.java; Appdome in clalit.android). On a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -d build/vmdebug-test windows/test/java/VMDebugTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/vmdebug-test)" VMDebugTest | tee vmdebug-test.log
+          grep -q "ALL PASSED" vmdebug-test.log
       - name: Run the in-memory DEX elements test
         run: |
           # DexPathList.makeInMemoryDexElements and its elements put into a loader's
@@ -705,6 +715,36 @@ jobs:
               || { echo "::error file=$overlay::the overlay no longer matches this JDK's ReflectionFactory; redo the change on its file"; exit 1; }
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the ReflectionFactory overlay was not compared with the JDK's"
+          fi
+      - name: Run the stack frame format test
+        run: |
+          # A stack frame prints as Android's libcore prints it, with no "java.base/" or
+          # class-loader prefix, so the text before the method name is a class name Class.forName
+          # loads (java_base_patch/java/lang/StackTraceElement.java; Appdome in clalit.android).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/stack-frame-test windows/test/java/StackFrameFormatTest.java
+          "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)"             -cp "$(cygpath -w build/stack-frame-test)" StackFrameFormatTest | tee stack-frame-test.log
+          grep -q "ALL PASSED" stack-frame-test.log
+          # Outside its "Win.apk begin/end" blocks the overlay must be this JDK's own file.
+          overlay=windows/java/java_base_patch/java/lang/StackTraceElement.java
+          if [[ -f "$JAVA_HOME/lib/src.zip" ]]; then
+            mkdir -p build/jdk-src
+            ( cd build/jdk-src && "$JAVA_HOME/bin/jar" xf "$(cygpath -w "$JAVA_HOME/lib/src.zip")" \
+                java.base/java/lang/StackTraceElement.java )
+            awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
+                 skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
+              "$overlay" > build/StackTraceElement.unpatched.java
+            # awk, not diff: the runner's MSYS2 has no diffutils.
+            tr -d '\r' < build/jdk-src/java.base/java/lang/StackTraceElement.java \
+              > build/StackTraceElement.jdk.java
+            awk 'NR == FNR { jdk[FNR] = $0; n = FNR; next }
+                 jdk[FNR] != $0 { printf "line %d:\n- %s\n+ %s\n", FNR, jdk[FNR], $0; bad = 1; exit }
+                 { m = FNR }
+                 END { if (!bad && n != m) { printf "%d lines in the JDK, %d in the overlay\n", n, m; bad = 1 }
+                       exit bad }' build/StackTraceElement.jdk.java build/StackTraceElement.unpatched.java \
+              || { echo "::error file=$overlay::the overlay no longer matches this JDK's StackTraceElement; redo the change on its file"; exit 1; }
+          else
+            echo "::warning::no lib/src.zip in $JAVA_HOME: the StackTraceElement overlay was not compared with the JDK's"
           fi
       - name: Reflection over the framework's classes
         run: |
@@ -806,6 +846,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/camera-orientation-test windows/test/java/CameraOrientationTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
             -cp "$cp;$(cygpath -w build/camera-orientation-test)" CameraOrientationTest
+      - name: Run the camera picture test
+        run: |
+          # A picture file as the camera (asked when a camera starts, not at an
+          # open; the stand-in session at the size the app set; a picture's sizes
+          # while the answer holds; NV12 and RGBA of it fitted), and the camera's
+          # orientation following the rotation the Display reports; on a plain JVM.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/camera-picture-test windows/test/java/CameraPictureTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
+            -cp "$cp;$(cygpath -w build/camera-picture-test)" CameraPictureTest | tee camera-picture-test.log
+          grep -q "ALL PASSED" camera-picture-test.log
       - name: Run the host network test
         run: |
           # What ConnectivityManager makes of the host's default-route adapter
@@ -843,6 +895,18 @@ jobs:
           "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
             -cp "$cp;$(cygpath -w build/unresolved-catch-test)" UnresolvedCatchTypeTest 2>&1 | tee unresolved-catch-test.log
           grep -q "ALL PASSED" unresolved-catch-test.log
+      - name: Run the DEX converter's library constructor test
+        run: |
+          # A constructor a library class lacks runs the nearest ancestor's, as on ART (Mi Fitness:
+          # Xiaomi's miuix calls MIUI's MenuBuilder(), which AOSP's MenuBuilder does not have).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/init-ancestor-test \
+            windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java windows/test/java/winapk/vendor/*.java
+          "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
+            -cp "$cp;$(cygpath -w build/init-ancestor-test)" com.macapk.dex.InitLibraryAncestorTest \
+            2>&1 | tee init-ancestor-test.log
+          grep -q "ALL PASSED" init-ancestor-test.log
       - name: Run the DEX converter's broken debug info test
         run: |
           # A method whose debug_info_off points past the DEX (a protector's in-memory DEX) converts.
@@ -906,6 +970,16 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/alias-test windows/test/java/com/macapk/loader/ActivityAliasTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/alias-test)" com.macapk.loader.ActivityAliasTest
+      - name: Run the Apache HTTP legacy test
+        run: |
+          # The org.apache.http classes of the boot class path, and of org.apache.http.legacy for an
+          # app that has it, before an app's own copy: Hebrew Calendar died with a LinkageError (#266).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/apache-http-test windows/test/java/com/macapk/loader/ApacheHttpLegacyTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
+            com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
+          grep -q "ALL PASSED" apache-http-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as
@@ -926,6 +1000,16 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/netsec-test)" \
             com.macapk.loader.NetworkSecurityConfigResTest "$(cygpath -w "$RUNNER_TEMP/netsec")" | tee netsec-test.log
           grep -q "ALL PASSED" netsec-test.log
+      - name: Run the host country test
+        run: |
+          # TelephonyManager's country is Windows' "Country or region" (-Dwinapk.country), not the
+          # display language's region: Windows in English (United States) told apps Israel was the US.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/host-country-test windows/test/java/android/telephony/HostCountryTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/host-country-test)" android.telephony.HostCountryTest \
+            | tee host-country-test.log
+          grep -q "ALL PASSED" host-country-test.log
       - name: Run the text services' edits test
         run: |
           # The text services' edits (compositions, commits, reconversion, their look) as

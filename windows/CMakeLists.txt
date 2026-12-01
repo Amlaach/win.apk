@@ -52,6 +52,7 @@ add_library(winapk_loader STATIC
   src/abi_thunk.cpp
   src/linker.cpp
   src/art_stand_in.cpp
+  src/libc_stand_in.cpp
   src/arm64/arm64_cpu.cpp
   src/arm64/arm64_simd.cpp
   src/arm64/arm64_guest.cpp

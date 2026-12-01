@@ -11,7 +11,7 @@
 - **A built-in Store.** Search Google Play's catalogue and install free apps from inside Win.apk.
 - **Install any app file.** `.apk`, `.apkm`, `.xapk` and `.apks`, by double-click or drag and drop. A copy from another developer warns before it replaces an installed app.
 - **ARM apps too.** Apps that ship only 64-bit ARM code are translated for your PC.
-- **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders.
+- **Your PC's hardware.** Webcam, microphone, location, Bluetooth, game controllers and your Windows folders. A picture file can stand in for the camera: a phone's photo of a cheque, for a bank's scanner.
 - **Google services (experimental).** Google Play services and the Play Store, with a guided setup.
 - **App links open in the app.** A sign-in link from an e-mail that opened in the browser opens in its app from Settings > Links > Open a link.
 - English and Hebrew, light and dark.
@@ -21,4 +21,4 @@
 - No in-app purchases, Play Integrity or Vulkan; no sensors.
 - No phone calls: caller-ID and dialer apps open, but no call reaches them.
 
-[Getting started](https://github.com/israel2176/win.apk/blob/main/docs/getting-started.md) · [What works](https://github.com/israel2176/win.apk/blob/main/docs/APPS.md) · [User guide](https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md) · [עברית](https://github.com/israel2176/win.apk/blob/main/README.he.md). Found a problem? Use **Report a problem** in Win.apk, or [open an issue](https://github.com/israel2176/win.apk/issues/new/choose).
+[Getting started](https://github.com/israel2176/win.apk/blob/main/docs/getting-started.md) · [What works](https://github.com/israel2176/win.apk/blob/main/docs/APPS.md) · [User guide](https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md) · [עברית](https://github.com/israel2176/win.apk/blob/main/README.he.md) · [Code signing policy](https://github.com/israel2176/win.apk#code-signing-policy). Found a problem? Use **Report a problem** in Win.apk, or [open an issue](https://github.com/israel2176/win.apk/issues/new/choose).

@@ -185,7 +185,10 @@ final class CameraBackend {
 
         String unique = CameraBridge.getDeviceId(index);
         int orientation = CameraBridge.getSensorOrientation(index);
-        String key = index + "|" + (unique != null ? unique : "") + "|" + orientation;
+        // A picture standing in for the camera has its own sizes and no focus or flash: "back to camera"
+        // must find the webcam's again.
+        String key = index + "|" + (unique != null ? unique : "") + "|" + orientation
+                + (CameraBridge.describesPicture() ? "|picture" : "");
         synchronized (sCharCache) {
             CameraCharacteristics cached = sCharCache.get(key);
             if (cached != null) return cached;
@@ -429,7 +432,7 @@ final class CameraBackend {
                 return;
             }
             if (held != null) return;
-            long h = CameraBridge.open(deviceIndexForId(cameraId));
+            long h = CameraBridge.openDevice(deviceIndexForId(cameraId));
             if (h == CameraBridge.NO_SESSION || !CameraBridge.configure(h, 1, 1, 15)
                     || !CameraBridge.start(h) || !CameraBridge.setTorch(h, true)) {
                 if (h != CameraBridge.NO_SESSION) CameraBridge.close(h);

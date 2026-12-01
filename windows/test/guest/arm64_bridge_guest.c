@@ -325,6 +325,117 @@ EXPORT int arm64_dlsym_stat(const char* path) {
     return ok;
 }
 
+// fdsan's error level through dlsym(dlopen("libc.so")), as Provision Home's liba4xsignal does on
+// API 30+ (#360): it calls android_fdsan_set_error_level without checking the pointer. 3 when the
+// level starts DISABLED and set returns the previous one.
+EXPORT int arm64_fdsan(void) {
+    void* libc = dlopen("libc.so", 1);  // RTLD_LAZY, as liba4xsignal
+    int (*get_level)(void) = (int (*)(void))dlsym(libc, "android_fdsan_get_error_level");
+    int (*set_level)(int) = (int (*)(int))dlsym(libc, "android_fdsan_set_error_level");
+    if (!get_level || !set_level) return -1;
+    int ok = 0;
+    ok |= (get_level() == 0 && set_level(1) == 0) << 0;
+    ok |= (get_level() == 1 && set_level(0) == 1) << 1;
+    return ok;
+}
+
+// WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
+// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent with send() over a
+// NETLINK_ROUTE socket and read with recv() in 4096-byte reads, then if_indextoname and SIOCGIFFLAGS
+// for each address. Returns the number of addresses when every step worked, each name resolved, each
+// interface is up and running and the count is libc getifaddrs' count; a negative step number
+// otherwise. *unsupported is 1 when another request got NLMSG_ERROR EOPNOTSUPP.
+typedef long ssize_t;
+int socket(int, int, int);
+ssize_t send(int, const void*, size_t, int);
+ssize_t recv(int, void*, size_t, int);
+int ioctl(int, int, ...);
+int close(int);
+char* if_indextoname(unsigned, char*);
+struct a64_ifaddrs {
+    struct a64_ifaddrs* next;
+    char* name;
+    unsigned flags;
+    struct { unsigned short family; } *addr;
+    void *netmask, *broadaddr, *data;
+};
+int getifaddrs(struct a64_ifaddrs**);
+void freeifaddrs(struct a64_ifaddrs*);
+struct nl_hdr { unsigned len; unsigned short type, flags; unsigned seq, pid; };
+struct nl_req { struct nl_hdr h; unsigned char family, prefixlen, flags, scope; unsigned index; };
+
+static int one_address(const struct nl_hdr* h) {
+    const unsigned char* m = (const unsigned char*)(h + 1);  // ifaddrmsg
+    const unsigned family = m[0], index = *(const unsigned*)(m + 4);
+    int found = 0;
+    for (unsigned at = sizeof *h + 8; at + 4 <= h->len;) {
+        const unsigned short* rta = (const unsigned short*)((const char*)h + at);
+        if (rta[0] < 4) return -7;
+        // What WebRTC takes: IFA_LOCAL for IPv4, IFA_ADDRESS for IPv6.
+        if ((family == 2 && rta[1] == 2 && rta[0] == 8) || (family == 10 && rta[1] == 1 && rta[0] == 20)) found = 1;
+        at += (rta[0] + 3) & ~3u;
+    }
+    if (!found) return -14;
+    char name[16];
+    if (!if_indextoname(index, name)) return -8;
+    struct { char name[16]; short flags; char pad[22]; } ifr;
+    memset(&ifr, 0, sizeof ifr);
+    memcpy(ifr.name, name, sizeof name);
+    const int s = socket(2, 2, 0);
+    const int r = s < 0 ? -1 : ioctl(s, 0x8913, &ifr);  // SIOCGIFFLAGS
+    close(s);
+    if (r != 0) return -9;
+    return (ifr.flags & 0x41) == 0x41 ? 1 : -10;  // IFF_UP | IFF_RUNNING: WebRTC skips the others
+}
+
+EXPORT int arm64_netlink_ifaddrs(int* unsupported) {
+    const int fd = socket(16, 3, 0);  // AF_NETLINK, SOCK_RAW, NETLINK_ROUTE
+    if (fd < 0) return -1;
+    struct nl_req req;
+    memset(&req, 0, sizeof req);
+    req.h.len = sizeof req;
+    req.h.type = 22;      // RTM_GETADDR
+    req.h.flags = 0x301;  // NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH, as WebRTC asks
+    req.h.seq = 1;
+    if (send(fd, &req, req.h.len, 0) != (ssize_t)req.h.len) return -2;
+    static char buf[4096];
+    int addresses = 0, done = 0;
+    while (!done) {
+        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        if (n <= 0) return -3;
+        for (ssize_t at = 0; at + (ssize_t)sizeof(struct nl_hdr) <= n && !done;) {
+            const struct nl_hdr* h = (const struct nl_hdr*)(buf + at);
+            if (h->len < sizeof *h || at + h->len > (unsigned long)n) return -4;
+            if (h->seq != 1) return -5;
+            if (h->type == 3) {  // NLMSG_DONE
+                done = 1;
+            } else if (h->type == 2) {  // NLMSG_ERROR
+                return -6;
+            } else if (h->type == 20) {  // RTM_NEWADDR
+                const int r = one_address(h);
+                if (r < 0) return r;
+                addresses += r;
+            }
+            at += (h->len + 3) & ~3u;
+        }
+    }
+    memset(&req, 0, sizeof req);
+    req.h.len = sizeof req;
+    req.h.type = 26;  // RTM_GETROUTE without NLM_F_DUMP: not answered here, an error must come back
+    req.h.flags = 1;
+    req.h.seq = 2;
+    char small[256];
+    *unsupported = send(fd, &req, req.h.len, 0) == (ssize_t)req.h.len && recv(fd, small, sizeof small, 0) >= 36 &&
+                   ((struct nl_hdr*)small)->type == 2 && *(int*)(small + 16) == -95;
+    close(fd);
+    struct a64_ifaddrs* list = 0;
+    if (getifaddrs(&list) != 0) return -12;
+    int expected = 0;
+    for (struct a64_ifaddrs* i = list; i; i = i->next) expected += i->addr && (i->addr->family == 2 || i->addr->family == 10);
+    freeifaddrs(list);
+    return addresses == expected ? addresses : -13;
+}
+
 struct cleanup_t { struct cleanup_t* prev; void (*routine)(void*); void* arg; };
 void __pthread_cleanup_push(struct cleanup_t*, void (*)(void*), void*);
 void __pthread_cleanup_pop(struct cleanup_t*, int);

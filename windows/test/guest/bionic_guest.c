@@ -836,6 +836,21 @@ static void test_network(void) {
               recvfrom(rx, b, sizeof b, 0, &from, &from_len) == 5 && !strcmp(b, "dgram") && from.family == 2 &&
               from.addr == 0x0100007f, b);
 
+    // A buffer shorter than the datagram (Winsock's WSAEMSGSIZE): its first bytes, as on Linux. Dart's
+    // RawDatagramSocket asks whether one waits with a 1-byte MSG_PEEK and raises no read event when
+    // that fails (issue #375); MSG_TRUNC returns the whole length; a cut read drops the rest.
+    char one_byte = 0, big[64] = {0};
+    long peek = -1, trunc = -1, cut = -1;
+    if (sendto(tx, "ntp-answer", 10, 0, &to, sizeof to) == 10 && poll(&pf, 1, 2000) == 1) {
+        peek = recvfrom(rx, &one_byte, 1, 2, 0, 0);            // MSG_PEEK
+        trunc = recvfrom(rx, big, 0, 2 | 0x20, 0, 0);          // MSG_PEEK | MSG_TRUNC
+        cut = recvfrom(rx, big, 3, 0, 0, 0);                   // takes "ntp", drops the rest
+    }
+    check("UDP: a 1-byte MSG_PEEK of a longer datagram returns its first byte; MSG_TRUNC its length",
+          peek == 1 && one_byte == 'n' && trunc == 10 && cut == 3 && !memcmp(big, "ntp", 3) &&
+              recvfrom(rx, big, sizeof big, 0x40, 0, 0) == -1 && *__errno() == 11,  // MSG_DONTWAIT: nothing left
+          0);
+
     // Options: mapped, translated, accepted as tuning, refused.
     int one = 1, v = 0;
     unsigned len = 4;

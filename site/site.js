@@ -34,7 +34,7 @@
       s2: 'Run it. If SmartScreen warns: More info, then Run anyway.',
       s3: 'Open an APK, or pick an app in the Store.',
       l_releases: 'Releases', l_docs: 'Getting started', l_faq: 'FAQ', l_compat: 'Compatibility list',
-      l_report: 'Report a problem', l_license: 'License (AGPL-3.0)'
+      l_report: 'Report a problem', l_license: 'License (AGPL-3.0)', l_signing: 'Code signing policy'
     },
     he: {
       title: 'Win.apk: אפליקציות אנדרואיד ב-Windows',
@@ -64,13 +64,13 @@
       s2: 'מריצים אותו. אם SmartScreen מזהיר: "מידע נוסף", ואז "הפעל בכל זאת".',
       s3: 'פותחים קובץ APK, או בוחרים אפליקציה בחנות.',
       l_releases: 'גרסאות', l_docs: 'מדריך התחלה', l_faq: 'שאלות נפוצות', l_compat: 'רשימת התאימות',
-      l_report: 'דיווח על בעיה', l_license: 'רישיון (AGPL-3.0)'
+      l_report: 'דיווח על בעיה', l_license: 'רישיון (AGPL-3.0)', l_signing: 'Code signing policy'
     }
   };
   // A link to a document goes to its Hebrew page where one exists.
   var DOCS = {
-    en: { start: 'docs/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/faq.md' },
-    he: { start: 'docs/he/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/he/faq.md' }
+    en: { start: 'docs/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/faq.md', signing: 'README.md#code-signing-policy' },
+    he: { start: 'docs/he/getting-started.md', compat: 'docs/APPS.md', faq: 'docs/he/faq.md', signing: 'README.md#code-signing-policy' }
   };
 
   // Storage can throw (private windows, blocked site data); the page works without it.

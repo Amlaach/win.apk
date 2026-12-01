@@ -582,6 +582,8 @@ public final class Manifest {
     }
     /** `<queries><intent>` declarations (AppsFilterUtils.canQueryViaComponents). */
     public java.util.List<QueriesIntent> queriesIntents = java.util.Collections.emptyList();
+    /** `<uses-library android:name>`s under <application>, required or not. */
+    public java.util.List<String> usesLibraries = java.util.Collections.emptyList();
     /** `<permission-tree android:name>`s: the name spaces under which this
      *  package may add permissions at run time (PackageManager.addPermission). */
     public java.util.List<String> permissionTrees = java.util.Collections.emptyList();
@@ -1470,6 +1472,7 @@ public final class Manifest {
         // `<application android:enabled>` default. AOSP's default is TRUE,
         // and it stays TRUE when there is no <application> element at all.
         boolean applicationEnabled = true;
+        java.util.List<String> usesLibraries = new java.util.ArrayList<>();
         String applicationProcessRaw = null;
         Float maxAspectRatio = null;
         NodeList apps = root.getElementsByTagName("application");
@@ -1603,6 +1606,11 @@ public final class Manifest {
                             BinaryXmlParser.MACAPK_TYPE_NS, valueAttr);
                         if (vt != null && !vt.isEmpty()) metaTypes.put(name, vt);
                     }
+                } else if ("uses-library".equals(childTag)) {
+                    // Required or not, a library the device has is put on the
+                    // app's class path (ParsingPackageUtils.parseUsesLibrary).
+                    String name = child.getAttributeNS(ANDROID_NS, "name");
+                    if (name != null && !name.isEmpty()) usesLibraries.add(name);
                 } else if ("service".equals(childTag)) {
                     // <service> elements declare background components.
                     // We don't actually run them as Android Services
@@ -2189,6 +2197,7 @@ public final class Manifest {
                             applicationEnabled,
                             componentProcesses, queriesPackages);
         built.queriesIntents = queriesIntents;
+        built.usesLibraries = usesLibraries;
         built.permissionTrees = permissionTrees;
         built.launchableCategory = launchCategory;
         built.queriesProviders = queriesProviders;

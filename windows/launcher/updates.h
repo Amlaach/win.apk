@@ -56,14 +56,24 @@ inline std::vector<unsigned> version_numbers(const std::wstring& v) {
     return out;
 }
 
-// <0, 0, >0 as a is older than, the same as or newer than b; missing numbers count as 0 (0.2 = 0.2.0).
+// Whether `v` has a pre-release part after its numbers ("v1.1.0-beta.1", "1.0.0-dev.692").
+inline bool has_prerelease_part(const std::wstring& v) {
+    size_t i = !v.empty() && (v[0] == L'v' || v[0] == L'V') ? 1 : 0;
+    while (i < v.size() && (iswdigit(v[i]) || v[i] == L'.')) ++i;
+    return i < v.size() && v[i] == L'-';
+}
+
+// <0, 0, >0 as a is older than, the same as or newer than b; missing numbers count as 0 (0.2 = 0.2.0). On equal
+// numbers a pre-release is older than the release (SemVer: 1.1.0-beta.1 < 1.1.0), so a build of a pre-release is
+// offered its release; two pre-releases of the same numbers are the same.
 inline int compare_versions(const std::wstring& a, const std::wstring& b) {
     const std::vector<unsigned> x = version_numbers(a), y = version_numbers(b);
     for (size_t i = 0; i < (std::max)(x.size(), y.size()); ++i) {
         const unsigned p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0;
         if (p != q) return p < q ? -1 : 1;
     }
-    return 0;
+    const bool pa = has_prerelease_part(a), pb = has_prerelease_part(b);
+    return pa == pb ? 0 : pa ? -1 : 1;
 }
 // One release of GitHub's list, as far as choosing it goes, with its Win.apk-Setup.exe asset when it has one.
 // The fields are the REST API's ("List releases", GET /repos/{owner}/{repo}/releases): a release's `tag_name`,

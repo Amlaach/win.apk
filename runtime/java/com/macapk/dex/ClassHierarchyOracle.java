@@ -86,6 +86,99 @@ final class ClassHierarchyOracle implements DexType.ClassHierarchy {
         return lookup(internalName).isInterface;
     }
 
+    /**
+     * A library constructor ART reaches through a superclass. JVMS 5.4.3.3 resolves a method up the
+     * superclass chain, but an invokespecial of {@code <init>} whose resolved method is declared in a
+     * class other than the one it names throws NoSuchMethodError (JVMS 6.5 invokespecial, "Linking
+     * Exceptions"); ART just runs the ancestor's (ClassLinker::ResolveMethod -> Class::FindClassMethod,
+     * and method_verifier.cc's INVOKE_DIRECT check is deliberately left out). Code built against a
+     * vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) has
+     * {@code miuix.appcompat.internal.view.menu.c extends com.android.internal.view.menu.MenuBuilder}
+     * call {@code super()}, a constructor only MIUI's MenuBuilder has; AOSP's has only
+     * {@code MenuBuilder(Context)}, so a phone runs {@code Object.<init>()} and the JVM threw
+     * NoSuchMethodError as the welcome screen opened. Naming the ancestor ART runs links on HotSpot,
+     * which runs app code unverified (-XX:-BytecodeVerificationRemote).
+     */
+    @Override public String constructorOwner(String internalName, String desc) {
+        if (internalName == null || internalName.charAt(0) == '[' || appClasses.containsKey(internalName)) {
+            return internalName;
+        }
+        String cur = internalName;
+        for (int guard = 0; guard < 64 && cur != null; guard++) {
+            java.util.Set<String> ctors = constructorsOf(cur);
+            if (ctors == null) return internalName;          // cannot read it: change nothing
+            if (ctors.contains(desc)) return cur;
+            if (DexType.OBJECT_NAME.equals(cur) || appClasses.containsKey(cur)) return internalName;
+            if (lookup(cur).isInterface) return internalName;
+            cur = lookup(cur).superName;
+        }
+        return internalName;
+    }
+
+    /** Memoised constructor descriptors of a library class; an empty set means "unknown". */
+    private final ConcurrentHashMap<String, java.util.Set<String>> ctorMemo = new ConcurrentHashMap<>();
+
+    /**
+     * The descriptors of {@code name}'s declared constructors, read from its class file, or null when
+     * they cannot be known: no class file, one that does not parse, or one with no constructor at all.
+     * A real class always declares one; a class without any is a header-only stand-in (ApiIndexLoader's
+     * index carries no members) and proves nothing.
+     */
+    private java.util.Set<String> constructorsOf(String name) {
+        java.util.Set<String> s = ctorMemo.get(name);
+        if (s == null) {
+            byte[] bytes = readResource(name);
+            java.util.Set<String> parsed = null;
+            if (bytes != null) {
+                try { parsed = parseConstructors(bytes); } catch (RuntimeException ex) { parsed = null; }
+            }
+            s = parsed == null || parsed.isEmpty() ? java.util.Set.of() : parsed;
+            ctorMemo.put(name, s);
+        }
+        return s.isEmpty() ? null : s;
+    }
+
+    private static java.util.Set<String> parseConstructors(byte[] b) {
+        Cursor c = new Cursor(b);
+        if (c.u4() != 0xCAFEBABEL) return null;
+        c.u2(); c.u2();
+        int count = c.u2();
+        int[] utf8Start = new int[count], utf8Len = new int[count];
+        for (int i = 1; i < count; i++) {
+            int tag = c.u1();
+            switch (tag) {
+                case 1: { int len = c.u2(); utf8Start[i] = c.pos; utf8Len[i] = len; c.skip(len); break; }
+                case 7: case 8: case 16: case 19: case 20: c.skip(2); break;
+                case 15: c.skip(3); break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: c.skip(4); break;
+                case 5: case 6: c.skip(8); i++; break;
+                default: return null;
+            }
+        }
+        c.skip(6);                                   // access_flags, this_class, super_class
+        c.skip(2 * c.u2());                          // interfaces
+        int fields = c.u2();
+        for (int i = 0; i < fields; i++) { c.skip(6); skipAttributes(c); }
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        int methods = c.u2();
+        for (int i = 0; i < methods; i++) {
+            c.u2();
+            int nameIdx = c.u2(), descIdx = c.u2();
+            skipAttributes(c);
+            if (nameIdx <= 0 || nameIdx >= count || descIdx <= 0 || descIdx >= count) return null;
+            String n = new String(b, utf8Start[nameIdx], utf8Len[nameIdx], java.nio.charset.StandardCharsets.UTF_8);
+            if ("<init>".equals(n)) {
+                out.add(new String(b, utf8Start[descIdx], utf8Len[descIdx], java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+        return out;
+    }
+
+    private static void skipAttributes(Cursor c) {
+        int n = c.u2();
+        for (int i = 0; i < n; i++) { c.skip(2); c.skip((int) c.u4()); }
+    }
+
     private Entry lookup(String name) {
         Entry e = memo.get(name);
         if (e != null) return e;

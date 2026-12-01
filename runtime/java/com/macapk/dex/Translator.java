@@ -2921,6 +2921,13 @@ public final class Translator {
             String owner = rp == null ? DexFile.internalName(m.declaringClass()) : rp.owner;
             String name = rp == null ? m.name() : "<init>";
             String desc = rp == null ? proto.descriptor() : rp.emitDescriptor;
+            // A constructor of a LIBRARY class that it does not declare (code built against a vendor's
+            // framework, Xiaomi's miuix calling MIUI's MenuBuilder()): ART runs the nearest ancestor's,
+            // and so must the call (DexType.ClassHierarchy.constructorOwner).
+            if (rp == null && family == TypeInference.F_INVOKE_DIRECT && "<init>".equals(name)
+                    && hierarchy != null) {
+                owner = hierarchy.constructorOwner(owner, desc);
+            }
 
             // The DEX proto still describes what is on the stack: the padding a
             // re-point may add is ours, pushed after every real operand.
