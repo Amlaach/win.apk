@@ -883,6 +883,18 @@ jobs:
           "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
             -cp "$cp;$(cygpath -w build/unresolved-catch-test)" UnresolvedCatchTypeTest 2>&1 | tee unresolved-catch-test.log
           grep -q "ALL PASSED" unresolved-catch-test.log
+      - name: Run the DEX converter's library constructor test
+        run: |
+          # A constructor a library class lacks runs the nearest ancestor's, as on ART (Mi Fitness:
+          # Xiaomi's miuix calls MIUI's MenuBuilder(), which AOSP's MenuBuilder does not have).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/init-ancestor-test \
+            windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java windows/test/java/winapk/vendor/*.java
+          "$JAVA_HOME/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:-BytecodeVerificationRemote \
+            -cp "$cp;$(cygpath -w build/init-ancestor-test)" com.macapk.dex.InitLibraryAncestorTest \
+            2>&1 | tee init-ancestor-test.log
+          grep -q "ALL PASSED" init-ancestor-test.log
       - name: Run the DEX converter's broken debug info test
         run: |
           # A method whose debug_info_off points past the DEX (a protector's in-memory DEX) converts.

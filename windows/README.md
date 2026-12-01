@@ -4028,6 +4028,14 @@ every such change is listed here:
   access check threw `IllegalAccessError` in a constructor ART runs. Found in
   the pass `InitRepointPlan` already makes over every method; Fossify
   Gallery has 2 such classes of 7237. Not Windows-specific.
+- `runtime/java/com/macapk/dex/ClassHierarchyOracle.java` (`constructorOwner`), `DexType.java`,
+  `Translator.java` (`emitInvoke`): a constructor call
+  naming a LIBRARY class that does not declare that constructor names the nearest library ancestor that
+  does, read from the framework's class files (`--classpath`), since ART resolves a constructor up the
+  superclass chain and runs the ancestor's where the JVM throws NoSuchMethodError. Code built against a
+  vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) calls MIUI's `MenuBuilder()`, which AOSP's
+  `MenuBuilder` does not have, and the welcome screen died with NoSuchMethodError. Test:
+  `windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java` (CI). Not Windows-specific.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeProcStatus`): the fixed
   part of `/proc/<pid>/status` (Name, Umask, State, the ids, Uid, Gid) beside
   `cmdline`; `windows/src/bionic/paths.cpp` adds VmSize, VmHWM, VmRSS and
