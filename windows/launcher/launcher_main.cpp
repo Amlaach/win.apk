@@ -256,14 +256,10 @@ const wchar_t* tr(const wchar_t* en) {
          L"ממיר ברקע קוד ARM לקוד של המחשב, כדי שהאפליקציות ירוצו מהר יותר. פועל בעדיפות נמוכה."},
         {L"Report Google Play as the installer", L"דיווח על Google Play כמקור ההתקנה"},
         {L"Links", L"קישורים"},
-        {L"Open app links in the app", L"פתיחת קישורים של אפליקציות באפליקציה"},
-        {L"A link that belongs to an app you installed, such as a sign-in link in an e-mail, opens in the app instead "
-         L"of the browser, as on a phone. Needs Win.apk's extension in Chrome or Edge.",
-         L"קישור ששייך לאפליקציה שהתקנת, כמו קישור התחברות במייל, ייפתח באפליקציה במקום בדפדפן, כמו בטלפון. "
-         L"צריך את התוסף של Win.apk ב-Chrome או ב-Edge."},
-        {L"Win.apk's browser extension", L"התוסף של Win.apk לדפדפן"},
-        {L"Add it to your browser once. It sends Win.apk only links of your apps' sites.",
-         L"מוסיפים אותו לדפדפן פעם אחת. הוא שולח ל-Win.apk רק קישורים של האתרים של האפליקציות שלך."},
+        {L"Open supported links in the app", L"פתיחת קישורים נתמכים באפליקציה"},
+        {L"Needs Win.apk's Chrome extension.", L"דורש את התוסף של Win.apk ל-Chrome."},
+        {L"Win.apk's Chrome extension", L"התוסף של Win.apk ל-Chrome"},
+        {L"Add it to Chrome once. It sends Win.apk only links of your apps' sites.", L"מוסיפים אותו ל-Chrome פעם אחת. הוא שולח ל-Win.apk רק קישורים של האתרים של האפליקציות שלך."},
         {L"Get the extension", L"להתקנת התוסף"},
         {L"Open a link in its app", L"פתיחת קישור באפליקציה שלו"},
         {L"A link that opened in the browser instead of its app: paste it here.",
@@ -463,18 +459,13 @@ const wchar_t* tr(const wchar_t* en) {
         {L"OgenPlay", L"עוגן פליי"},
         {L"Stores", L"חנויות"},
         {L"Starting the store…", L"מפעיל את החנות…"},
-        {L"{0} (another party's store)", L"{0} (חנות של צד שלישי)"},
+        {L"{0} as a store", L"{0} כחנות"},
         {L"Shows {0} in the pane and lets it install apps. Anyone can publish apps in it, and they are not checked "
          L"as in Google Play.",
          L"מציג את {0} בחלונית ומאפשר לה להתקין אפליקציות. כל אחד יכול להעלות אליה אפליקציות, והן לא נבדקות "
          L"כמו ב-Google Play."},
         {L"Turn on {0}?", L"להפעיל את {0}?"},
-        {L"{0} is not Win.apk's store. Anyone can publish apps in it, and Win.apk does not check them. An app you "
-         L"install runs on this PC with your access to your files: Windows does not isolate apps as a phone does. "
-         L"Install only apps you trust.",
-         L"{0} אינה החנות של Win.apk. כל אחד יכול להעלות אליה אפליקציות, ו-Win.apk לא בודק אותן. אפליקציה "
-         L"שמתקינים רצה במחשב הזה עם הגישה שלך לקבצים: Windows לא מבודד אפליקציות כמו טלפון. כדאי להתקין רק "
-         L"אפליקציות שסומכים עליהן."},
+        {L"Apps from unknown sources can put your PC and data at risk. Install from {0} only apps you trust.", L"אפליקציות ממקורות לא מוכרים עלולות לסכן את המחשב ואת הנתונים שלך. כדאי להתקין מ-{0} רק אפליקציות שסומכים עליהן."},
         {L"Turn on", L"הפעלה"},
         {L"Get {0}", L"השגת {0}"},
         {L"Download {0} from its site and open the file: Win.apk installs it and shows it here. Only the copy "
@@ -494,18 +485,8 @@ const wchar_t* tr(const wchar_t* en) {
         {L"{0} asks to install it. Who signed it could not be checked.",
          L"{0} מבקשת להתקין אותה. לא ניתן לבדוק מי חתם עליה."},
         // The install helper (helper_main): an app asks to replace another with another developer's copy
-        {L"{0} asks to replace it with a copy signed by another developer than the installed {1}. It would get the "
-         L"app's data, sign-ins included. A phone does not install it over the app. Replace only if you trust where "
-         L"the copy came from.",
-         L"{0} מבקשת להחליף אותה בעותק שחתום על ידי מפתח אחר מזה של {1} המותקנת. הוא יקבל את הנתונים של "
-         L"האפליקציה, כולל ההתחברויות. טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם העותק הגיע ממקור "
-         L"שסומכים עליו."},
-        {L"{0} asks to replace it with a file whose signature does not verify, so who made it is not known. It would "
-         L"get the data of the installed {1}, sign-ins included. A phone does not install it. Replace only if you "
-         L"trust where the file came from.",
-         L"{0} מבקשת להחליף אותה בקובץ שהחתימה שלו לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים "
-         L"של {1} המותקנת, כולל ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים "
-         L"עליו."},
+        {L"Package conflicts with the installed {1}: it's signed by another developer. It would get all of {1}'s data.", L"החבילה מתנגשת עם {1} המותקנת, כי היא חתומה על ידי מפתח אחר. היא תקבל את כל הנתונים של {1}."},
+        {L"Package isn't signed, so its maker is unknown. It would get all of {1}'s data.", L"החבילה לא חתומה, ולכן לא ידוע מי יצר אותה. היא תקבל את כל הנתונים של {1}."},
         {L"Not installed: it is an older version than the installed {0}.",
          L"לא הותקנה: זו גרסה ישנה יותר מ-{0} המותקנת."},
         {L"Getting the Store…", L"מוריד את החנות…"},
@@ -585,8 +566,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Allow {0} to display over other apps?", L"לאפשר ל-{0} להציג מעל אפליקציות אחרות?"},
         {L"Close", L"סגירה"},
         {L"Notification access", L"גישה להתראות"},
-        {L"Win.apk can't give {0} notification access. Windows has no feed of other apps' notifications for an Android app to read.",
-         L"Win.apk לא יכולה לתת ל-{0} גישה להתראות. ב-Windows אין זרם התראות של אפליקציות אחרות שאפליקציית Android תוכל לקרוא."},
+        {L"Notification access isn't available on Windows.", L"גישה להתראות לא זמינה ב-Windows."},
         {L"Accessibility", L"נגישות"},
         {L"Win.apk can't run {0} as an accessibility service. There is no Android accessibility framework on Windows for it to observe or act through.",
          L"Win.apk לא יכולה להריץ את {0} כשירות נגישות. ב-Windows אין מסגרת נגישות של Android שדרכה יוכל לצפות או לפעול."},
@@ -627,10 +607,7 @@ const wchar_t* tr(const wchar_t* en) {
          L"ל-{0} אין מסך שנפתח ממסך הבית, ולכן גם בטלפון אין לה סמל. אלה המסכים שאפליקציות אחרות יכולות לפתוח; "
          L"המסך שייבחר ייפתח מעכשיו, ואפשר לשנות אותו בפרטי האפליקציה."},
         {L"{0} cannot be opened", L"לא ניתן לפתוח את {0}"},
-        {L"It has no screen to open from a launcher, and none that other apps may open. It works for other apps "
-         L"(as a plug-in or a service), which open it themselves.",
-         L"אין לה מסך שנפתח ממסך הבית, ואף מסך שאפליקציות אחרות רשאיות לפתוח. היא פועלת בשביל אפליקציות אחרות "
-         L"(כתוסף או כשירות), והן פותחות אותה בעצמן."},
+        {L"This app has no screen of its own.", L"לאפליקציה הזו אין מסך משלה."},
         {L"OK", L"אישור"},
         {L"Screen it opens", L"המסך שנפתח"},
         {L"Asked when it opens", L"ייבחר בעת הפתיחה"},
@@ -642,7 +619,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Cancelled", L"בוטלה"},
         {L"Close {0} first, then install it again.", L"יש לסגור קודם את {0}, ואז להתקין אותה שוב."},
         {L"Close {0} first, then remove it.", L"יש לסגור קודם את {0}, ואז להסיר אותה."},
-        {L"Closes the app at once, as Force stop does on a phone.", L"סוגר את האפליקציה מיד, כמו \"עצירה בכפייה\" בטלפון."},
+        {L"If you force stop the app, it may misbehave.", L"אם תאלץ עצירה של האפליקציה, ייתכן שהיא לא תפעל כראוי."},
         {L"Run files  ·  {0}", L"קבצי ההרצה  ·  {0}"},
         {L"What Win.apk prepared to run the app: {0}", L"מה ש-Win.apk הכינה כדי להריץ את האפליקציה: {0}"},
         {L"Copy details", L"העתקת הפרטים"},
@@ -652,20 +629,12 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Open report", L"פתיחת דיווח"},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
         {L"Opens a GitHub issue with the app's details and log", L"פותח דיווח ב-GitHub עם פרטי האפליקציה והיומן"},
-        {L"A GitHub form opens with the version and system details and the log's error lines filled in, with your "
-         L"user name taken out; look them over before you post. The whole log is selected in its folder for you to "
-         L"attach; nothing is sent automatically.",
-         L"ייפתח טופס ב-GitHub עם פרטי הגרסה והמערכת ושורות השגיאה מהיומן, בלי שם המשתמש שלך; כדאי לעבור עליהן לפני "
-         L"הפרסום. היומן המלא יסומן בתיקייה לצירוף; שום דבר לא נשלח אוטומטית."},
+        {L"A GitHub form opens with the version and errors (you can review it before posting).", L"ייפתח טופס ב-GitHub עם פרטי הגרסה והשגיאות (אפשר לעבור עליו לפני השליחה)."},
         {L"Couldn't install", L"ההתקנה נכשלה"},
         {L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
          L"האפליקציה הזו בנויה רק לארם 32 ביט, ו-Win.apk לא יכול להריץ אותה. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
-        {L"This app has code only for {0}, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
-         L"לאפליקציה הזו יש קוד רק ל-{0}, ו-Win.apk לא יכול להריץ אותו. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
-        {L"This file is only a part of an app. Install the app's whole bundle (.apkm, .xapk or .apks), or all of its "
-         L".apk files together.",
-         L"הקובץ הזה הוא רק חלק מאפליקציה. יש להתקין את החבילה המלאה של האפליקציה (‎.apkm, ‎.xapk או ‎.apks), או את כל "
-         L"קובצי ה-‎.apk‎ שלה יחד."},
+        {L"App not installed as app isn't compatible with this PC (it's built only for {0}).", L"האפליקציה לא הותקנה כי היא לא תואמת למחשב הזה (היא בנויה רק ל-{0})."},
+        {L"App not installed as the package is incomplete. Install all its files together.", L"האפליקציה לא הותקנה כי החבילה חסרה. יש להתקין את כל הקבצים שלה יחד."},
         {L"This app comes in parts, and some are missing. Install the app's whole bundle (.apkm, .xapk or .apks), or "
          L"all of its .apk files together.",
          L"האפליקציה הזו מורכבת מכמה חלקים, וחלק מהם חסרים. יש להתקין את החבילה המלאה של האפליקציה (‎.apkm, ‎.xapk או "
@@ -725,13 +694,13 @@ const wchar_t* tr(const wchar_t* en) {
         {L"The install was cancelled. The app stays as it was.", L"ההתקנה בוטלה. האפליקציה נשארת כפי שהייתה."},
         {L"They're in the Start menu.", L"הן בתפריט התחל."},
         {L"This app has no permissions to set.", L"לאפליקציה הזו אין הרשאות להגדיר."},
-        {L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes the arm64-v8a part.", L"בקובץ הזה אין קוד למחשב. יש להתקין את החבילה המלאה (‎.apkm, ‎.xapk או ‎.apks) שכוללת את החלק arm64-v8a."},
+        {L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).", L"האפליקציה לא הותקנה כי היא לא תואמת למחשב הזה. יש להתקין את החבילה המלאה (‎.apkm, ‎.xapk או ‎.apks)."},
         {L"This log is written the next time the app is opened or installed.", L"היומן ייכתב בפעם הבאה שהאפליקציה תיפתח או תותקן."},
         {L"Troubleshooting", L"פתרון בעיות"},
         {L"Turning a permission off closes {0}.", L"כיבוי הרשאה סוגר את {0}."},
-        {L"What was not installed yet is left out. An app that was being updated stays as it was.", L"מה שעוד לא הותקן לא יותקן. אפליקציה שהייתה באמצע עדכון נשארת כפי שהייתה."},
+        {L"Installs that haven't started will be canceled.", L"התקנות שעוד לא התחילו יבוטלו."},
         {L"Win.apk could not convert this app. See the log for details.", L"Win.apk לא הצליחה להמיר את האפליקציה. פרטים נוספים ביומן."},
-        {L"Win.apk could not copy this file into its library. Check that the disk has free space, then try again.", L"Win.apk לא הצליחה להעתיק את הקובץ לספרייה שלה. בדוק שיש מקום פנוי בדיסק ונסה שוב."},
+        {L"App not installed. There may not be enough free space.", L"האפליקציה לא הותקנה. ייתכן שאין מספיק מקום פנוי."},
         {L"Win.apk could not start its runtime. See the log for details.", L"Win.apk לא הצליחה להפעיל את סביבת ההרצה שלה. פרטים נוספים ביומן."},
         {L"A part of Win.apk is missing or does not load. Install Win.apk again.", L"חלק מ־Win.apk חסר או לא נטען. התקן את Win.apk מחדש."},
         {L"Win.apk still asks you before each app it installs.", L"Win.apk עדיין תשאל אותך לפני כל אפליקציה שתותקן."},
@@ -4942,9 +4911,7 @@ void report_problem(HWND parent, const std::wstring& name, const std::wstring& l
                                 url_escape(L"is:issue is:open \"" + (package.empty() ? label : package) + L"\"");
     Prompt p;
     p.question = fmt(L"Report a problem with {0}", {label});
-    p.note = tr(L"A GitHub form opens with the version and system details and the log's error lines filled in, with "
-                L"your user name taken out; look them over before you post. The whole log is selected in its folder "
-                L"for you to attach; nothing is sent automatically.");
+    p.note = tr(L"A GitHub form opens with the version and errors (you can review it before posting).");
     p.link = tr(L"Check whether it was already reported");
     p.on_link = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
     p.buttons = {{IDOK, tr(L"Open report")}, {IDCANCEL, tr(L"Cancel")}};
@@ -5297,8 +5264,7 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     p.caption = app.label;
     if (list.empty()) {
         p.question = fmt(L"{0} cannot be opened", {app.label});
-        p.note = tr(L"It has no screen to open from a launcher, and none that other apps may open. It works for other "
-                    L"apps (as a plug-in or a service), which open it themselves.");
+        p.note = tr(L"This app has no screen of its own.");
         p.buttons = {{IDOK, tr(L"OK")}};
         run_dialog(p, owner());
         return false;
@@ -7962,7 +7928,7 @@ Row extra_store_row(size_t i) {
     const auto& s = winapk::launcher::kThirdPartyStores[i];
     Row r;
     r.kind = Row::kToggle;
-    r.title = fmt(L"{0} (another party's store)", {tr(s.name)});
+    r.title = fmt(L"{0} as a store", {tr(s.name)});
     r.detail = fmt(L"Shows {0} in the pane and lets it install apps. Anyone can publish apps in it, and they are not "
                    L"checked as in Google Play.",
                    {tr(s.name)});
@@ -7970,9 +7936,8 @@ Row extra_store_row(size_t i) {
     r.act = [i](int on) {
         const auto& st = winapk::launcher::kThirdPartyStores[i];
         if (on && !confirm(fmt(L"Turn on {0}?", {tr(st.name)}),
-                           fmt(L"{0} is not Win.apk's store. Anyone can publish apps in it, and Win.apk does not check "
-                               L"them. An app you install runs on this PC with your access to your files: Windows does "
-                               L"not isolate apps as a phone does. Install only apps you trust.",
+                           fmt(L"Apps from unknown sources can put your PC and data at risk. Install from {0} only apps "
+                               L"you trust.",
                                {tr(st.name)}),
                            tr(L"Turn on")))
             return;  // the page is built again from the setting (activate_page_row): the switch stays off
@@ -8394,9 +8359,8 @@ std::vector<Section> settings_sections() {
     // App Links opened in the browser go to the app they belong to (app_links.h).
     Row links;
     links.kind = Row::kToggle;
-    links.title = tr(L"Open app links in the app");
-    links.detail = tr(L"A link that belongs to an app you installed, such as a sign-in link in an e-mail, opens in "
-                      L"the app instead of the browser, as on a phone. Needs Win.apk's extension in Chrome or Edge.");
+    links.title = tr(L"Open supported links in the app");
+    links.detail = tr(L"Needs Win.apk's Chrome extension.");
     links.on = browser_links_on();
     links.act = [](int on) {
         set_setting(L"BrowserAppLinks", static_cast<DWORD>(on));
@@ -8408,9 +8372,8 @@ std::vector<Section> settings_sections() {
     };
     std::vector<Row> link_rows{links};
     if (browser_links_on()) {
-        link_rows.push_back(button_row(tr(L"Win.apk's browser extension"),
-                                       tr(L"Add it to your browser once. It sends Win.apk only links of your apps' "
-                                          L"sites."),
+        link_rows.push_back(button_row(tr(L"Win.apk's Chrome extension"),
+                                       tr(L"Add it to Chrome once. It sends Win.apk only links of your apps' sites."),
                                        tr(L"Get the extension"), [] { open_extension_page(); }));
     }
     // Without the extension: the link pasted by hand.
@@ -8734,7 +8697,7 @@ void show_info(const App& app) {
                        L""});
         std::vector<Row> manage;
         if (app_is_running(a.name)) {  // the page is built again when that changes (refresh_running)
-            manage.push_back(button_row(tr(L"Stop"), tr(L"Closes the app at once, as Force stop does on a phone."),
+            manage.push_back(button_row(tr(L"Stop"), tr(L"If you force stop the app, it may misbehave."),
                                         tr(L"Stop"), [a] { force_stop(a); }));
         }
         // No "Update from a file": opening or dropping a newer file of the app already installs over it.
@@ -8868,8 +8831,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     bool no_native_code = false;
     log_summary(log, &no_native_code);
     if (no_native_code) {
-        return tr(L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes "
-                  L"the arm64-v8a part.");
+        return tr(L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).");
     }
     // AppInstall's INSTALL_FAILED_NO_MATCHING_ABIS: code only for processors this PC is not, as a device refuses it.
     const std::string abi_tail = read_tail(log, 16384);
@@ -8881,7 +8843,7 @@ std::wstring install_failure_reason(const fs::path& log) {
             list.find("armeabi") != std::string::npos)
             return tr(L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or "
                       L"arm64-v8a build.");
-        return fmt(L"This app has code only for {0}, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
+        return fmt(L"App not installed as app isn't compatible with this PC (it's built only for {0}).",
                    {utf8_to_wide(list)});
     }
     std::error_code ec;
@@ -8890,8 +8852,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     // AppInstall's refusals, Android's own (PackageInstallerSession): the file is a part of an app, not all of it.
     const std::string refused = read_tail(log, 16 * 1024);
     if (refused.find("Full install must include a base package") != std::string::npos)
-        return tr(L"This file is only a part of an app. Install the app's whole bundle (.apkm, .xapk or .apks), or "
-                  L"all of its .apk files together.");
+        return tr(L"App not installed as the package is incomplete. Install all its files together.");
     if (refused.find("INSTALL_FAILED_MISSING_SPLIT") != std::string::npos)
         return tr(L"This app comes in parts, and some are missing. Install the app's whole bundle (.apkm, .xapk or "
                   L".apks), or all of its .apk files together.");
@@ -8901,8 +8862,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     // The launcher's own lines (launcher_error_line): the file did not reach the library.
     const std::string tail = read_tail(log, 4096);
     if (tail.find("[E] launcher: could not ") != std::string::npos)
-        return tr(L"Win.apk could not copy this file into its library. Check that the disk has free space, then try "
-                  L"again.");
+        return tr(L"App not installed. There may not be enough free space.");
     return tr(L"Win.apk could not convert this app. See the log for details.");
 }
 
@@ -9214,7 +9174,7 @@ void copy_install_details(HWND hwnd, const Job& j) {
 bool ask_stop_installing(HWND hwnd) {
     Prompt p;
     p.question = tr(L"Stop installing?");
-    p.note = tr(L"What was not installed yet is left out. An app that was being updated stays as it was.");
+    p.note = tr(L"Installs that haven't started will be canceled.");
     p.buttons = {{IDOK, tr(L"Stop installing")}, {IDCANCEL, tr(L"Keep installing")}};
     p.default_id = IDCANCEL;
     return run_dialog(p, hwnd) == IDOK;
@@ -10798,8 +10758,7 @@ std::wstring failure_reason(const fs::path& log) {
     bool no_native_code = false;
     log_summary(log, &no_native_code);
     if (no_native_code) {
-        return tr(L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes "
-                  L"the arm64-v8a part.");
+        return tr(L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).");
     }
     // Not the app's fault: say so, rather than "the app stopped with an error".
     if (std::wstring why = runtime_failure_reason(log); !why.empty()) return why;
@@ -12606,13 +12565,9 @@ int helper_main(int argc, wchar_t** argv) {
     const bool quietly = store && quiet == winapk::launcher::QuietInstall::kYes;
     if (other_signer) {
         const std::wstring note =
-            verified ? fmt(L"{0} asks to replace it with a copy signed by another developer than the installed {1}. "
-                           L"It would get the app's data, sign-ins included. A phone does not install it over the "
-                           L"app. Replace only if you trust where the copy came from.",
+            verified ? fmt(L"Package conflicts with the installed {1}: it's signed by another developer. It would get all of {1}'s data.",
                            {asker, existing->label})
-                     : fmt(L"{0} asks to replace it with a file whose signature does not verify, so who made it is "
-                           L"not known. It would get the data of the installed {1}, sign-ins included. A phone does "
-                           L"not install it. Replace only if you trust where the file came from.",
+                     : fmt(L"Package isn't signed, so its maker is unknown. It would get all of {1}'s data.",
                            {asker, existing->label});
         if (!helper_consent(existing, fmt(L"Replace {0} with a copy from another developer?", {existing->label}),
                             note, tr(L"Replace")))
@@ -13722,8 +13677,7 @@ int special_access_info(const Caller& c, const std::string& op) {
     std::wstring main, body;
     if (op == "winapk:notification_listener") {
         main = tr(L"Notification access");
-        body = fmt(L"Win.apk can't give {0} notification access. Windows has no feed of other apps' notifications "
-                   L"for an Android app to read.",
+        body = fmt(L"Notification access isn't available on Windows.",
                    {who});
     } else if (op == "winapk:accessibility") {
         main = tr(L"Accessibility");
