@@ -71,12 +71,12 @@ english.OpenWinApk=Open Win.apk
 hebrew.OpenWinApk=פתיחת Win.apk
 english.Optimizing=Preparing the Android framework for faster app starts...
 hebrew.Optimizing=מכין את מסגרת Android להפעלה מהירה של אפליקציות...
-english.StoresGroup=Other parties' stores (anyone can publish apps in them, and Win.apk does not check them):
-hebrew.StoresGroup=חנויות של צד שלישי (כל אחד יכול להעלות אליהן אפליקציות, ו-Win.apk לא בודק אותן):
-english.StoreOgenPlay=OgenPlay (ogenplay.com)
-hebrew.StoreOgenPlay=עוגן פליי (ogenplay.com)
-english.AppLinks=Open app links in the app (sign-in links from e-mail, for example), with Win.apk's extension for Chrome or Edge
-hebrew.AppLinks=פתיחת קישורים של אפליקציות באפליקציה (למשל קישורי התחברות מהמייל), עם התוסף של Win.apk ל-Chrome או ל-Edge
+english.StoresGroup=Other stores (Win.apk does not check their apps):
+hebrew.StoresGroup=חנויות נוספות (Win.apk לא בודק את האפליקציות שבהן):
+english.StoreOgenPlay=Add OgenPlay as a store
+hebrew.StoreOgenPlay=הוספת עוגן פליי כחנות
+english.AppLinks=Open app links in their apps (needs the Chrome extension)
+hebrew.AppLinks=פתיחת קישורים באפליקציות (דורש את התוסף ל-Chrome)
 
 [Tasks]
 Name: desktopicon; Description: "{cm:DesktopIcon}"
